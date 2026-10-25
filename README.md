@@ -6,13 +6,35 @@ Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Ga
 
 ## Screenshots
 
-![Detailseite eines laufenden Jobs mit Echtzeit-Fortschritt](docs/images/job-detail.png)
+Alle Bilder zeigen eine Demo-Installation mit erfundenen Quellen, Zielen und Jobs.
 
-*Detailseite mit Gesamtfortschritt (%, Ø-Geschwindigkeit, Restzeit) und den drei Live-Pipeline-Stufen Lesen → Übertragen → Schreiben inkl. Abbrechen-Schaltfläche.*
+![Dashboard mit laufender Übertragung, Aktivität der letzten 7 Tage, Systemstatus und letzten Ausführungen](docs/images/dashboard.png)
 
-![Job-Historie mit Live-Fortschritt](docs/images/jobs-list.png)
+*Dashboard: Kennzahlen (laufend, erfolgreich, fehlgeschlagen, erreichbare Objects), aktive Ausführungen mit Live-Geschwindigkeit, Ausführungsaktivität der letzten 7 Tage, Systemstatus der Instanzen sowie letzte Ausführungen und Jobs mit Datei-Explorer.*
 
-*Historie/Liste mit Live-Balken, Geschwindigkeit und Zuständen (laufend, fertig, abgebrochen).*
+![Job-Liste mit Tags, Backup-Weg, Zustand und nächstem Lauf](docs/images/jobs.png)
+
+*Jobs: Methode, Tags und Zeitplan je Job, Backup-Weg Quelle → Ziel über die Instanzen, gesicherte Version, nächster Lauf und belegter Speicher; Aktionen zum sofortigen Start, Datei-Explorer, Bearbeiten und Löschen.*
+
+![Historie mit laufender Ausführung und abgeschlossenen Backups](docs/images/jobs-list.png)
+
+*Historie: jede Ausführung mit Weg und tatsächlichem Ziel, Live-Fortschritt, Geschwindigkeit und Phase, Datenmenge und Effizienz (wiederverwendete Daten bei inkrementellen Verfahren); filterbar nach Zustand und Tag.*
+
+![Detailseite einer laufenden Ausführung mit Echtzeit-Fortschritt](docs/images/job-detail.png)
+
+*Detailseite einer laufenden Ausführung: Quelle und Ziel, Gesamtfortschritt mit Ø-Geschwindigkeit und Restzeit, die Pipeline-Stufen (Lesen & Komprimieren, Schreiben) und „Ausführung abbrechen“; darunter Kennzahlen und das Ablaufprotokoll.*
+
+![Datei-Explorer einer Backup-Version mit Auswahl für den Restore](docs/images/restore.png)
+
+*Datei-Explorer und Restore: Backupversionen als Zeitachse, Details der gewählten Version, Dateien durchsuchen und herunterladen; ausgewählte Dateien und Ordner werden in einen neuen Unterordner eines Ziel-Objects wiederhergestellt.*
+
+![Formular „Job bearbeiten“](docs/images/job-edit.png)
+
+*Job bearbeiten: Name und Tags, Datenweg mit Ordnerauswahl, Backup-Methode und Kompression, Anwendungskonsistenz, Zeitplan (Intervall, täglich, Wochentage) sowie Aufbewahrung und Wiederholung.*
+
+![Objects mit Speicherort, Instanz und Testergebnis](docs/images/objects.png)
+
+*Objects: Quellen und Ziele mit Typ, Speicherort, zuständiger Instanz und dem Ergebnis des letzten Erreichbarkeitstests.*
 
 ## Starten
 
