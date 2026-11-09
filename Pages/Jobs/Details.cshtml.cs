@@ -1,84 +1,72 @@
-using System.Globalization;
-using MatBu.Data;
+using MatBu.Controls;
+using MatBu.Logic;
 using MatBu.Models;
-using MatBu.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Jobs;
 
-public class DetailsModel(PersistentStore store) : AppPageModel(store)
+/// <summary>One run: its route, live progress, figures and the protocol of its steps.</summary>
+public class DetailsModel : AppPageModel
 {
+    public const string OverviewTab = "overview";
+    public const string LogTab = "log";
+
     [BindProperty(SupportsGet = true)] public long Id { get; set; }
-    public TransferJob Job { get; private set; } = new();
-    public IReadOnlyList<JobStep> Steps { get; private set; } = [];
-    public string TaskName { get; private set; } = "";
-    public string SourceObjectName { get; private set; } = "";
-    public string SourceKind { get; private set; } = "";
-    public string SourceLocation { get; private set; } = "";
-    public string SourceInstanceName { get; private set; } = "";
-    public string TargetObjectName { get; private set; } = "";
-    public string TargetKind { get; private set; } = "";
-    public string TargetLocation { get; private set; } = "";
-    public string TargetInstanceName { get; private set; } = "";
-    public bool IsCrossInstance { get; private set; }
-    public string ActualDestination { get; private set; } = "—";
-    public string MethodName => BackupMethodPolicy.Label(Job.Method);
-    public string SnapshotLabel
+
+    public TransferJobDetail Run { get; private set; } = null!;
+    public TransferJob Job => Run.Job;
+
+    /// <summary>Administrators and operators cancel a running run that was not asked to stop yet.</summary>
+    public bool CanCancel => Biz.CanEdit && Job.State == TransferJobLogic.Running && !Job.CancelRequested;
+
+    public TabsModel Tabs => new()
     {
-        get
-        {
-            if (Job.SnapshotId <= 0) return "—";
-            var snapshotId = Convert.ToString(Job.SnapshotId, CultureInfo.InvariantCulture);
-            return string.IsNullOrWhiteSpace(snapshotId) ? "—" : snapshotId;
-        }
-    }
-    public string Efficiency => Job.SourceBytes <= 0
-        ? "—"
-        : $"{Math.Clamp(Job.ReusedBytes * 100d / Job.SourceBytes, 0d, 100d):0.0}%";
+        Id = "run-tabs",
+        Label = "Bereiche der Ausführung",
+        Items =
+        [
+            new TabItem(OverviewTab, "Übersicht", "activity") { PanelId = "run-overview" },
+            new TabItem(LogTab, "Ablaufprotokoll", "log") { PanelId = "run-log" },
+        ],
+    };
+
+    public ActionBarModel Actions => new(
+    [
+        TransferJobLogic.IsBackupVersion(Job) && Job.Method != BackupMethod.ProxmoxNative
+            ? new ActionItem("Dateien durchsuchen", "folder") { Url = Url.Page("/Restore/Explorer", new { id = Job.Id, taskId = Job.TaskId }) }
+            : null,
+        ActionItem.Back(Url.Page("/Jobs")!, "Zur Historie"),
+        CanCancel
+            ? new ActionItem("Ausführung abbrechen", "stop", ActionKind.Danger)
+            {
+                FormAction = Url.Page("/Jobs/Details", "Cancel", new { id = Job.Id }),
+                Confirm = "Diese Ausführung wirklich abbrechen?",
+            }
+            : null,
+    ]);
 
     public IActionResult OnGet()
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        var data = Store.Read();
-        var job = data.TransferJobs.FirstOrDefault(item => item.Id == Id);
-        if (job is null) return NotFound();
-        Job = job;
-        Steps = data.JobSteps.Where(step => step.TransferJobId == Id).OrderBy(step => step.Sequence).ToList();
-
-        var task = data.Tasks.FirstOrDefault(item => item.Id == job.TaskId);
-        var sourceId = job.SourceObjectId != 0 ? job.SourceObjectId : task?.SourceId ?? 0;
-        var targetId = job.TargetObjectId != 0 ? job.TargetObjectId : task?.TargetId ?? 0;
-        var source = data.Objects.FirstOrDefault(item => item.Id == sourceId);
-        var target = data.Objects.FirstOrDefault(item => item.Id == targetId);
-        var sourceInstanceId = job.SourceInstanceId != 0 ? job.SourceInstanceId : source?.InstanceId ?? 0;
-        var targetInstanceId = job.TargetInstanceId != 0 ? job.TargetInstanceId : target?.InstanceId ?? 0;
-
-        TaskName = ValueOr(job.TaskName, task?.Name, $"Job #{job.TaskId}");
-        SourceObjectName = ValueOr(job.SourceObjectName, source?.Name, "Unbekannte Quelle");
-        SourceKind = ValueOr(job.SourceObjectKind, source?.Kind.ToString(), "—");
-        SourceLocation = ValueOr(job.SourceLocation, source?.Location, "—");
-        SourceInstanceName = ValueOr(job.SourceInstanceName, data.Instances.FirstOrDefault(item => item.Id == sourceInstanceId)?.Name, "Unbekannte Instanz");
-        TargetObjectName = ValueOr(job.TargetObjectName, target?.Name, "Unbekanntes Ziel");
-        TargetKind = ValueOr(job.TargetObjectKind, target?.Kind.ToString(), "—");
-        TargetLocation = ValueOr(job.TargetLocation, target?.Location, "—");
-        TargetInstanceName = ValueOr(job.TargetInstanceName, data.Instances.FirstOrDefault(item => item.Id == targetInstanceId)?.Name, "Unbekannte Instanz");
-        IsCrossInstance = sourceInstanceId > 0 && targetInstanceId > 0 && sourceInstanceId != targetInstanceId;
-        ActualDestination = !string.IsNullOrWhiteSpace(job.ResolvedDestination)
-            ? job.ResolvedDestination
-            : job.State == "Completed" && !string.IsNullOrWhiteSpace(job.CheckpointPath) ? job.CheckpointPath : "Noch nicht geschrieben";
-        ViewData["UserName"] = CurrentUser!.UserName;
+        var run = TransferJobLogic.Get(Biz, Id);
+        if (run is null) return NotFound();
+        Run = run;
         return Page();
     }
 
-    private static string ValueOr(string first, string? second, string fallback) =>
-        !string.IsNullOrWhiteSpace(first) ? first : !string.IsNullOrWhiteSpace(second) ? second : fallback;
-
-    public string FormatBytes(long value)
+    public IActionResult OnPostCancel()
     {
-        if (value < 1024) return $"{value} B";
-        if (value < 1024L * 1024) return $"{value / 1024d:0.0} KiB";
-        if (value < 1024L * 1024 * 1024) return $"{value / 1024d / 1024d:0.0} MiB";
-        if (value < 1024L * 1024 * 1024 * 1024) return $"{value / 1024d / 1024d / 1024d:0.0} GiB";
-        return $"{value / 1024d / 1024d / 1024d / 1024d:0.0} TiB";
+        switch (TransferJobLogic.Cancel(Biz, Id))
+        {
+            case CancelOutcome.NotFound:
+                return NotFound();
+            case CancelOutcome.NotRunning:
+                TempData["RunError"] = "Nur laufende Ausführungen können abgebrochen werden.";
+                break;
+            default:
+                TempData["RunSuccess"] = "Abbruch angefordert. Die Ausführung endet, sobald der laufende Schritt anhält.";
+                break;
+        }
+
+        return RedirectToPage(new { id = Id });
     }
 }

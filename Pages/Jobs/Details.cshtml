@@ -1,166 +1,168 @@
 @page
 @model MatBu.Pages.Jobs.DetailsModel
+@using MatBu.Logic
 @{
-    ViewData["Title"] = $"{Model.TaskName} · Ausführung #{Model.Job.Id}";
-    ViewData["UserName"] = Model.CurrentUser?.UserName;
-    var completedBytes = Model.Job.BytesWritten > 0 ? Math.Min(Model.Job.BytesTransferred, Model.Job.BytesWritten) : Model.Job.BytesTransferred;
-    var progress = Model.Job.TotalBytes == 0 ? 0 : (int)Math.Clamp(completedBytes * 100 / Model.Job.TotalBytes, 0, 100);
-    var selectedSourcePaths = MatBu.Services.SourceSelection.Parse(Model.Job.SourceSelectionJson);
+    var job = Model.Job;
+    var run = Model.Run;
+    ViewData["Title"] = $"{run.TaskName} · Ausführung #{job.Id}";
+    var selectedSourcePaths = MatBu.Services.SourceSelection.Parse(job.SourceSelectionJson);
+    var tabs = Model.Tabs;
+    var isActive = TransferJobLogic.IsActive(job.State);
+    var phaseText = string.IsNullOrWhiteSpace(job.Phase) ? job.State : job.Phase;
+    var progress = RunFormat.OverallProgress(job, run.IsCrossInstance);
+    var readPercent = RunFormat.Share(job.BytesRead, job.EstimatedSourceBytes);
+    var transferPercent = RunFormat.Share(job.BytesTransferred, job.EstimatedStoredBytes);
+    var writePercent = RunFormat.Share(job.BytesWritten, job.EstimatedStoredBytes);
 }
+
+@section Styles { <link rel="stylesheet" href="~/css/runs.css" asp-append-version="true" /> }
 
 <div class="page-heading">
     <div>
         <p class="eyebrow">Ausführungsprotokoll</p>
-        <h1>@Model.TaskName</h1>
-        <p>Ausführung #@Model.Job.Id · Versuch @Math.Max(1, Model.Job.Attempt) · Transfer-ID @Model.Job.TransferId</p>
+        <h1>@run.TaskName</h1>
+        <p>Ausführung #@job.Id · Versuch @Math.Max(1, job.Attempt) · Transfer-ID @job.TransferId</p>
     </div>
-    <div class="button-row">
-        @if (Model.Job.State == "Running" && Model.CurrentUser?.Role != MatBu.Models.UserRole.User)
+</div>
+
+@if (TempData["RunError"] is string runError) { <div class="test-result error">@runError</div> }
+@if (TempData["RunSuccess"] is string runSuccess) { <div class="test-result success">@runSuccess</div> }
+
+@* data-job-detail: job-detail-live.js updates everything inside while the run is not finished and reloads the page once it ends or resumes. *@
+<div class="run-detail" data-job-detail data-job-id="@job.Id" data-job-status="@job.State" data-job-cross="@(run.IsCrossInstance ? "1" : "0")">
+    <p class="run-detail-meta">Ausführung #@job.Id · Versuch @Math.Max(1, job.Attempt) · Transfer-ID <code>@job.TransferId</code></p>
+
+    <partial name="_Tabs" model="tabs" />
+
+    <section id="run-overview" class="run-panel" data-tab-panel="@DetailsModel.OverviewTab" data-tabs-for="@tabs.Id" role="tabpanel" hidden="@(!tabs.IsActive(tabs.Items[0]))">
+        <div class="job-route panel">
+            <section>
+                <span class="route-label">Quelle</span>
+                <strong>@run.Source.ObjectName</strong>
+                <small>@run.Source.Kind · @run.Source.InstanceName</small>
+                <code>@run.Source.Location</code>
+            </section>
+            <div class="route-arrow"><span>@run.Source.InstanceName</span><b><icon name="arrow" /></b><span>@run.Target.InstanceName</span></div>
+            <section>
+                <span class="route-label">Konfiguriertes Ziel</span>
+                <strong>@run.Target.ObjectName</strong>
+                <small>@run.Target.Kind · @run.Target.InstanceName</small>
+                <code>@run.Target.Location</code>
+            </section>
+        </div>
+
+        <div class="actual-destination panel">
+            <span class="route-label">Tatsächlich geschrieben nach</span>
+            <code>@run.ActualDestination</code>
+            @if (!string.IsNullOrWhiteSpace(job.ArchiveSha256)) { <small>SHA-256 <code>@job.ArchiveSha256</code></small> }
+        </div>
+
+        <div class="actual-destination panel">
+            <span class="route-label">Gesicherter Quellumfang</span>
+            @if (selectedSourcePaths.Count == 0) { <strong>Gesamtes Object</strong> }
+            else { <div class="job-tags">@foreach (var path in selectedSourcePaths) { <span class="job-tag">@path</span> }</div> }
+        </div>
+
+        @if (job.ConsistencyMode != BackupConsistencyMode.None)
         {
-            <button class="button" type="button" data-job-cancel="@Model.Job.Id">Ausführung abbrechen</button>
+            <div class="actual-destination panel">
+                <span class="route-label">Anwendungskonsistenz</span>
+                <strong>@RunFormat.ConsistencyName(job.ConsistencyMode)</strong>
+                <code>@job.ConsistencyContainerNames</code>
+                <small>Timeout @job.ConsistencyTimeoutSeconds Sekunden · Pre-/Post-Kommandos werden aus Sicherheitsgründen nicht in der Jobhistorie gespeichert.</small>
+            </div>
         }
-        <a class="button" asp-page="/Jobs">← Zur Historie</a>
-    </div>
-</div>
 
-<div class="job-route panel">
-    <section>
-        <span class="route-label">Quelle</span>
-        <strong>@Model.SourceObjectName</strong>
-        <small>@Model.SourceKind · @Model.SourceInstanceName</small>
-        <code>@Model.SourceLocation</code>
-    </section>
-    <div class="route-arrow"><span>@Model.SourceInstanceName</span><b>→</b><span>@Model.TargetInstanceName</span></div>
-    <section>
-        <span class="route-label">Konfiguriertes Ziel</span>
-        <strong>@Model.TargetObjectName</strong>
-        <small>@Model.TargetKind · @Model.TargetInstanceName</small>
-        <code>@Model.TargetLocation</code>
-    </section>
-</div>
+        @if (job.RetentionExpired)
+        {
+            <div class="test-result"><strong>Version durch Retention entfernt</strong><span>Das Ausführungsprotokoll bleibt erhalten, die Sicherungsdaten dieser Version sind nicht mehr wiederherstellbar.</span></div>
+        }
 
-<div class="actual-destination panel">
-    <span class="route-label">Tatsächlich geschrieben nach</span>
-    <code>@Model.ActualDestination</code>
-    @if (!string.IsNullOrWhiteSpace(Model.Job.ArchiveSha256)) { <small>SHA-256 <code>@Model.Job.ArchiveSha256</code></small> }
-</div>
-
-<div class="actual-destination panel">
-    <span class="route-label">Gesicherter Quellumfang</span>
-    @if (selectedSourcePaths.Count == 0) { <strong>Gesamtes Object</strong> }
-    else { <div class="job-tags">@foreach (var path in selectedSourcePaths) { <span class="job-tag">@path</span> }</div> }
-</div>
-
-@if (Model.Job.ConsistencyMode != MatBu.Models.BackupConsistencyMode.None)
-{
-    <div class="actual-destination panel">
-        <span class="route-label">Anwendungskonsistenz</span>
-        <strong>@ConsistencyName(Model.Job.ConsistencyMode)</strong>
-        <code>@Model.Job.ConsistencyContainerNames</code>
-        <small>Timeout @Model.Job.ConsistencyTimeoutSeconds Sekunden · Pre-/Post-Kommandos werden aus Sicherheitsgründen nicht in der Jobhistorie gespeichert.</small>
-    </div>
-}
-
-@if (Model.Job.RetentionExpired)
-{
-    <div class="test-result"><strong>Version durch Retention entfernt</strong><span>Das Ausführungsprotokoll bleibt erhalten, die Sicherungsdaten dieser Version sind nicht mehr wiederherstellbar.</span></div>
-}
-
-@{
-    var isActive = Model.Job.State is "Running" or "Queued";
-    var stateClass = Model.Job.State is "Failed" or "Fehler" or "Abgebrochen" ? "offline" : isActive ? "warning" : "";
-    var phaseText = string.IsNullOrWhiteSpace(Model.Job.Phase) ? Model.Job.State : Model.Job.Phase;
-    var readPercent = Pct(Model.Job.BytesRead, Model.Job.EstimatedSourceBytes);
-    var transferPercent = Pct(Model.Job.BytesTransferred, Model.Job.EstimatedStoredBytes);
-    var writePercent = Pct(Model.Job.BytesWritten, Model.Job.EstimatedStoredBytes);
-}
-
-<div class="panel job-live @(isActive ? "is-active" : "")" data-job-id="@Model.Job.Id" data-job-cross="@(Model.IsCrossInstance ? "1" : "0")">
-    <div class="job-live-head">
-        <span class="status @stateClass" data-job-state>@Model.Job.State</span>
-        <span class="phase-badge" data-job-phase>@phaseText</span>
-        <span class="job-live-updated">Aktualisiert <time data-job-updated>@Model.Job.UpdateDate.ToLocalTime().ToString("HH:mm:ss")</time></span>
-    </div>
-
-    <div class="overall-progress">
-        <div class="overall-progress-top">
-            <div><span class="overall-label">Gesamtfortschritt</span> <strong data-job-overall-percent>@progress%</strong></div>
-            <div class="overall-metrics">
-                <span data-job-overall-speed>—</span>
-                <span class="overall-eta" data-job-remaining>—</span>
+        <div class="panel job-live @(isActive ? "is-active" : "")">
+            <div class="job-live-head">
+                <span class="status @RunFormat.StateClass(job.State)" data-job-state>@job.State</span>
+                <span class="phase-badge" data-job-phase>@phaseText</span>
+                <span class="job-live-updated">Aktualisiert <time data-job-updated>@RunFormat.Time(job.UpdateDate)</time></span>
             </div>
-        </div>
-        <div class="progress-track large"><div class="progress-fill" data-job-overall-bar style="width:@progress%"></div></div>
-        <div class="overall-progress-foot"><span data-job-overall-bytes>@Model.FormatBytes(Model.Job.BytesWritten) / @Model.FormatBytes(Model.Job.EstimatedStoredBytes)</span><span>Ø aus geschriebenen Bytes seit Start</span></div>
-    </div>
 
-    <div class="pipeline-stages">
-        <div class="pipeline-stage stage-read">
-            <div class="pipeline-stage-head"><span class="stage-name">① Lesen &amp; Komprimieren</span><span class="stage-percent" data-stage-read-percent>@readPercent%</span></div>
-            <div class="progress-track"><div class="progress-fill" data-stage-read-bar style="width:@readPercent%"></div></div>
-            <div class="pipeline-stage-foot"><span data-stage-read-bytes>@Model.FormatBytes(Model.Job.BytesRead) / @Model.FormatBytes(Model.Job.EstimatedSourceBytes)</span><span class="stage-speed" data-stage-read-speed>@FormatSpeed(Model.Job.ReadSpeedBytesPerSecond)</span></div>
-        </div>
-
-        <div class="pipeline-stage stage-transfer" data-stage-transfer @(Model.IsCrossInstance ? "" : "hidden")>
-            <div class="pipeline-stage-head"><span class="stage-name">② Überträgt</span><span class="stage-percent" data-stage-transfer-percent>@transferPercent%</span></div>
-            <div class="progress-track"><div class="progress-fill" data-stage-transfer-bar style="width:@transferPercent%"></div></div>
-            <div class="pipeline-stage-foot"><span data-stage-transfer-bytes>@Model.FormatBytes(Model.Job.BytesTransferred) / @Model.FormatBytes(Model.Job.EstimatedStoredBytes)</span><span class="stage-speed" data-stage-transfer-speed>@FormatSpeed(Model.Job.SpeedBytesPerSecond)</span></div>
-        </div>
-
-        <div class="pipeline-stage stage-write">
-            <div class="pipeline-stage-head"><span class="stage-name">@(Model.IsCrossInstance ? "③" : "②") Schreibt Ziel</span><span class="stage-percent" data-stage-write-percent>@writePercent%</span></div>
-            <div class="progress-track"><div class="progress-fill" data-stage-write-bar style="width:@writePercent%"></div></div>
-            <div class="pipeline-stage-foot"><span data-stage-write-bytes>@Model.FormatBytes(Model.Job.BytesWritten) / @Model.FormatBytes(Model.Job.EstimatedStoredBytes)</span><span class="stage-speed" data-stage-write-speed>@FormatSpeed(Model.Job.WriteSpeedBytesPerSecond)</span></div>
-        </div>
-    </div>
-</div>
-
-<div class="stats job-stats">
-    <div class="stat"><span class="stat-label">Methode</span><div class="stat-value compact-value">@Model.MethodName</div></div>
-    <div class="stat"><span class="stat-label">Snapshot-ID</span><div class="stat-value compact-value">@Model.SnapshotLabel</div></div>
-    <div class="stat"><span class="stat-label">Quelldaten</span><div class="stat-value compact-value" data-job-source>@Model.FormatBytes(Model.Job.SourceBytes)</div></div>
-    <div class="stat"><span class="stat-label">Gespeichert</span><div class="stat-value compact-value" data-job-stored>@Model.FormatBytes(Model.Job.StoredBytes)</div></div>
-    <div class="stat"><span class="stat-label">Kompression</span><div class="stat-value compact-value">@CompressionName(Model.Job.Compression)</div><span class="stat-note">@(Model.Job.SourceBytes > 0 ? $"{Model.Job.StoredBytes * 100d / Model.Job.SourceBytes:0.0}% der Quelldaten" : "Keine Messdaten")</span></div>
-    <div class="stat"><span class="stat-label">Geschätzte Endgröße</span><div class="stat-value compact-value" data-job-estimated>@Model.FormatBytes(Model.Job.EstimatedStoredBytes)</div></div>
-    <div class="stat"><span class="stat-label">Wiederverwendet</span><div class="stat-value compact-value">@Model.FormatBytes(Model.Job.ReusedBytes)</div></div>
-    <div class="stat"><span class="stat-label">Effizienzquote</span><div class="stat-value compact-value">@Model.Efficiency</div><span class="stat-note">Anteil wiederverwendeter Quelldaten</span></div>
-</div>
-
-<div class="test-result error" data-job-error-panel @(string.IsNullOrWhiteSpace(Model.Job.Error) ? "hidden" : "")><strong>Fehler</strong><span data-job-error>@Model.Job.Error</span></div>
-
-<div class="panel job-log-panel">
-    <div class="panel-heading"><h2>Ablaufprotokoll</h2><span><span data-step-count>@Model.Steps.Count</span> Schritte</span></div>
-    <div class="empty" data-timeline-empty @(Model.Steps.Count == 0 ? "" : "hidden")>Noch kein Schrittprotokoll vorhanden.</div>
-    <ol class="job-timeline" data-job-timeline @(Model.Steps.Count == 0 ? "hidden" : "")>
-    @foreach (var step in Model.Steps)
-    {
-        <li id="step-@step.Id" class="@step.State.ToLowerInvariant()" data-step-id="@step.Id">
-            <div class="timeline-marker"></div>
-            <div class="timeline-content">
-                <div class="timeline-heading">
-                    <div><span class="status @StepStatusClass(step.State)">@step.Stage</span><strong>@step.State</strong></div>
-                    <time>@step.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</time>
+            <div class="overall-progress">
+                <div class="overall-progress-top">
+                    <div><span class="overall-label">Gesamtfortschritt</span> <strong data-job-overall-percent>@(progress)%</strong></div>
+                    <div class="overall-metrics">
+                        <span data-job-overall-speed>—</span>
+                        <span class="overall-eta" data-job-remaining>@(isActive ? "—" : RunFormat.Remaining(job))</span>
+                    </div>
                 </div>
-                <p>@step.Message</p>
-                <div class="timeline-meta">
-                    @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span>⇄ @step.InstanceName</span> }
-                    @if (!string.IsNullOrWhiteSpace(step.Location)) { <code>@step.Location</code> }
-                    @if (step.TotalBytes > 0) { <span>@step.BytesTransferred / @step.TotalBytes Bytes</span> }
+                <div class="progress-track large"><div class="progress-fill" data-job-overall-bar style="width:@(progress)%"></div></div>
+                <div class="overall-progress-foot"><span data-job-overall-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span>Ø aus geschriebenen Bytes seit Start</span></div>
+            </div>
+
+            <div class="pipeline-stages">
+                <div class="pipeline-stage stage-read">
+                    <div class="pipeline-stage-head"><span class="stage-name">① Lesen &amp; Komprimieren</span><span class="stage-percent" data-stage-read-percent>@readPercent%</span></div>
+                    <div class="progress-track"><div class="progress-fill" data-stage-read-bar style="width:@readPercent%"></div></div>
+                    <div class="pipeline-stage-foot"><span data-stage-read-bytes>@RunFormat.Bytes(job.BytesRead) / @RunFormat.Bytes(job.EstimatedSourceBytes)</span><span class="stage-speed" data-stage-read-speed>@RunFormat.Speed(job.ReadSpeedBytesPerSecond)</span></div>
+                </div>
+
+                <div class="pipeline-stage stage-transfer" data-stage-transfer hidden="@(!run.IsCrossInstance)">
+                    <div class="pipeline-stage-head"><span class="stage-name">② Überträgt</span><span class="stage-percent" data-stage-transfer-percent>@transferPercent%</span></div>
+                    <div class="progress-track"><div class="progress-fill" data-stage-transfer-bar style="width:@transferPercent%"></div></div>
+                    <div class="pipeline-stage-foot"><span data-stage-transfer-bytes>@RunFormat.Bytes(job.BytesTransferred) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="stage-speed" data-stage-transfer-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span></div>
+                </div>
+
+                <div class="pipeline-stage stage-write">
+                    <div class="pipeline-stage-head"><span class="stage-name">@(run.IsCrossInstance ? "③" : "②") Schreibt Ziel</span><span class="stage-percent" data-stage-write-percent>@writePercent%</span></div>
+                    <div class="progress-track"><div class="progress-fill" data-stage-write-bar style="width:@writePercent%"></div></div>
+                    <div class="pipeline-stage-foot"><span data-stage-write-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="stage-speed" data-stage-write-speed>@RunFormat.Speed(job.WriteSpeedBytesPerSecond)</span></div>
                 </div>
             </div>
-        </li>
-    }
-    </ol>
+        </div>
+
+        <div class="stats job-stats">
+            <div class="stat"><span class="stat-label">Methode</span><div class="stat-value compact-value">@MatBu.Services.BackupMethodPolicy.Label(job.Method)</div></div>
+            <div class="stat"><span class="stat-label">Snapshot-ID</span><div class="stat-value compact-value">@RunFormat.SnapshotLabel(job)</div></div>
+            <div class="stat"><span class="stat-label">Quelldaten</span><div class="stat-value compact-value" data-job-source>@RunFormat.Bytes(job.SourceBytes)</div></div>
+            <div class="stat"><span class="stat-label">Gespeichert</span><div class="stat-value compact-value" data-job-stored>@RunFormat.Bytes(job.StoredBytes)</div></div>
+            <div class="stat"><span class="stat-label">Kompression</span><div class="stat-value compact-value">@RunFormat.CompressionName(job.Compression)</div><span class="stat-note">@(job.SourceBytes > 0 ? $"{RunFormat.CompressionRate(job)} der Quelldaten" : "Keine Messdaten")</span></div>
+            <div class="stat"><span class="stat-label">Geschätzte Endgröße</span><div class="stat-value compact-value" data-job-estimated>@RunFormat.Bytes(job.EstimatedStoredBytes)</div></div>
+            <div class="stat"><span class="stat-label">Wiederverwendet</span><div class="stat-value compact-value">@RunFormat.Bytes(job.ReusedBytes)</div></div>
+            <div class="stat"><span class="stat-label">Effizienzquote</span><div class="stat-value compact-value">@RunFormat.Efficiency(job)</div><span class="stat-note">Anteil wiederverwendeter Quelldaten</span></div>
+        </div>
+
+        <div class="test-result error" data-job-error-panel hidden="@string.IsNullOrWhiteSpace(job.Error)"><strong>Fehler</strong><span data-job-error>@job.Error</span></div>
+    </section>
+
+    <section id="run-log" class="run-panel" data-tab-panel="@DetailsModel.LogTab" data-tabs-for="@tabs.Id" role="tabpanel" hidden="@(!tabs.IsActive(tabs.Items[1]))">
+        <div class="panel job-log-panel">
+            <div class="panel-heading"><h2>Ablaufprotokoll</h2><span><span data-step-count>@run.Steps.Count</span> Schritte</span></div>
+            <div class="empty" data-timeline-empty hidden="@(run.Steps.Count > 0)">Noch kein Schrittprotokoll vorhanden.</div>
+            <ol class="job-timeline" data-job-timeline hidden="@(run.Steps.Count == 0)">
+            @foreach (var step in run.Steps)
+            {
+                <li id="step-@step.Id" class="@step.State.ToLowerInvariant()" data-step-id="@step.Id">
+                    <div class="timeline-marker"></div>
+                    <div class="timeline-content">
+                        <div class="timeline-heading">
+                            <div><span class="status @RunFormat.StepStateClass(step.State)">@step.Stage</span><strong>@step.State</strong></div>
+                            <time>@step.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</time>
+                        </div>
+                        <p>@step.Message</p>
+                        <div class="timeline-meta">
+                            @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span><icon name="instances" />@step.InstanceName</span> }
+                            @if (!string.IsNullOrWhiteSpace(step.Location)) { <code>@step.Location</code> }
+                            @if (step.TotalBytes > 0) { <span>@step.BytesTransferred / @step.TotalBytes Bytes</span> }
+                        </div>
+                    </div>
+                </li>
+            }
+            </ol>
+        </div>
+    </section>
+
+    @* Cancel (the dangerous button of the bar) only while the run runs: job-detail-live.js hides it as soon as the run ends. *@
+    <form method="post" data-job-actions>
+        <partial name="_ActionBar" model="Model.Actions" />
+    </form>
 </div>
 
-@section Scripts {
-    <script src="~/job-detail-live.js" asp-append-version="true"></script>
-}
-
-@functions {
-    static int Pct(long value, long total) => total <= 0 ? 0 : (int)Math.Clamp(value * 100 / total, 0, 100);
-    string FormatSpeed(long value) => value <= 0 ? "—" : value >= 1024 * 1024 ? $"{value / 1024d / 1024d:0.0} MB/s" : $"{value / 1024d:0.0} KB/s";
-    string CompressionName(MatBu.Models.BackupCompression value) => value switch { MatBu.Models.BackupCompression.Fast => "Brotli schnell", MatBu.Models.BackupCompression.Balanced => "Brotli ausgewogen", MatBu.Models.BackupCompression.Maximum => "Brotli maximal", _ => "Unkomprimiert" };
-    string ConsistencyName(MatBu.Models.BackupConsistencyMode value) => value switch { MatBu.Models.BackupConsistencyMode.DockerPause => "Docker Pause", MatBu.Models.BackupConsistencyMode.DockerExec => "Docker Pre-/Post-Hook", _ => "Crash-konsistent" };
-    string StepStatusClass(string state) => state is "Failed" or "Cancelled" ? "offline" : state is "Started" or "Queued" or "Resumed" ? "warning" : "";
-}
+@section Scripts { <script src="~/job-detail-live.js" asp-append-version="true"></script> }

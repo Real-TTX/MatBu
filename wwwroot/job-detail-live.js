@@ -1,173 +1,245 @@
+/* The live run page (Pages/Jobs/Details). Every [data-job-detail] root follows its own run (data-job-id) and touches only what is inside it.
+   - Polls every second while the run is active, every 15 s while it waits for a resume (Fehler), not at all once it is finished.
+   - A run that ends or resumes changes more than the live values (destination, checksum, figures, actions): the page loads again, so
+     nothing on it is older than the run. The open tab is kept in the address (#log).
+   - No poll in a hidden tab or while the connection is down (window.MatBuConnection); at once when the tab or the connection is back.
+   - 401: the session has ended, to the sign-in. Any other failure marks the live values as not current (is-stale) until the next answer. */
 (() => {
-  const root = document.querySelector('.job-live[data-job-id]');
-  if (!root) return;
-  const jobId = root.dataset.jobId;
-  const isCross = root.dataset.jobCross === '1';
+  'use strict';
 
-  const TERMINAL = new Set(['Completed', 'Failed', 'Fehler', 'Cancelled', 'Abgebrochen']);
-  const fmtBytes = v => {
-    v = v || 0;
-    return v >= 1024 ** 4 ? `${(v / 1024 ** 4).toFixed(2)} TiB`
-      : v >= 1024 ** 3 ? `${(v / 1024 ** 3).toFixed(2)} GiB`
-      : v >= 1024 ** 2 ? `${(v / 1024 ** 2).toFixed(1)} MiB`
-      : v >= 1024 ? `${(v / 1024).toFixed(1)} KiB` : `${v} B`;
+  const FAST = 1000;
+  const SLOW = 15000;
+  const TIMEOUT = 10000;
+  const FINAL = new Set(['Completed', 'Abgebrochen', 'Cancelled']);
+  const ACTIVE = new Set(['Running', 'Queued']);
+
+  // The same numbers and words as Logic/RunFormat.cs, so a value does not change its look when the script takes it over.
+  const number = (value, digits) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+  const formatBytes = value => {
+    value = value || 0;
+    if (value >= 1024 ** 4) return `${number(value / 1024 ** 4, 2)} TiB`;
+    if (value >= 1024 ** 3) return `${number(value / 1024 ** 3, 2)} GiB`;
+    if (value >= 1024 ** 2) return `${number(value / 1024 ** 2, 1)} MiB`;
+    if (value >= 1024) return `${number(value / 1024, 1)} KiB`;
+    return `${Math.max(0, value)} B`;
   };
-  const fmtSpeed = v => v <= 0 ? '—' : v >= 1024 ** 2 ? `${(v / 1024 ** 2).toFixed(1)} MB/s` : `${(v / 1024).toFixed(1)} KB/s`;
-  const fmtDuration = seconds => {
+  const formatSpeed = value => !value || value <= 0 ? '—' : value >= 1024 * 1024 ? `${number(value / 1024 / 1024, 1)} MB/s` : `${number(value / 1024, 1)} KB/s`;
+  const pad = value => String(value).padStart(2, '0');
+  const formatTime = value => { const date = new Date(value); return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`; };
+  const formatDateTime = value => { const date = new Date(value); return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ${formatTime(value)}`; };
+  const formatDuration = seconds => {
     if (!isFinite(seconds) || seconds <= 0) return '—';
     seconds = Math.ceil(seconds);
-    const d = Math.floor(seconds / 86400); seconds %= 86400;
-    const h = Math.floor(seconds / 3600); seconds %= 3600;
-    const m = Math.floor(seconds / 60); seconds %= 60;
-    if (d > 0) return `${d}T ${h}Std`;
-    if (h > 0) return `${h}Std ${m}Min`;
-    if (m > 0) return `${m}Min ${seconds}Sek`;
-    return `${seconds}Sek`;
+    const days = Math.floor(seconds / 86400); seconds %= 86400;
+    const hours = Math.floor(seconds / 3600); seconds %= 3600;
+    const minutes = Math.floor(seconds / 60); seconds %= 60;
+    if (days > 0) return `${days}T ${hours}Std`;
+    if (hours > 0) return `${hours}Std ${minutes}Min`;
+    return minutes > 0 ? `${minutes}Min ${seconds}Sek` : `${seconds}Sek`;
   };
-  const pct = (value, total) => total > 0 ? Math.min(100, Math.round(value * 100 / total)) : 0;
-  const set = (sel, text) => { const el = root.querySelector(sel); if (el) el.textContent = text; };
-  const bar = (sel, percent) => { const el = root.querySelector(sel); if (el) el.style.width = `${percent}%`; };
+  const share = (value, total) => total > 0 ? Math.min(100, Math.max(0, Math.floor(value * 100 / total))) : 0;
+  const stateClass = state => ['Fehler', 'Failed', 'Abgebrochen', 'Cancelled'].includes(state) ? 'offline' : ACTIVE.has(state) ? 'warning' : '';
+  const stepClass = state => state === 'Failed' || state === 'Cancelled' ? 'offline' : ['Started', 'Queued', 'Resumed'].includes(state) ? 'warning' : '';
+  const offline = () => window.MatBuConnection !== undefined && !window.MatBuConnection.online;
 
-  const stage = (name, value, total, speed) => {
-    const p = pct(value, total);
-    set(`[data-stage-${name}-percent]`, `${p}%`);
-    bar(`[data-stage-${name}-bar]`, p);
-    set(`[data-stage-${name}-bytes]`, `${fmtBytes(value)} / ${fmtBytes(total)}`);
-    set(`[data-stage-${name}-speed]`, fmtSpeed(speed));
-  };
+  function element(tag, className, text) {
+    const result = document.createElement(tag);
+    if (className) result.className = className;
+    if (text !== undefined) result.textContent = text;
+    return result;
+  }
 
-  const applyState = job => {
-    const stateEl = root.querySelector('[data-job-state]');
-    if (stateEl) {
-      stateEl.textContent = job.state;
-      const failed = job.state === 'Failed' || job.state === 'Fehler' || job.state === 'Abgebrochen';
-      const active = job.state === 'Running' || job.state === 'Queued';
-      stateEl.className = `status ${failed ? 'offline' : active ? 'warning' : ''}`;
+  function instancesIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'ui-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#icon-instances');
+    svg.append(use);
+    return svg;
+  }
+
+  // A step as the page renders it; every value goes in as text (messages and paths come from the backed-up data).
+  function stepItem(step) {
+    const item = element('li', (step.state || '').toLowerCase());
+    item.id = `step-${step.id}`;
+    item.dataset.stepId = step.id;
+    const title = element('div');
+    title.append(element('span', `status ${stepClass(step.state)}`.trim(), step.stage || ''), element('strong', '', step.state || ''));
+    const heading = element('div', 'timeline-heading');
+    heading.append(title, element('time', '', formatDateTime(step.createDate)));
+    const meta = element('div', 'timeline-meta');
+    if (step.instanceName) {
+      const instance = element('span');
+      instance.append(instancesIcon(), document.createTextNode(step.instanceName));
+      meta.append(instance);
     }
-    document.querySelectorAll('[data-job-cancel]').forEach(btn => { btn.hidden = job.state !== 'Running'; });
-    const phaseEl = root.querySelector('[data-job-phase]');
-    if (phaseEl) {
+    if (step.location) meta.append(element('code', '', step.location));
+    if (step.totalBytes > 0) meta.append(element('span', '', `${step.bytesTransferred} / ${step.totalBytes} Bytes`));
+    const content = element('div', 'timeline-content');
+    content.append(heading, element('p', '', step.message || ''), meta);
+    item.append(element('div', 'timeline-marker'), content);
+    return item;
+  }
+
+  // The tabs of the page: #log (or #step-…, a link from the protocol) opens the protocol, and the open tab survives a reload.
+  function keepTab(root) {
+    const tabs = root.querySelector('[data-tabs]');
+    if (!tabs) return;
+    const hash = location.hash;
+    if (hash === '#log' || hash.startsWith('#step-')) {
+      tabs.querySelector('[data-tab="log"]')?.click();
+      if (hash.startsWith('#step-')) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'center' });
+    }
+    tabs.addEventListener('click', event => {
+      const tab = event.target.closest('[data-tab]');
+      if (!tab) return;
+      history.replaceState(history.state, '', tab.dataset.tab === 'log' ? '#log' : location.pathname + location.search);
+    });
+  }
+
+  function follow(root) {
+    const jobId = root.dataset.jobId;
+    const isCross = root.dataset.jobCross === '1';
+    const renderedActive = ACTIVE.has(root.dataset.jobStatus);
+    let state = root.dataset.jobStatus;
+    let busy = false;
+    let leaving = false;
+    let gone = false;
+    let timer = null;
+
+    const all = selector => root.querySelectorAll(selector);
+    const set = (selector, text) => { for (const target of all(selector)) target.textContent = text; };
+    const bar = (selector, percent) => { for (const target of all(selector)) target.style.width = `${percent}%`; };
+    const leave = url => { leaving = true; if (url) location.href = url; else location.reload(); };
+
+    function stage(name, value, total, speed) {
+      const percent = share(value, total);
+      set(`[data-stage-${name}-percent]`, `${percent}%`);
+      bar(`[data-stage-${name}-bar]`, percent);
+      set(`[data-stage-${name}-bytes]`, `${formatBytes(value)} / ${formatBytes(total)}`);
+      set(`[data-stage-${name}-speed]`, formatSpeed(speed));
+    }
+
+    function overall(job) {
+      const estimate = job.estimatedStoredBytes || job.totalBytes || 0;
+      // The stage at the front drives the overall bar, each in its own unit: read counts source bytes, transfer and write stored bytes.
+      let produced = 0;
+      let target = estimate;
+      if (job.bytesWritten > 0) { produced = job.bytesWritten; }
+      else if (isCross && job.bytesTransferred > 0) { produced = job.bytesTransferred; }
+      else if (job.bytesRead > 0) { produced = job.bytesRead; target = job.estimatedSourceBytes || 0; }
+
+      const percent = job.state === 'Completed' ? 100 : share(produced, target);
+      set('[data-job-overall-percent]', `${percent}%`);
+      bar('[data-job-overall-bar]', percent);
+      set('[data-job-overall-bytes]', `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
+
+      // The average of the front stage since the start ("what was written in the time that passed").
+      const elapsed = (Date.now() - new Date(job.createDate).getTime()) / 1000;
+      const average = elapsed > 0 ? produced / elapsed : 0;
+      set('[data-job-overall-speed]', average > 0 ? `Ø ${formatSpeed(average)}` : '—');
+      let remaining = '—';
+      if (job.state === 'Completed') remaining = 'Fertig';
+      else if (job.state === 'Abgebrochen' || job.state === 'Cancelled') remaining = 'Abgebrochen';
+      else if (job.state === 'Fehler' || job.state === 'Failed') remaining = 'Fehlgeschlagen';
+      else if (target > 0 && average > 0 && target > produced) remaining = `noch ${formatDuration((target - produced) / average)}`;
+      set('[data-job-remaining]', remaining);
+    }
+
+    function appendSteps(steps) {
+      const list = root.querySelector('[data-job-timeline]');
+      if (!list) return;
+      const known = new Set(Array.from(list.querySelectorAll('li[data-step-id]'), item => item.dataset.stepId));
+      let added = 0;
+      for (const step of steps) {
+        if (known.has(String(step.id))) continue;
+        list.append(stepItem(step));
+        added++;
+      }
+      if (added > 0) {
+        list.hidden = false;
+        for (const empty of all('[data-timeline-empty]')) empty.hidden = true;
+      }
+      set('[data-step-count]', String(list.querySelectorAll('li[data-step-id]').length));
+    }
+
+    function apply(job, steps) {
+      state = job.state;
+      root.dataset.jobStatus = job.state;
+      for (const badge of all('[data-job-state]')) {
+        badge.textContent = job.state;
+        badge.className = `status ${stateClass(job.state)}`.trim();
+      }
       const phase = job.phase && job.phase.trim() ? job.phase : job.state;
-      phaseEl.textContent = phase;
-      phaseEl.classList.toggle('is-paused', phase.includes('pausiert'));
-    }
-    root.classList.toggle('is-active', job.state === 'Running' || job.state === 'Queued');
-  };
+      for (const badge of all('[data-job-phase]')) {
+        badge.textContent = phase;
+        badge.classList.toggle('is-paused', phase.includes('pausiert'));
+      }
+      for (const panel of all('.job-live')) panel.classList.toggle('is-active', ACTIVE.has(job.state));
 
-  const overall = job => {
-    const est = job.estimatedStoredBytes || job.totalBytes || 0;
-    // The frontier stage drives the overall bar, using each stage's own unit/denominator so read
-    // (uncompressed source bytes) is never divided by the compressed stored estimate.
-    let produced, target;
-    if (job.bytesWritten > 0) { produced = job.bytesWritten; target = est; }
-    else if (isCross && job.bytesTransferred > 0) { produced = job.bytesTransferred; target = est; }
-    else if (job.bytesRead > 0) { produced = job.bytesRead; target = job.estimatedSourceBytes || 0; }
-    else { produced = 0; target = est; }
+      // Cancel only while the run runs and was not asked to stop yet (the dangerous button of the action bar, or a row button).
+      const cancellable = job.state === 'Running' && job.cancelRequested !== true;
+      for (const cancel of all('[data-job-actions] .button.danger, [data-job-actions] .action-bar-gap, [data-job-cancel]')) cancel.hidden = !cancellable;
 
-    const percent = (TERMINAL.has(job.state) && job.state === 'Completed') ? 100 : pct(produced, target);
-    set('[data-job-overall-percent]', `${percent}%`);
-    bar('[data-job-overall-bar]', percent);
-    set('[data-job-overall-bytes]', `${fmtBytes(job.bytesWritten)} / ${fmtBytes(est)}`);
+      overall(job);
+      stage('read', job.bytesRead, job.estimatedSourceBytes, job.readSpeedBytesPerSecond);
+      if (isCross) stage('transfer', job.bytesTransferred, job.estimatedStoredBytes, job.speedBytesPerSecond);
+      stage('write', job.bytesWritten, job.estimatedStoredBytes, job.writeSpeedBytesPerSecond);
+      set('[data-job-updated]', formatTime(job.updateDate));
+      set('[data-job-source]', formatBytes(job.sourceBytes));
+      set('[data-job-stored]', formatBytes(job.storedBytes));
+      set('[data-job-estimated]', formatBytes(job.estimatedStoredBytes));
 
-    // Average throughput = finished bytes of the frontier stage / elapsed since start, per the user's
-    // "based on what was finally written and how much time elapsed" definition.
-    const elapsed = (Date.now() - new Date(job.createDate).getTime()) / 1000;
-    const remaining = target - produced;
-    const avg = elapsed > 0 ? produced / elapsed : 0;
-    set('[data-job-overall-speed]', avg > 0 ? `Ø ${fmtSpeed(avg)}` : '—');
+      const error = job.error && job.error.trim() ? job.error : '';
+      for (const panel of all('[data-job-error-panel]')) panel.hidden = !error;
+      set('[data-job-error]', error);
 
-    const remainingEl = root.querySelector('[data-job-remaining]');
-    if (remainingEl) {
-      if (job.state === 'Completed') remainingEl.textContent = 'Fertig';
-      else if (job.state === 'Abgebrochen') remainingEl.textContent = 'Abgebrochen';
-      else if (job.state === 'Failed' || job.state === 'Fehler') remainingEl.textContent = 'Fehlgeschlagen';
-      else if (target > 0 && avg > 0 && remaining > 0) remainingEl.textContent = `noch ${fmtDuration(remaining / avg)}`;
-      else remainingEl.textContent = '—';
-    }
-  };
-
-  const stepClass = s => (s === 'Failed' || s === 'Cancelled') ? 'offline' : (s === 'Started' || s === 'Queued' || s === 'Resumed') ? 'warning' : '';
-  const appendSteps = steps => {
-    const list = root.parentElement.querySelector('[data-job-timeline]') || document.querySelector('[data-job-timeline]');
-    if (!list) return;
-    const empty = document.querySelector('[data-timeline-empty]');
-    const known = new Set([...list.querySelectorAll('li[data-step-id]')].map(li => li.dataset.stepId));
-    let added = 0;
-    for (const step of steps) {
-      if (known.has(String(step.id))) continue;
-      const li = document.createElement('li');
-      li.className = (step.state || '').toLowerCase();
-      li.dataset.stepId = step.id;
-      const meta = [];
-      if (step.instanceName) meta.push(`<span>⇄ ${step.instanceName}</span>`);
-      if (step.location) meta.push(`<code>${step.location}</code>`);
-      if (step.totalBytes > 0) meta.push(`<span>${step.bytesTransferred} / ${step.totalBytes} Bytes</span>`);
-      const time = new Date(step.createDate).toLocaleString('de-DE');
-      li.innerHTML = `<div class="timeline-marker"></div><div class="timeline-content">`
-        + `<div class="timeline-heading"><div><span class="status ${stepClass(step.state)}">${step.stage}</span><strong>${step.state}</strong></div><time>${time}</time></div>`
-        + `<p>${step.message || ''}</p><div class="timeline-meta">${meta.join('')}</div></div>`;
-      list.appendChild(li);
-      added++;
-    }
-    if (added > 0) {
-      list.hidden = false;
-      if (empty) empty.hidden = true;
-    }
-    const count = document.querySelector('[data-step-count]');
-    if (count) count.textContent = list.querySelectorAll('li[data-step-id]').length;
-  };
-
-  let timer = null;
-  const refresh = async () => {
-    let payload;
-    try {
-      const res = await fetch(`/api/transfer-jobs/${jobId}`, { headers: { 'Accept': 'application/json' } });
-      if (!res.ok) return;
-      payload = await res.json();
-    } catch { return; }
-    const job = payload.job;
-    if (!job) return;
-
-    applyState(job);
-    overall(job);
-    stage('read', job.bytesRead, job.estimatedSourceBytes, job.readSpeedBytesPerSecond);
-    if (isCross) stage('transfer', job.bytesTransferred, job.estimatedStoredBytes, job.speedBytesPerSecond);
-    stage('write', job.bytesWritten, job.estimatedStoredBytes, job.writeSpeedBytesPerSecond);
-
-    const updated = root.querySelector('[data-job-updated]');
-    if (updated) updated.textContent = new Date(job.updateDate).toLocaleTimeString('de-DE');
-
-    document.querySelectorAll('[data-job-source]').forEach(e => e.textContent = fmtBytes(job.sourceBytes));
-    document.querySelectorAll('[data-job-stored]').forEach(e => e.textContent = fmtBytes(job.storedBytes));
-    document.querySelectorAll('[data-job-estimated]').forEach(e => e.textContent = fmtBytes(job.estimatedStoredBytes));
-
-    const errPanel = document.querySelector('[data-job-error-panel]');
-    if (errPanel) {
-      const hasError = job.error && job.error.trim();
-      errPanel.hidden = !hasError;
-      const errText = errPanel.querySelector('[data-job-error]');
-      if (errText && hasError) errText.textContent = job.error;
+      if (Array.isArray(steps)) appendSteps(steps);
     }
 
-    if (Array.isArray(payload.steps)) appendSteps(payload.steps);
-
-    if (TERMINAL.has(job.state) && timer) { clearInterval(timer); timer = null; }
-  };
-
-  document.addEventListener('click', async event => {
-    const btn = event.target.closest('[data-job-cancel]');
-    if (!btn) return;
-    event.preventDefault();
-    if (!window.confirm('Diese Ausführung wirklich abbrechen?')) return;
-    btn.disabled = true;
-    try {
-      const res = await fetch(`/api/transfer-jobs/${btn.dataset.jobCancel}/cancel`, { method: 'POST' });
-      if (!res.ok) btn.disabled = false;
-      else refresh();
-    } catch {
-      btn.disabled = false;
+    async function refresh() {
+      if (busy || leaving || gone || document.hidden || offline()) return;
+      busy = true;
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), TIMEOUT);
+      try {
+        const response = await fetch(`/api/transfer-jobs/${encodeURIComponent(jobId)}`, {
+          headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+        });
+        if (response.status === 401) { leave('/Login'); return; }
+        if (response.status === 404) { gone = true; root.classList.add('is-stale'); return; }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = await response.json();
+        const job = payload && payload.job;
+        if (!job) throw new Error('Keine Ausführung in der Antwort.');
+        if (ACTIVE.has(job.state) !== renderedActive) { leave(); return; }
+        apply(job, payload.steps);
+        root.classList.remove('is-stale');
+      } catch {
+        root.classList.add('is-stale');
+      } finally {
+        window.clearTimeout(timeout);
+        busy = false;
+      }
     }
-  });
-  refresh();
-  timer = window.setInterval(refresh, 1000);
+
+    function schedule() {
+      window.clearTimeout(timer);
+      if (FINAL.has(state) || gone || leaving) return;
+      timer = window.setTimeout(async () => { await refresh(); schedule(); }, ACTIVE.has(state) ? FAST : SLOW);
+    }
+
+    // A finished run does not change any more: nothing to ask for.
+    const now = () => { if (!FINAL.has(state)) refresh().then(schedule); };
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) now(); });
+    document.addEventListener('matbu:online', now);
+    document.addEventListener('matbu:offline', () => { if (!FINAL.has(state)) root.classList.add('is-stale'); });
+    now();
+  }
+
+  for (const root of document.querySelectorAll('[data-job-detail]')) {
+    keepTab(root);
+    follow(root);
+  }
 })();
