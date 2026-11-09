@@ -1,6 +1,7 @@
+# The stack of tests/e2e/Run-MatBuE2E.ps1: primary, worker and secondary built from this repository (port 9294).
 services:
   primary:
-    build: .
+    build: ../..
     container_name: matbu-e2e-primary
     ports:
       - "9294:9293"
@@ -13,7 +14,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
 
   worker:
-    build: .
+    build: ../..
     container_name: matbu-e2e-worker
     environment:
       ASPNETCORE_ENVIRONMENT: Development
@@ -27,7 +28,7 @@ services:
       - primary
 
   secondary:
-    build: .
+    build: ../..
     container_name: matbu-e2e-secondary
     environment:
       ASPNETCORE_ENVIRONMENT: Development
@@ -42,7 +43,7 @@ services:
       - primary
 
   consistency-helper:
-    build: .
+    build: ../..
     container_name: matbu-e2e-consistency-helper
     entrypoint: ["/bin/sh", "-c"]
     command: ["while true; do sleep 3600; done"]

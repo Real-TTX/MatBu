@@ -1,3 +1,5 @@
+# A Samba share for trying SMB objects against the local stack (docker-compose.local.yml must run):
+#   docker compose -f tests/e2e/docker-compose.smb.yml up -d   ->  Object location \\matbu-smb-smoke\MatBuTest, user matbu
 name: matbu-smb-smoke
 
 services:
@@ -21,7 +23,7 @@ services:
 networks:
   matbu:
     external: true
-    name: matbu_default
+    name: matbu-local_default
 
 volumes:
   matbu-smb-smoke-data:

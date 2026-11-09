@@ -4,7 +4,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$ComposeFile = Join-Path $ProjectRoot "docker-compose.e2e.yml"
+$ComposeFile = Join-Path $PSScriptRoot "docker-compose.yml"
 $BaseUrl = "http://localhost:9294"
 $ComposeArgs = @("compose", "-p", "matbu-e2e", "-f", $ComposeFile)
 $Session = New-Object Microsoft.PowerShell.Commands.WebRequestSession

@@ -38,29 +38,38 @@ Alle Bilder zeigen eine Demo-Installation mit erfundenen Quellen, Zielen und Job
 
 ## Starten
 
-Die einfachste Production-Installation besteht aus einem Container für Oberfläche, Scheduler und Transfer-Worker:
+Ein Container übernimmt Oberfläche, Scheduler, Benachrichtigungen und die Ausführung der Jobs. Für jeden Branch gibt es einen Stack, ohne Umgebungsvariablen und ohne Platzhalter:
+
+| Stack | Datei | Image | Version |
+|---|---|---|---|
+| Release (`main`) | `docker-compose.yml` | `ghcr.io/real-ttx/matbu:latest` | `<major>.<minor>.<Build>-<Datum>`, z. B. `0.7.42-20261109` |
+| Development (`dev`) | `docker-compose.dev.yml` | `ghcr.io/real-ttx/matbu:nightly` | `nightly-<Build>-<Datum>` |
+| Lokal | `docker-compose.local.yml` | aus diesem Ordner gebaut | `local-<Datum>` |
 
 ```bash
-docker compose -f docker-compose.production.yml up -d
+docker compose up -d                                        # Release
+docker compose -f docker-compose.dev.yml up -d              # Development
+docker compose -f docker-compose.local.yml up -d --build    # Lokal: jede Änderung neu bauen und starten
 ```
 
-Sie lädt `ghcr.io/real-ttx/matbu:latest`, veröffentlicht Port 9293 und speichert alle MatBu-Daten im Volume `matbu_matbu-data`. Für größere Installationen bleibt `docker-compose.release.yml` mit getrenntem Web-/Scheduler- und Worker-Container verfügbar.
+Die Oberfläche ist danach unter `http://localhost:9293` erreichbar (erste Anmeldung `admin` / `admin`, danach das Passwort ändern). Alle Daten liegen im Volume `web-data` des Stacks (`matbu_web-data`, `matbu-dev_web-data`, `matbu-local_web-data`). Zeitzone, Transfer, Benachrichtigungen und Secondary-Instanzen werden in der Oberfläche eingestellt. Die Version steht unten links im Menü; ein Klick darauf öffnet **Über MatBu**.
 
-```powershell
-docker compose build
-docker compose up -d
+Laufen zwei MatBu-Container auf demselben Datenvolume (z. B. Web und Worker einer getrennten Installation wie in Mattiverse), führt immer nur einer die Jobs aus: Er hält die Sperre `/data/executor.lock`, der andere übernimmt erst, wenn der erste stoppt. `MATBU_ALL_IN_ONE` wird dafür nicht mehr gebraucht.
+
+Für Zugriffe aus anderen Netzen gehört vor Port 9293 ein HTTPS-Reverse-Proxy; die Secondary baut ihre Verbindung ausgehend zu dessen öffentlicher HTTPS-Adresse auf. `MATBU_TRUST_FORWARD_HEADERS=true` darf nur in diesem abgeschirmten Proxy-Aufbau gesetzt werden.
+
+### Umstieg von `docker-compose.production.yml`
+
+Bis Version 0.6 hieß der Dienst `matbu` und das Volume `matbu_matbu-data`. Der Release-Stack nennt sie jetzt `web` und `matbu_web-data`. Die Daten einmalig umziehen, bevor der neue Stack startet:
+
+```bash
+docker compose -p matbu down                     # alten Container stoppen (das Volume bleibt)
+docker volume create matbu_web-data
+docker run --rm -v matbu_matbu-data:/from -v matbu_web-data:/to alpine sh -c "cp -a /from/. /to/"
+docker compose up -d --remove-orphans
 ```
 
-Die Oberfläche ist danach unter `http://localhost:9293` erreichbar. Die Daten liegen im Docker-Volume `matbu_matbu-data`.
-
-Für einen produktionsnahen Release-Stack zuerst `.env.production.example` nach `.env.production` kopieren und die Netzwerk- und Proxy-Einstellungen prüfen.
-
-```powershell
-docker build -t matbu:latest .
-docker compose --env-file .env.production -f docker-compose.release.yml up -d
-```
-
-Der Release-Stack bindet Port 9293 standardmäßig nur an `127.0.0.1`. Für Zugriffe aus anderen Netzen gehört davor ein HTTPS-Reverse-Proxy; die Secondary baut ihre Verbindung ausgehend zu dessen öffentlicher HTTPS-Adresse auf. `MATBU_TRUST_FORWARD_HEADERS=true` darf nur in diesem abgeschirmten Proxy-Aufbau verwendet werden. Wer MatBu bewusst direkt im LAN veröffentlicht, setzt `MATBU_BIND_ADDRESS=0.0.0.0` und `MATBU_TRUST_FORWARD_HEADERS=false`, hat dann aber ohne zusätzlichen TLS-Terminator keine verschlüsselte Webverbindung.
+Das alte Volume `matbu_matbu-data` erst löschen, wenn die Jobs und Versionen im neuen Stack zu sehen sind.
 
 ## Production-Secondary in einem entfernten Netzwerk
 
@@ -70,17 +79,17 @@ Auf der Primary unter **Instanzen → Secondary erstellen** nur Name und die von
 docker compose up -d
 ```
 
-Das Compose lädt `ghcr.io/real-ttx/matbu:latest`; Quellcode, lokaler Build, `.env`-Datei und manuell erzeugte Tokens sind nicht erforderlich. `docker-compose.remote-secondary.yml` bleibt als manuell ausfüllbare Vorlage verfügbar. Das Token kann in der Primary auf der Setup-Seite bewusst erneuert werden; das bisherige Compose wird dadurch sofort ungültig.
+Das Compose lädt dasselbe Image wie die Primary (`:latest`, bei einer Nightly-Primary `:nightly`), damit beide dasselbe Protokoll sprechen. Alle Werte (Primary-Adresse, Instance-Token) sind eingetragen; Quellcode, lokaler Build, `.env`-Datei und manuell erzeugte Tokens sind nicht erforderlich. Das Token kann in der Primary auf der Setup-Seite bewusst erneuert werden; das bisherige Compose wird dadurch sofort ungültig. Die drei Variablen `MATBU_INSTANCE_ROLE`, `MATBU_PRIMARY_ENDPOINT` und `MATBU_INSTANCE_TOKEN` sind die Identität der Secondary und deshalb die einzigen Umgebungsvariablen eines MatBu-Compose.
 
-Der GitHub-Workflow `.github/workflows/container.yml` veröffentlicht `:dev` vom Branch `dev` und `:latest` vom Branch `main`. Das GHCR-Package muss nach dem ersten Lauf einmalig öffentlich geschaltet werden, damit entfernte Hosts es ohne `docker login` laden können.
+Der GitHub-Workflow `.github/workflows/build.yml` testet jeden Push und jeden Pull Request und veröffentlicht vom Branch `main` die Release-Version mit `:latest`, vom Branch `dev` die Nightly-Version mit `:nightly` (jeweils auch unter der Versionsnummer als Tag). Das GHCR-Package muss nach dem ersten Lauf einmalig öffentlich geschaltet werden, damit entfernte Hosts es ohne `docker login` laden können.
 
 Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewall-Regel. Sie verbindet sich ausschließlich ausgehend zu `MATBU_PRIMARY_ENDPOINT`; bei HTTPS normalerweise über TCP 443. Das Docker-Socket-Mount ist nur nötig, wenn Docker-Volumes dieses entfernten Hosts gesichert werden sollen. Den Verbindungsstatus sieht man auf der Primary unter **Instanzen** oder auf dem Remote-Host mit:
 
 ```bash
-docker compose -f docker-compose.remote-secondary.yml logs -f secondary
+docker compose logs -f secondary
 ```
 
-Die Healthchecks prüfen `/health`. SQLite, Sitzungen, verschlüsselte Zugangsdaten und Data-Protection-Schlüssel liegen gemeinsam im lokalen Volume `matbu-data`. Dieses Volume muss selbst regelmäßig gesichert werden und darf nicht auf einem NFS-/SMB-Dateisystem betrieben werden. Vor einer Wiederherstellung des MatBu-Systemvolumes müssen Primary und Worker gestoppt sein.
+Der Healthcheck des Images prüft `/api/health`. SQLite, Sitzungen, verschlüsselte Zugangsdaten und Data-Protection-Schlüssel liegen gemeinsam im Datenvolume des Stacks. Dieses Volume muss selbst regelmäßig gesichert werden und darf nicht auf einem NFS-/SMB-Dateisystem betrieben werden. Vor einer Wiederherstellung des MatBu-Systemvolumes müssen alle MatBu-Container des Stacks gestoppt sein.
 
 Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle über den Docker-Host; `:ro` begrenzt die Docker-API nicht. Der Mount ist für Docker-Volume-Backups und Container-Konsistenzsteuerung vorgesehen. MatBu deshalb nur auf einem dedizierten, vertrauenswürdigen Backup-Host betreiben und den Socket nicht an fremde Container weitergeben.
 
@@ -121,14 +130,16 @@ Voraussetzungen:
 - ein Dump-Storage, dessen `dump`-Verzeichnis sowohl Proxmox als auch die ausführende MatBu-Instanz sehen
 - der gemeinsame Dump-Pfad wird im MatBu-Container als `/proxmox-dump` gemountet
 
-Beispiel für die Primary:
+Dafür im Compose der ausführenden Instanz (Primary oder Secondary) unter `volumes:` den Dump-Pfad des Hosts eintragen, zum Beispiel:
 
-```powershell
-$env:MATBU_PROXMOX_DUMP_PATH = "X:\proxmox-dump"
-docker compose -f docker-compose.yml -f docker-compose.proxmox.yml up -d --build
+```yaml
+    volumes:
+      - web-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /mnt/pve-dump:/proxmox-dump
 ```
 
-Für eine Secondary wird entsprechend `docker-compose.secondary.yml` zusammen mit `docker-compose.secondary.proxmox.yml` verwendet. Das Object erhält diese Adresse:
+Das Object erhält diese Adresse:
 
 ```text
 https://pve.example:8006/?node=pve-01&storage=matbu&path=/proxmox-dump&verifyTls=false
@@ -213,7 +224,7 @@ Der Endpunkt antwortet mit `200 Healthy`, wenn alle Objects erreichbar sind, kei
 
 ## Plattform-API
 
-MatBu erfüllt den Plattform-Vertrag der Mat-Apps (MatDesign `docs/PLATFORM.md`, Paket MatPlatform 1.3.0 als Kopie in `MatPlatform/`). Mattiverse und andere Apps können MatBu darüber anzeigen, überwachen, einrichten und bedienen, ohne MatBu zu kennen.
+MatBu erfüllt den Plattform-Vertrag der Mat-Apps (MatDesign `docs/PLATFORM.md`, Paket MatPlatform 1.4.0 als Kopie in `MatPlatform/`). Mattiverse und andere Apps können MatBu darüber anzeigen, überwachen, einrichten und bedienen, ohne MatBu zu kennen.
 
 | Endpunkt | Zweck | Zugang |
 | --- | --- | --- |

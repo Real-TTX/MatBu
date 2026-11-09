@@ -65,7 +65,7 @@ public class SetupModel(PersistentStore store) : AppPageModel(store)
             return null;
         }
 
-        try { Compose = SecondaryComposeGenerator.Generate(instance.Endpoint, token); }
+        try { Compose = SecondaryComposeGenerator.Generate(instance.Endpoint, token, MatBuVersion.Channel); }
         catch (ArgumentException exception) { Error = exception.Message; }
         return null;
     }
