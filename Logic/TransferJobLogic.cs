@@ -98,7 +98,7 @@ public static class TransferJobLogic
     public static TransferJobHistory History(Biz biz, TransferJobFilter filter)
     {
         biz.RequireSignedIn();
-        var data = biz.Store.Read();
+        var data = biz.Store.ReadOverview();
         var names = new RouteNames(data);
         var rows = data.TransferJobs.Select(names.Row);
 
@@ -130,7 +130,7 @@ public static class TransferJobLogic
     public static TransferJobDetail? Get(Biz biz, long id)
     {
         biz.RequireSignedIn();
-        var data = biz.Store.Read();
+        var data = biz.Store.ReadRun(id);
         var job = data.TransferJobs.FirstOrDefault(item => item.Id == id);
         if (job is null)
         {

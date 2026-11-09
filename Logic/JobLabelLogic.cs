@@ -14,7 +14,7 @@ public static class JobLabelLogic
     public static IReadOnlyList<JobLabelRow> List(Biz biz, string? search = null)
     {
         biz.RequireSignedIn();
-        var data = biz.Store.Read();
+        var data = biz.Store.ReadOverview();
         var counts = data.BackupTaskLabels.GroupBy(item => item.JobLabelId).ToDictionary(group => group.Key, group => group.Count());
         return data.JobLabels
             .Where(label => string.IsNullOrWhiteSpace(search) || label.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -45,7 +45,7 @@ public static class JobLabelLogic
         }
 
         var normalizedColor = JobLabelSnapshots.NormalizeColor(color ?? string.Empty);
-        var data = biz.Store.Read();
+        var data = biz.Store.ReadOverview();
         if (id is not null && data.JobLabels.All(label => label.Id != id))
         {
             throw new BizException("Den Tag gibt es nicht mehr.");
@@ -82,7 +82,7 @@ public static class JobLabelLogic
     public static void Delete(Biz biz, long id)
     {
         biz.RequireEditor();
-        var data = biz.Store.Read();
+        var data = biz.Store.ReadOverview();
         if (data.JobLabels.All(label => label.Id != id))
         {
             return;

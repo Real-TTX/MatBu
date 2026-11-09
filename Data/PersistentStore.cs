@@ -194,7 +194,7 @@ public sealed class PersistentStore
     }
 
     /// <summary>
-    /// The tables an overview needs (instances, objects, tasks, runs, snapshots) without the large chunk and file catalogs that
+    /// The tables an overview needs (instances, objects, tasks, runs, snapshots, tags) without the large chunk and file catalogs that
     /// <see cref="Read"/> also loads: cheap enough for the health and state endpoints of the platform contract.
     /// </summary>
     public AppData ReadOverview()
@@ -208,7 +208,29 @@ public sealed class PersistentStore
                 Objects = db.Objects.AsNoTracking().ToList(),
                 Tasks = db.Tasks.AsNoTracking().ToList(),
                 TransferJobs = db.TransferJobs.AsNoTracking().ToList(),
-                BackupSnapshots = db.BackupSnapshots.AsNoTracking().ToList()
+                BackupSnapshots = db.BackupSnapshots.AsNoTracking().ToList(),
+                JobLabels = db.JobLabels.AsNoTracking().ToList(),
+                BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList()
+            };
+        }
+    }
+
+    /// <summary>
+    /// One run with its steps and the instances, objects and jobs its route names: what the run page polls every second while the run is
+    /// active, without the steps of all other runs and the chunk catalogs.
+    /// </summary>
+    public AppData ReadRun(long transferJobId)
+    {
+        lock (_gate)
+        {
+            using var db = new MatBuDbContext(_options);
+            return new AppData
+            {
+                Instances = db.Instances.AsNoTracking().ToList(),
+                Objects = db.Objects.AsNoTracking().ToList(),
+                Tasks = db.Tasks.AsNoTracking().ToList(),
+                TransferJobs = db.TransferJobs.AsNoTracking().Where(x => x.Id == transferJobId).ToList(),
+                JobSteps = db.JobSteps.AsNoTracking().Where(x => x.TransferJobId == transferJobId).ToList()
             };
         }
     }

@@ -1,5 +1,5 @@
 using System.Globalization;
-using MatBu.Data;
+using MatBu.Logic;
 using MatBu.Services;
 using MatPlatform;
 using Microsoft.AspNetCore.Authentication;
@@ -16,7 +16,7 @@ namespace MatBu.Pages;
 /// local user that is not linked yet (a <see cref="MatIdentityPendingLink"/>); the user is linked when exactly that user signs in here with its password.
 /// </summary>
 [EnableRateLimiting("login")]
-public class LoginModel(PersistentStore store, UserAccountService accounts, MatPlatformSettings platform, ILogger<LoginModel> logger) : PageModel
+public class LoginModel(Biz biz, UserAccountService accounts, MatPlatformSettings platform, ILogger<LoginModel> logger) : PageModel
 {
     [BindProperty] public string UserName { get; set; } = "admin";
     [BindProperty] public string Password { get; set; } = "";
@@ -33,7 +33,7 @@ public class LoginModel(PersistentStore store, UserAccountService accounts, MatP
 
     public async Task<IActionResult> OnGetAsync()
     {
-        if (store.IsSessionValid(Request.Cookies[UserAccountService.SessionCookie])) return RedirectToPage("/Index");
+        if (biz.IsSignedIn) return RedirectToPage("/Index");
 
         SsoError = QueryFlag("ssoError");
         PendingLink = MatIdentityPendingLink.Peek(HttpContext);
