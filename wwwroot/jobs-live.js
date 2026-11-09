@@ -1,105 +1,197 @@
+/* Live rows of runs (dashboard, history). Every element with data-jobs-live is a live area of its own, with rows tr[data-job-id] that carry
+   their state in data-job-status; a page may hold several areas, none touches the rows of another.
+   - data-jobs-live="running" (dashboard): the area lists every running run, so a run that starts or ends reloads the page (its figures
+     and lists change with it). Otherwise only the rows of runs that are not finished are asked for (?ids=); a page of finished runs
+     polls nothing.
+   - No poll in a hidden tab or while the connection is down (window.MatBuConnection); at once when the tab or the connection is back.
+   - 401: the session has ended, to the sign-in. Any other failure marks the area as not current (is-stale) until the next answer. */
 (() => {
-  const formatSpeed = value => value <= 0 ? '—' : value >= 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(1)} MB/s` : `${(value / 1024).toFixed(1)} KB/s`;
-  const formatDate = value => new Date(value).toLocaleString('de-DE');
-  const formatBytes = value => value >= 1024 ** 4 ? `${(value / 1024 ** 4).toFixed(2)} TiB` : value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GiB` : value >= 1024 ** 2 ? `${(value / 1024 ** 2).toFixed(2)} MiB` : value >= 1024 ? `${(value / 1024).toFixed(1)} KiB` : `${value || 0} Bytes`;
-  const formatRemaining = job => {
-    if (job.state === 'Failed' || job.state === 'Fehler') return 'Fehlgeschlagen';
-    if (job.state === 'Abgebrochen') return 'Abgebrochen';
-    if (job.state === 'Completed') return 'Fertig';
-    if (!job.totalBytes) return '—';
-    const completedBytes = job.bytesWritten > 0 ? Math.min(job.bytesTransferred, job.bytesWritten) : job.bytesTransferred;
-    const remainingBytes = Math.max(0, job.totalBytes - completedBytes);
-    if (remainingBytes === 0) return 'Fertig';
-    if (!job.speedBytesPerSecond) return '—';
-    let seconds = Math.ceil(remainingBytes / job.speedBytesPerSecond);
-    const days = Math.floor(seconds / 86400);
-    seconds %= 86400;
-    const hours = Math.floor(seconds / 3600);
-    seconds %= 3600;
-    const minutes = Math.floor(seconds / 60);
-    seconds %= 60;
+  'use strict';
+
+  const INTERVAL = 2000;
+  const TIMEOUT = 10000;
+  const MIN_RELOAD_GAP = 5000;
+  const loadedAt = Date.now();
+
+  // Runs in these states do not change any more; a failed run ("Fehler") may still be resumed by its job.
+  const FINAL = new Set(['Completed', 'Abgebrochen', 'Cancelled']);
+  const ACTIVE = new Set(['Running', 'Queued']);
+
+  // The same numbers and words as Logic/RunFormat.cs, so a value does not change its look when the script takes it over.
+  const number = (value, digits) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+  const formatBytes = value => {
+    value = value || 0;
+    if (value >= 1024 ** 4) return `${number(value / 1024 ** 4, 2)} TiB`;
+    if (value >= 1024 ** 3) return `${number(value / 1024 ** 3, 2)} GiB`;
+    if (value >= 1024 ** 2) return `${number(value / 1024 ** 2, 1)} MiB`;
+    if (value >= 1024) return `${number(value / 1024, 1)} KiB`;
+    return `${Math.max(0, value)} B`;
+  };
+  const formatSpeed = value => !value || value <= 0 ? '—' : value >= 1024 * 1024 ? `${number(value / 1024 / 1024, 1)} MB/s` : `${number(value / 1024, 1)} KB/s`;
+  const pad = value => String(value).padStart(2, '0');
+  const formatTime = value => { const date = new Date(value); return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`; };
+  const formatTimestamp = value => { const date = new Date(value); return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${String(date.getFullYear()).slice(-2)} ${formatTime(value)}`; };
+  const formatDuration = seconds => {
+    if (!isFinite(seconds) || seconds <= 0) return '—';
+    seconds = Math.ceil(seconds);
+    const days = Math.floor(seconds / 86400); seconds %= 86400;
+    const hours = Math.floor(seconds / 3600); seconds %= 3600;
+    const minutes = Math.floor(seconds / 60); seconds %= 60;
     if (days > 0) return `${days}T ${hours}Std`;
     if (hours > 0) return `${hours}Std ${minutes}Min`;
-    if (minutes > 0) return `${minutes}Min ${seconds}Sek`;
-    return `${seconds}Sek`;
+    return minutes > 0 ? `${minutes}Min ${seconds}Sek` : `${seconds}Sek`;
   };
-  const refresh = async () => {
-    const response = await fetch('/api/transfer-jobs');
-    if (!response.ok) return;
-    const jobs = await response.json();
-    for (const job of jobs) {
-      const row = document.querySelector(`[data-job-id="${job.id}"]`);
-      if (!row) continue;
-      const completedBytes = job.bytesWritten > 0 ? Math.min(job.bytesTransferred, job.bytesWritten) : job.bytesTransferred;
-      const percent = job.totalBytes ? Math.min(100, Math.round(completedBytes * 100 / job.totalBytes)) : 0;
-      row.querySelector('[data-job-bar]').style.width = `${percent}%`;
-      const progress = row.querySelector('[data-job-progress]');
-      if (progress) progress.textContent = progress.dataset.jobProgressMode === 'compact'
-        ? `${percent}%`
-        : `${percent}% (${job.bytesTransferred} / ${job.totalBytes} bytes)`;
-      row.querySelector('[data-job-speed]').textContent = formatSpeed(job.speedBytesPerSecond);
-      const pipeline = row.querySelector('[data-job-pipeline]');
-      if (pipeline) pipeline.textContent = `Gelesen ${formatBytes(job.bytesRead)} · übertragen ${formatBytes(job.bytesTransferred)} · geschrieben ${formatBytes(job.bytesWritten)}`;
-      const rates = row.querySelector('[data-job-rates]');
-      if (rates) rates.textContent = `Lesen ${formatSpeed(job.readSpeedBytesPerSecond)} · Schreiben ${formatSpeed(job.writeSpeedBytesPerSecond)}`;
-      const state = row.querySelector('[data-job-state] .status');
-      if (state) {
-        state.textContent = job.state;
-        const failed = job.state === 'Failed' || job.state === 'Fehler' || job.state === 'Abgebrochen';
-        const active = job.state === 'Running' || job.state === 'Queued';
-        state.className = `status ${failed ? 'offline' : active ? 'warning' : ''}`;
+  const completedBytes = job => job.bytesWritten > 0 ? Math.min(job.bytesTransferred, job.bytesWritten) : job.bytesTransferred;
+  const share = (value, total) => total > 0 ? Math.min(100, Math.max(0, Math.floor(value * 100 / total))) : 0;
+  const formatRemaining = job => {
+    if (job.state === 'Fehler' || job.state === 'Failed') return 'Fehlgeschlagen';
+    if (job.state === 'Abgebrochen' || job.state === 'Cancelled') return 'Abgebrochen';
+    if (job.state === 'Completed') return 'Fertig';
+    if (!job.totalBytes) return '—';
+    const completed = completedBytes(job);
+    if (completed >= job.totalBytes) return 'Fertig';
+    return job.speedBytesPerSecond > 0 ? formatDuration((job.totalBytes - completed) / job.speedBytesPerSecond) : '—';
+  };
+  const stateClass = state => ['Fehler', 'Failed', 'Abgebrochen', 'Cancelled'].includes(state) ? 'offline' : ['Running', 'Queued', 'Geplant'].includes(state) ? 'warning' : '';
+  const compressionName = value => ({ Fast: 'Brotli schnell', Balanced: 'Brotli ausgewogen', Maximum: 'Brotli maximal' })[value] || 'Unkomprimiert';
+  const rate = (value, total) => total > 0 ? `${number(Math.min(100, Math.max(0, value * 100 / total)), 1)}%` : '—';
+  const efficiency = job => {
+    if (job.method === 'Full' || job.method === 0) return `${compressionName(job.compression)} · geschätzt ${formatBytes(job.estimatedStoredBytes)} · Rate ${job.sourceBytes > 0 ? `${number(job.storedBytes * 100 / job.sourceBytes, 1)}%` : '—'}`;
+    if (job.method === 'ProxmoxNative') return 'Native PBS-Deduplizierung / CBT';
+    return `Wiederverwendet ${formatBytes(job.reusedBytes)} · Effizienz ${rate(job.reusedBytes, job.sourceBytes)}`;
+  };
+  const offline = () => window.MatBuConnection !== undefined && !window.MatBuConnection.online;
+
+  function updateRow(row, job) {
+    const set = (selector, text) => { const element = row.querySelector(selector); if (element) element.textContent = text; };
+    const progress = share(completedBytes(job), job.totalBytes);
+    const bar = row.querySelector('[data-job-bar]');
+    if (bar) bar.style.width = `${progress}%`;
+    const progressText = row.querySelector('[data-job-progress]');
+    if (progressText) {
+      progressText.textContent = progressText.dataset.jobProgressMode === 'compact'
+        ? `${progress}%`
+        : `${progress}% (${formatBytes(completedBytes(job))} / ${formatBytes(job.totalBytes)})`;
+    }
+    set('[data-job-speed]', formatSpeed(job.speedBytesPerSecond));
+    set('[data-job-pipeline]', `Gelesen ${formatBytes(job.bytesRead)} · übertragen ${formatBytes(job.bytesTransferred)} · geschrieben ${formatBytes(job.bytesWritten)}`);
+    set('[data-job-rates]', `Lesen ${formatSpeed(job.readSpeedBytesPerSecond)} · Schreiben ${formatSpeed(job.writeSpeedBytesPerSecond)}`);
+    set('[data-job-remaining]', formatRemaining(job));
+    set('[data-job-sizes]', `Quelle ${formatBytes(job.sourceBytes)} · gespeichert ${formatBytes(job.storedBytes)}`);
+    set('[data-job-efficiency]', efficiency(job));
+    set('[data-job-estimate]', `≈ ${formatBytes(job.estimatedStoredBytes)} gespeichert`);
+
+    const state = row.querySelector('[data-job-state] .status');
+    if (state) {
+      state.textContent = job.state;
+      state.className = `status ${stateClass(job.state)}`.trim();
+    }
+    row.dataset.jobStatus = job.state;
+
+    const phase = row.querySelector('[data-job-phase]');
+    if (phase) {
+      const label = ACTIVE.has(job.state) && job.phase && job.phase.trim() ? job.phase : '';
+      phase.textContent = label;
+      phase.hidden = !label;
+      phase.classList.toggle('is-paused', label.includes('pausiert'));
+    }
+
+    for (const button of row.querySelectorAll('[data-job-cancel]')) button.hidden = job.state !== 'Running' || job.cancelRequested === true;
+
+    const destination = row.querySelector('[data-job-destination] code');
+    if (destination && job.resolvedDestination) {
+      destination.textContent = job.resolvedDestination;
+      destination.closest('[title]')?.setAttribute('title', job.resolvedDestination);
+    }
+
+    const updated = row.querySelector('[data-job-updated]');
+    if (updated) updated.textContent = updated.dataset.jobUpdated === 'time' ? formatTime(job.updateDate) : formatTimestamp(job.updateDate);
+  }
+
+  function watch(area) {
+    const runningMode = area.dataset.jobsLive === 'running';
+    let busy = false;
+    let leaving = false;
+    const rows = () => Array.from(area.querySelectorAll('tr[data-job-id]'));
+
+    const address = () => {
+      if (runningMode) return '/api/transfer-jobs?state=Running';
+      const ids = rows().filter(row => !FINAL.has(row.dataset.jobStatus)).map(row => row.dataset.jobId);
+      return ids.length > 0 ? `/api/transfer-jobs?ids=${ids.map(encodeURIComponent).join(',')}` : null;
+    };
+
+    const leave = url => {
+      leaving = true;
+      if (url) location.href = url; else location.reload();
+    };
+
+    function apply(jobs) {
+      const byId = new Map(jobs.map(job => [String(job.id), job]));
+      if (runningMode) {
+        const shown = rows().map(row => row.dataset.jobId);
+        const changed = shown.length !== byId.size || shown.some(id => !byId.has(id));
+        // A run started or ended: the figures, the chart and the lists of the page are no longer right.
+        if (changed && Date.now() - loadedAt >= MIN_RELOAD_GAP) { leave(); return; }
       }
-      const cancelBtn = row.querySelector('[data-job-cancel]');
-      if (cancelBtn) cancelBtn.hidden = job.state !== 'Running';
-      const phase = row.querySelector('[data-job-phase]');
-      if (phase) {
-        const active = job.state === 'Running' || job.state === 'Queued';
-        const label = job.phase && job.phase.trim() ? job.phase : '';
-        if (active && label) {
-          phase.textContent = label;
-          phase.hidden = false;
-          phase.classList.toggle('is-paused', label.includes('pausiert'));
-        } else {
-          phase.hidden = true;
+      for (const row of rows()) {
+        const job = byId.get(row.dataset.jobId);
+        if (job) updateRow(row, job);
+      }
+    }
+
+    async function refresh() {
+      if (busy || leaving || document.hidden || offline()) return;
+      const url = address();
+      if (!url) return;
+      busy = true;
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), TIMEOUT);
+      try {
+        const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin', signal: controller.signal });
+        if (response.status === 401) { leave('/Login'); return; }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        apply(await response.json());
+        area.classList.remove('is-stale');
+      } catch {
+        area.classList.add('is-stale');
+      } finally {
+        window.clearTimeout(timeout);
+        busy = false;
+      }
+    }
+
+    area.addEventListener('click', async event => {
+      const button = event.target.closest('[data-job-cancel]');
+      if (!button || !area.contains(button)) return;
+      event.preventDefault();
+      if (!window.confirm('Diese Ausführung wirklich abbrechen?')) return;
+      button.disabled = true;
+      try {
+        const response = await fetch(`/api/transfer-jobs/${encodeURIComponent(button.dataset.jobCancel)}/cancel`, {
+          method: 'POST', headers: { Accept: 'application/json' }, credentials: 'same-origin',
+        });
+        if (response.status === 401) { leave('/Login'); return; }
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          window.alert(body && body.message ? body.message : 'Die Ausführung konnte nicht abgebrochen werden.');
+          button.disabled = false;
+          return;
         }
+        button.hidden = true;
+        refresh();
+      } catch {
+        window.alert('Keine Verbindung zu MatBu. Bitte erneut versuchen, sobald die Verbindung zurück ist.');
+        button.disabled = false;
       }
-      const remaining = row.querySelector('[data-job-remaining]');
-      if (remaining) remaining.textContent = formatRemaining(job);
-      const checkpoint = row.querySelector('[data-job-checkpoint]');
-      if (checkpoint) checkpoint.textContent = job.checkpointPath || '';
+    });
 
-      const destination = row.querySelector('[data-job-destination] code');
-      if (destination && job.resolvedDestination) destination.textContent = job.resolvedDestination;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    document.addEventListener('matbu:online', () => refresh());
+    // Without a connection the values of unfinished runs are no longer current; finished ones are.
+    document.addEventListener('matbu:offline', () => { if (address()) area.classList.add('is-stale'); });
+    window.setInterval(refresh, INTERVAL);
+    refresh();
+  }
 
-      const updated = row.querySelector('[data-job-updated]');
-      if (updated) updated.textContent = formatDate(job.updateDate);
-
-      const error = row.querySelector('[data-job-error]');
-      if (error) error.textContent = job.error || '';
-      const sizes = row.querySelector('[data-job-sizes]');
-      if (sizes) sizes.textContent = `Quelle ${formatBytes(job.sourceBytes)} · gespeichert ${formatBytes(job.storedBytes)}`;
-      const efficiency = row.querySelector('[data-job-efficiency]');
-      if (efficiency && (job.method === 0 || job.method === 'Full')) {
-        const rate = job.sourceBytes ? `${(job.storedBytes * 100 / job.sourceBytes).toFixed(1)}%` : '—';
-        efficiency.textContent = `Geschätzt ${formatBytes(job.estimatedStoredBytes)} · Rate ${rate}`;
-      }
-      const estimate = row.querySelector('[data-job-estimate]');
-      if (estimate) estimate.textContent = `≈ ${formatBytes(job.estimatedStoredBytes)} gespeichert`;
-    }
-  };
-  document.addEventListener('click', async event => {
-    const btn = event.target.closest('[data-job-cancel]');
-    if (!btn) return;
-    event.preventDefault();
-    if (!window.confirm('Diese Ausführung wirklich abbrechen?')) return;
-    btn.disabled = true;
-    try {
-      const res = await fetch(`/api/transfer-jobs/${btn.dataset.jobCancel}/cancel`, { method: 'POST' });
-      if (!res.ok) btn.disabled = false;
-    } catch {
-      btn.disabled = false;
-    }
-  });
-  refresh();
-  window.setInterval(refresh, 2000);
+  for (const area of document.querySelectorAll('[data-jobs-live]')) watch(area);
 })();

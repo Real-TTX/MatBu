@@ -1,10 +1,9 @@
 @page
 @model MatBu.Pages.JobsModel
-@using MatBu.Models
-@{
-    ViewData["Title"] = "Historie";
-    ViewData["UserName"] = Model.CurrentUser?.UserName;
-}
+@using MatBu.Logic
+@{ ViewData["Title"] = "Historie"; }
+
+@section Styles { <link rel="stylesheet" href="~/css/runs.css" asp-append-version="true" /> }
 
 <div class="page-heading">
     <div><p class="eyebrow">Ausführungen</p><h1>Historie</h1><p>Gelaufene Jobs mit Backup-Weg, Ziel, Live-Fortschritt und Ergebnis.</p></div>
@@ -12,96 +11,86 @@
 
 @await Html.PartialAsync("_JobTabs")
 
-<form method="get" class="toolbar compact-toolbar">
-    <input name="Search" value="@Model.Search" placeholder="Historie, Jobs, Objects oder Ziele durchsuchen …" />
-    <select name="StatusFilter">
-        @foreach (var state in new[] { "Alle", "Running", "Completed", "Fehler" })
-        {
-            <option value="@state" selected="@(Model.StatusFilter == state)">@state</option>
-        }
-    </select>
-    <select name="LabelId"><option value="">Alle Tags</option>@foreach (var label in Model.JobLabels) { <option value="@label.Id" selected="@(Model.LabelId == label.Id)">@label.Name</option> }</select>
-    <select name="Sort"><option value="updated" selected="@(Model.Sort == "updated")">Zuletzt aktualisiert</option><option value="task" selected="@(Model.Sort == "task")">Job</option></select>
-    <button class="button" type="submit">Filtern</button>
-</form>
+@if (TempData["RunError"] is string runError) { <div class="test-result error">@runError</div> }
+@if (TempData["RunSuccess"] is string runSuccess) { <div class="test-result success">@runSuccess</div> }
 
-<div class="panel compact-list-panel">
+<partial name="_Toolbar" model="Model.Toolbar" />
+
+@* data-jobs-live: jobs-live.js keeps the rows of runs that are not finished up to date. *@
+<div class="panel compact-list-panel" data-jobs-live>
     <table class="data-table compact-table job-table">
-        <colgroup><col style="width:17%" /><col style="width:27%" /><col style="width:20%" /><col style="width:20%" /><col style="width:10%" /><col style="width:6%" /></colgroup>
+        <colgroup><col style="width:16%" /><col style="width:25%" /><col style="width:19%" /><col style="width:19%" /><col style="width:10%" /><col style="width:11%" /></colgroup>
         <thead><tr><th>Ausführung</th><th>Weg &amp; tatsächliches Ziel</th><th>Status &amp; Fortschritt</th><th>Daten &amp; Effizienz</th><th>Zeitpunkt</th><th class="action-cell">Aktionen</th></tr></thead>
         <tbody>
-        @foreach (var item in Model.Items)
+        @foreach (var row in Model.List.Items)
         {
-            var completedBytes = item.BytesWritten > 0 ? Math.Min(item.BytesTransferred, item.BytesWritten) : item.BytesTransferred;
-            var progress = item.TotalBytes == 0 ? 0 : (int)Math.Clamp(completedBytes * 100 / item.TotalBytes, 0, 100);
-            <tr data-job-id="@item.Id">
-                <td><div class="cell-stack"><strong class="cell-primary">@Model.GetTaskName(item)</strong>@if (Model.GetLabels(item).Count > 0) { <div class="job-tags">@foreach (var label in Model.GetLabels(item)) { <span class="job-tag" style="--tag-color:@label.Color">@label.Name</span> }</div> }<small class="cell-meta">#@item.Id · @Model.GetMethodName(item) · @(item.RetentionExpired ? "Version abgelaufen" : $"Snapshot {Model.GetSnapshotLabel(item)}")</small></div></td>
+            var job = row.Job;
+            var progress = RunFormat.Progress(job);
+            var showPhase = TransferJobLogic.IsActive(job.State) && !string.IsNullOrWhiteSpace(job.Phase);
+            <tr data-job-id="@job.Id" data-job-status="@job.State">
+                <td>
+                    <div class="cell-stack">
+                        <strong class="cell-primary">@row.TaskName</strong>
+                        @if (row.Labels.Count > 0)
+                        {
+                            <div class="job-tags">@foreach (var label in row.Labels) { <span class="job-tag" style="--tag-color:@label.Color">@label.Name</span> }</div>
+                        }
+                        <small class="cell-meta">#@job.Id · @MatBu.Services.BackupMethodPolicy.Label(job.Method) · @(job.RetentionExpired ? "Version abgelaufen" : $"Snapshot {RunFormat.SnapshotLabel(job)}")</small>
+                    </div>
+                </td>
                 <td data-job-destination>
                     <div class="cell-stack">
-                        <div class="route-compact"><span>@Model.GetSourceObjectName(item)</span><svg class="ui-icon"><use href="#icon-arrow"></use></svg><span>@Model.GetTargetObjectName(item)</span></div>
-                        <small class="cell-meta" title="@Model.GetDestination(item)">@Model.GetSourceInstanceName(item) → @Model.GetTargetInstanceName(item) · <code>@Model.GetDestination(item)</code></small>
+                        <div class="route-compact"><span>@row.SourceObjectName</span><icon name="arrow" /><span>@row.TargetObjectName</span></div>
+                        <small class="cell-meta" title="@row.Destination">@row.SourceInstanceName → @row.TargetInstanceName · <code>@row.Destination</code></small>
                     </div>
                 </td>
                 <td data-job-state>
                     <div class="cell-stack">
-                        <div class="cell-status"><span class="status @StatusClass(item.State)">@item.State</span><strong data-job-progress data-job-progress-mode="compact">@progress%</strong></div>
-                        <div class="compact-progress"><div class="job-progress"><div data-job-bar style="width:@progress%"></div></div><small class="cell-meta" data-job-pipeline>Gelesen @Model.FormatBytes(item.BytesRead) · übertragen @Model.FormatBytes(item.BytesTransferred) · geschrieben @Model.FormatBytes(item.BytesWritten)</small><small class="compact-live-meta"><span data-job-speed>@FormatSpeed(item.SpeedBytesPerSecond)</span><span data-job-remaining>@FormatRemaining(item.State, completedBytes, item.TotalBytes, item.SpeedBytesPerSecond)</span></small>@if (item.State is "Running" or "Queued" && !string.IsNullOrWhiteSpace(item.Phase)) { <small class="phase-inline" data-job-phase>@item.Phase</small> } else { <small class="phase-inline" data-job-phase hidden></small> }</div>
+                        <div class="cell-status"><span class="status @RunFormat.StateClass(job.State)">@job.State</span><strong data-job-progress data-job-progress-mode="compact">@progress%</strong></div>
+                        <div class="compact-progress">
+                            <div class="job-progress"><div data-job-bar style="width:@progress%"></div></div>
+                            <small class="cell-meta" data-job-pipeline>Gelesen @RunFormat.Bytes(job.BytesRead) · übertragen @RunFormat.Bytes(job.BytesTransferred) · geschrieben @RunFormat.Bytes(job.BytesWritten)</small>
+                            <small class="compact-live-meta"><span data-job-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span><span data-job-remaining>@RunFormat.Remaining(job)</span></small>
+                            <small class="phase-inline" data-job-phase hidden="@(!showPhase)">@(showPhase ? job.Phase : "")</small>
+                        </div>
                     </div>
                 </td>
                 <td>
                     <div class="cell-stack">
-                        <span class="cell-meta" data-job-sizes>Quelle @Model.FormatBytes(item.SourceBytes) · gespeichert @Model.FormatBytes(item.StoredBytes)</span>
-                        <small class="cell-meta" data-job-efficiency>@(item.Method == BackupMethod.Full ? $"{CompressionName(item.Compression)} · geschätzt {Model.FormatBytes(item.EstimatedStoredBytes)} · Rate {CompressionRate(item)}" : item.Method == BackupMethod.ProxmoxNative ? "Native PBS-Deduplizierung / CBT" : $"Wiederverwendet {Model.FormatBytes(item.ReusedBytes)} · Effizienz {Model.FormatEfficiency(item)}")</small>
+                        <span class="cell-meta" data-job-sizes>Quelle @RunFormat.Bytes(job.SourceBytes) · gespeichert @RunFormat.Bytes(job.StoredBytes)</span>
+                        <small class="cell-meta" data-job-efficiency>@Efficiency(job)</small>
                     </div>
                 </td>
-                <td><div class="cell-stack"><strong class="cell-primary" data-job-updated>@item.UpdateDate.ToLocalTime().ToString("dd.MM.yy HH:mm:ss")</strong><small class="cell-meta">Start @item.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small></div></td>
+                <td><div class="cell-stack"><strong class="cell-primary" data-job-updated>@RunFormat.Timestamp(job.UpdateDate)</strong><small class="cell-meta">Start @job.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small></div></td>
                 <td class="action-cell">
                     <div class="row-actions">
-                        <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@item.Id" title="Protokoll und Details" aria-label="Ausführung @item.Id öffnen"><svg class="ui-icon"><use href="#icon-log"></use></svg></a>
-                        @if (item.State == "Running" && Model.CurrentUser?.Role != UserRole.User)
+                        <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="log" /></a>
+                        @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0)
                         {
-                            <button class="icon-action" type="button" data-job-cancel="@item.Id" title="Abbrechen" aria-label="Ausführung @item.Id abbrechen"><svg class="ui-icon"><use href="#icon-stop"></use></svg></button>
+                            <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId"><button class="icon-action" type="submit" title="Wiederholen" aria-label="Ausführung @job.Id wiederholen"><icon name="retry" /></button></form>
                         }
-                        @if (item.State == "Fehler" && item.TaskId > 0 && Model.CurrentUser?.Role != UserRole.User)
+                        @if (Model.CanEdit && TransferJobLogic.IsActive(job.State))
                         {
-                            <form method="post" asp-page-handler="Retry" asp-route-taskId="@item.TaskId" asp-route-LabelId="@Model.LabelId"><button class="icon-action" type="submit" title="Wiederholen" aria-label="Ausführung @item.Id wiederholen"><svg class="ui-icon"><use href="#icon-retry"></use></svg></button></form>
+                            <button class="icon-action danger destructive-action" type="button" data-job-cancel="@job.Id" hidden="@(job.State != TransferJobLogic.Running || job.CancelRequested)" title="Abbrechen" aria-label="Ausführung @job.Id abbrechen"><icon name="stop" /></button>
                         }
                     </div>
                 </td>
             </tr>
         }
-        @if (Model.Items.Count == 0) { <tr><td colspan="6"><div class="empty">Keine Ausführungen für diesen Filter gefunden.</div></td></tr> }
+        @if (Model.List.Items.Count == 0) { <tr><td colspan="6"><div class="empty">Keine Ausführungen für diesen Filter gefunden.</div></td></tr> }
         </tbody>
     </table>
 </div>
-
-@if (Model.TotalPages > 1)
-{
-    <nav class="pagination" aria-label="Seitennavigation">
-        @for (var pageNumber = 1; pageNumber <= Model.TotalPages; pageNumber++)
-        {
-            <a class="@(pageNumber == Model.PageNumber ? "active" : "")" asp-route-PageNumber="@pageNumber" asp-route-LabelId="@Model.LabelId" asp-route-Search="@Model.Search" asp-route-StatusFilter="@Model.StatusFilter" asp-route-Sort="@Model.Sort">@pageNumber</a>
-        }
-    </nav>
-}
+<partial name="_Pager" model="Model.Pager" />
+<partial name="_ActionBar" model="Model.Actions" />
 
 @functions {
-    static string StatusClass(string state) => state is "Fehler" or "Failed" or "Abgebrochen" ? "offline" : state is "Running" or "Queued" ? "warning" : "";
-    string FormatSpeed(long value) => value <= 0 ? "—" : value >= 1024 * 1024 ? $"{value / 1024d / 1024d:0.0} MB/s" : $"{value / 1024d:0.0} KB/s";
-    string CompressionName(BackupCompression value) => value switch { BackupCompression.Fast => "Brotli schnell", BackupCompression.Balanced => "Brotli ausgewogen", BackupCompression.Maximum => "Brotli maximal", _ => "Unkomprimiert" };
-    string CompressionRate(TransferJob job) => job.SourceBytes <= 0 ? "—" : $"{job.StoredBytes * 100d / job.SourceBytes:0.0}%";
-    string FormatRemaining(string state, long bytes, long total, long speed)
+    static string Efficiency(MatBu.Models.TransferJob job) => job.Method switch
     {
-        if (state is "Fehler" or "Failed") return "Fehlgeschlagen";
-        if (state is "Abgebrochen") return "Abgebrochen";
-        if (state is "Completed") return "Fertig";
-        if (total <= 0 || bytes >= total || speed <= 0) return total > 0 && bytes >= total ? "Fertig" : "—";
-        var seconds = (long)Math.Ceiling((double)(total - bytes) / speed);
-        var days = seconds / 86400; seconds %= 86400;
-        var hours = seconds / 3600; seconds %= 3600;
-        var minutes = seconds / 60; seconds %= 60;
-        return days > 0 ? $"{days}T {hours}Std" : hours > 0 ? $"{hours}Std {minutes}Min" : minutes > 0 ? $"{minutes}Min {seconds}Sek" : $"{seconds}Sek";
-    }
+        BackupMethod.Full => $"{RunFormat.CompressionName(job.Compression)} · geschätzt {RunFormat.Bytes(job.EstimatedStoredBytes)} · Rate {RunFormat.CompressionRate(job)}",
+        BackupMethod.ProxmoxNative => "Native PBS-Deduplizierung / CBT",
+        _ => $"Wiederverwendet {RunFormat.Bytes(job.ReusedBytes)} · Effizienz {RunFormat.Efficiency(job)}",
+    };
 }
 
 @section Scripts { <script src="~/jobs-live.js" asp-append-version="true"></script> }
