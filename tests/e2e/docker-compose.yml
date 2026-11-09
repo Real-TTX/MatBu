@@ -1,4 +1,5 @@
-# The stack of tests/e2e/Run-MatBuE2E.ps1: primary, worker and secondary built from this repository (port 9294).
+# The stack of tests/e2e/Run-MatBuE2E.ps1: primary, worker and secondary built from this repository (port 9294). Primary and worker share
+# one volume like the split installation of Mattiverse; whichever holds /data/executor.lock runs the jobs.
 services:
   primary:
     build: ../..
@@ -34,7 +35,8 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       MATBU_DATA_PATH: /data
       MATBU_INSTANCE_ROLE: Secondary
-      MATBU_INSTANCE_TOKEN: matbu-e2e-secondary-token
+      # The token MatBu made when the script registered this Secondary (read from its setup page).
+      MATBU_INSTANCE_TOKEN: ${MATBU_E2E_SECONDARY_TOKEN:-}
       MATBU_PRIMARY_ENDPOINT: http://primary:9293
     volumes:
       - e2e-secondary-data:/data

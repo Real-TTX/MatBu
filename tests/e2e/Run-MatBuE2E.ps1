@@ -58,12 +58,25 @@ function Register-Secondary {
     $form = @{
         "__RequestVerificationToken" = $match.Groups[1].Value
         "Input.Name" = "E2E Secondary"
-        "Input.Role" = "Secondary"
         "Input.Endpoint" = "http://primary:9293"
         "Input.Enabled" = "true"
-        "InstanceToken" = "matbu-e2e-secondary-token"
     }
     Invoke-WebRequest "$BaseUrl/Instances/Edit" -Method Post -WebSession $Session -Body $form -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 10 | Out-Null
+
+    # MatBu makes the token of a new Secondary; its setup page shows it in the ready compose.
+    $setup = Invoke-WebRequest "$BaseUrl/Instances/Setup?id=2" -WebSession $Session -UseBasicParsing -TimeoutSec 10
+    $token = [regex]::Match($setup.Content, 'MATBU_INSTANCE_TOKEN:\s*(?:&quot;|")?([A-Za-z0-9_-]{20,})')
+    Assert-True $token.Success "Die Setup-Seite der Secondary zeigt kein Instance-Token."
+    return $token.Groups[1].Value
+}
+
+function Get-ExecutorService {
+    # Primary and worker share the data volume; the one that holds /data/executor.lock open runs the jobs.
+    foreach ($service in @("primary", "worker")) {
+        & docker exec "matbu-e2e-$service" sh -c "ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q executor.lock"
+        if ($LASTEXITCODE -eq 0) { return $service }
+    }
+    throw "Kein Container hält /data/executor.lock."
 }
 
 function New-ObjectEntry {
@@ -145,10 +158,14 @@ function Wait-ContainerPauseState {
 
 try {
     Write-Host "[E2E] Stack neu bauen und isoliert auf Port 9294 starten"
-    Invoke-Compose "up" "-d" "--build" "--force-recreate"
+    $env:MATBU_E2E_SECONDARY_TOKEN = ""
+    Invoke-Compose "up" "-d" "--build" "--force-recreate" "primary" "worker" "consistency-helper"
     Wait-Health
     Invoke-Api "Post" "/api/auth/login" @{ userName = "admin"; password = "admin" } | Out-Null
-    Register-Secondary
+
+    Write-Host "[E2E] Secondary anlegen und mit ihrem Token starten"
+    $env:MATBU_E2E_SECONDARY_TOKEN = Register-Secondary
+    Invoke-Compose "up" "-d" "--force-recreate" "secondary"
 
     Write-Host "[E2E] Secondary-Quelle vorbereiten und Reverse-Verbindung prüfen"
     Invoke-Compose "exec" "-T" "secondary" "sh" "-c" "mkdir -p /data/e2e/source && dd if=/dev/urandom of=/data/e2e/source/payload.bin bs=1M count=32 status=none"
@@ -203,18 +220,23 @@ try {
     } while (-not $reconnected -and (Get-Date) -lt $deadline)
     Assert-True $reconnected "Die Secondary wurde nach dem simulierten Ausfall nicht wieder erreichbar."
 
-    Write-Host "[E2E] Worker-Neustart während Docker Pause und automatische Freigabe"
+    Write-Host "[E2E] Absturz des ausführenden Containers während Docker Pause und automatische Freigabe"
     Invoke-Compose "exec" "-T" "primary" "sh" "-c" "dd if=/dev/urandom of=/data/e2e/local-source/large.bin bs=1M count=192 status=none"
     $localSource = New-ObjectEntry "E2E Local Source" "Source" "/data/e2e/local-source" 1
     $localTarget = New-ObjectEntry "E2E Local Target" "Target" "/data/e2e/local-target" 1
-    $restartTask = New-BackupTask "E2E Worker Recovery" $localSource.id $localTarget.id "DockerPause" "matbu-e2e-consistency-helper"
+    $restartTask = New-BackupTask "E2E Executor Recovery" $localSource.id $localTarget.id "DockerPause" "matbu-e2e-consistency-helper"
     Start-Task $restartTask.id
     Wait-ContainerPauseState $true 45
-    Invoke-Compose "kill" "worker"
-    Invoke-Compose "up" "-d" "worker"
+    $executor = Get-ExecutorService
+    Write-Host "[E2E] Der Job läuft in '$executor'; dieser Container wird hart beendet"
+    Invoke-Compose "kill" $executor
+    Invoke-Compose "up" "-d" $executor
+    Wait-Health
     Wait-ContainerPauseState $false 30
     $recovered = Wait-Job $restartTask.id @("Completed") 120
-    Assert-True ($recovered.attempt -ge 2) "Der Worker-Job wurde nach dem Neustart nicht fortgesetzt."
+    Assert-True ($recovered.attempt -ge 2) "Der Job wurde nach dem Absturz von '$executor' nicht fortgesetzt."
+    $survivor = Get-ExecutorService
+    Write-Host "[E2E] Jobs laufen danach in '$survivor'"
 
     Write-Host "[E2E] ERFOLG: Gateway, Ausfall-Timeout, Resume und Docker-Cleanup sind grün."
 }
