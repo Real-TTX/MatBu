@@ -1,0 +1,16 @@
+@model MatBu.Controls.TabsModel
+@* Tabs (Controls/Tabs.cs): links to the pages of one area, or buttons that show the <section data-tab-panel="key" data-tabs-for="id"> of this page (tabs.js). *@
+<nav class="tab-bar" id="@Model.Id" aria-label="@Model.Label" role="@(Model.Items.Any(item => item.PanelId is not null) ? "tablist" : null)" data-tabs="@Model.Id">
+    @foreach (var item in Model.Items)
+    {
+        var active = Model.IsActive(item);
+        if (item.Url is not null)
+        {
+            <a class="@(active ? "active" : null)" href="@item.Url" aria-current="@(active ? "page" : null)"><icon name="@item.Icon" />@item.Label</a>
+        }
+        else
+        {
+            <button type="button" role="tab" class="@(active ? "active" : null)" aria-selected="@(active ? "true" : "false")" aria-controls="@item.PanelId" data-tab="@item.Key"><icon name="@item.Icon" />@item.Label</button>
+        }
+    }
+</nav>

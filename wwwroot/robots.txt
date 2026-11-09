@@ -1,0 +1,6 @@
+# MatBu is a self-hosted backup server: every page needs an account and nothing of it belongs in a search index.
+User-agent: *
+Disallow: /
+Allow: /llms.txt
+
+# Information for language models: /llms.txt

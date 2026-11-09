@@ -1,0 +1,27 @@
+@model MatBu.Controls.PagerModel
+@* The pagination right below a list (Controls/ListModels.cs); nothing when the list fits on one page. *@
+@if (Model.TotalPages > 1)
+{
+    <nav class="pagination" aria-label="Seiten">
+        @if (Model.PageNumber > 1)
+        {
+            <a href="@Model.Url(Model.PageNumber - 1)" aria-label="Vorherige Seite"><icon name="chevron-left" /></a>
+        }
+        @foreach (var number in Model.Window())
+        {
+            if (number == 0)
+            {
+                <span class="pagination-gap">…</span>
+            }
+            else
+            {
+                <a class="@(number == Model.PageNumber ? "active" : null)" href="@Model.Url(number)" aria-current="@(number == Model.PageNumber ? "page" : null)">@number</a>
+            }
+        }
+        @if (Model.PageNumber < Model.TotalPages)
+        {
+            <a href="@Model.Url(Model.PageNumber + 1)" aria-label="Nächste Seite"><icon name="chevron-right" /></a>
+        }
+        <span class="pagination-total">@Model.TotalItems Einträge</span>
+    </nav>
+}

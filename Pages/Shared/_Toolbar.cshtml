@@ -1,0 +1,32 @@
+@model MatBu.Controls.ToolbarModel
+@* The toolbar above a list: search, filters and sort in one GET form (Controls/ListModels.cs). *@
+<form method="get" action="@Model.Action" class="toolbar compact-toolbar" role="search" aria-label="@Model.Label filtern">
+    @foreach (var (name, value) in Model.Keep.Where(pair => !string.IsNullOrEmpty(pair.Value)))
+    {
+        <input type="hidden" name="@name" value="@value" />
+    }
+    <label class="toolbar-search">
+        <icon name="search" />
+        <input type="search" name="@Model.SearchName" value="@Model.Search" placeholder="@Model.SearchPlaceholder" aria-label="@Model.SearchPlaceholder" enterkeyhint="search" />
+    </label>
+    @foreach (var filter in Model.Filters)
+    {
+        <select name="@filter.Name" aria-label="@filter.AllLabel" data-toolbar-autosubmit>
+            <option value="" selected="@string.IsNullOrEmpty(filter.Selected)">@filter.AllLabel</option>
+            @foreach (var option in filter.Options)
+            {
+                <option value="@option.Value" selected="@(option.Value == filter.Selected)">@option.Label</option>
+            }
+        </select>
+    }
+    @if (Model.SortOptions.Count > 0)
+    {
+        <select name="@Model.SortName" aria-label="Sortierung" data-toolbar-autosubmit>
+            @foreach (var option in Model.SortOptions)
+            {
+                <option value="@option.Value" selected="@(option.Value == Model.Sort)">Sortieren: @option.Label</option>
+            }
+        </select>
+    }
+    <button class="button" type="submit"><icon name="filter" />Filtern</button>
+</form>

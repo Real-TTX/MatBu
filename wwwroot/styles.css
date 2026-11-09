@@ -114,3 +114,91 @@ code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--teal
 .stage-write .progress-fill{background:var(--teal)}
 @media(max-width:640px){.pipeline-stages{grid-template-columns:1fr}}
 .login-link{background:var(--mint);color:var(--ink);border-radius:7px;padding:9px 11px;margin-bottom:15px;font-size:12px}.login-link p{margin:0 0 8px}.login-link form{margin:0}
+
+/* ---- Guidelines 2026-11: shared controls, About, connection, PWA/mobile ------------------------------------------------------ */
+/* Touch: no double-tap zoom delay and no grey flash, pinch zoom stays (accessibility); text never grows on rotation. */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;touch-action:manipulation}
+body{-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.brand{color:inherit;text-decoration:none}
+img.brand-mark{background:none;border-radius:9px}
+.nav-item{display:flex;align-items:center;gap:6px;text-decoration:none}
+.nav-item span{display:inline-grid;place-items:center}
+.nav-item .ui-icon,.sidebar-tool .ui-icon,.mobile-tool .ui-icon,.mobile-logout .ui-icon{width:19px;height:19px;color:currentColor}
+.sidebar-tools{grid-template-columns:repeat(3,1fr)}
+.sidebar-tool.active{background:var(--mint);color:var(--teal)}
+.sidebar-version{font-size:11px;color:var(--muted);text-decoration:none;padding:0 2px;width:max-content}
+.sidebar-version:hover,.sidebar-version.active{color:var(--teal);text-decoration:underline}
+.connection.offline i{background:var(--red);box-shadow:0 0 0 4px color-mix(in srgb,var(--red) 18%,transparent)}
+.mobile-tool{width:32px;height:32px;display:grid;place-items:center;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--muted)}
+.connection-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 48px 0;padding:10px 14px;border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--amber) 12%,var(--card));color:var(--ink);font-size:13px}
+.connection-banner[hidden]{display:none}
+.connection-banner .ui-icon{width:18px;height:18px;color:var(--amber)}
+.connection-banner span{flex:1;min-width:200px}
+.connection-banner.reconnected{border-color:color-mix(in srgb,var(--teal) 45%,var(--line));background:var(--mint)}
+.connection-banner.reconnected .ui-icon{color:var(--teal)}
+/* Toolbar: the search with its icon, filters and sort beside it. */
+.toolbar-search{position:relative;flex:1;min-width:200px;display:flex}
+.toolbar-search .ui-icon{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.toolbar .toolbar-search input{flex:1;width:100%;padding-left:32px}
+.toolbar .button{display:inline-flex;align-items:center;gap:6px}
+.toolbar .button .ui-icon{color:currentColor}
+/* Action bar: below lists and forms, left-aligned, positive to negative, delete separated. */
+.action-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:10px;margin-top:18px}
+.form .action-bar,.panel .action-bar{margin-top:25px;padding-top:18px;border-top:1px solid var(--line)}
+.action-bar form{margin:0;display:flex}
+.action-bar .button{display:inline-flex;align-items:center;gap:7px;text-decoration:none}
+.action-bar .button .ui-icon{color:currentColor}
+.action-bar .button.danger{margin-left:0}
+.action-bar-gap{width:28px;height:1px}
+.button.danger{color:var(--red)}
+.button.danger:hover{background:color-mix(in srgb,var(--red) 10%,var(--card));border-color:color-mix(in srgb,var(--red) 45%,var(--line))}
+/* Pagination right below the table. */
+.pagination{align-items:center;flex-wrap:wrap}
+.pagination a{display:inline-grid;place-items:center}
+.pagination a .ui-icon{color:currentColor}
+.pagination-gap{color:var(--muted);padding:0 4px}
+.pagination-total{margin-left:8px;color:var(--muted);font-size:12px}
+/* Tabs: links between pages or buttons for the panels of one page. */
+.tab-bar{margin:0 0 18px;flex-wrap:wrap}
+.tab-bar a,.tab-bar button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:110px;padding:8px 18px;border:0;border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-size:12px;font-weight:720;text-decoration:none;cursor:pointer}
+.tab-bar a:hover,.tab-bar button:hover{color:var(--teal);background:var(--bg)}
+.tab-bar a.active,.tab-bar button.active{background:var(--mint);color:var(--teal)}
+.tab-bar .ui-icon{width:15px;height:15px;color:currentColor}
+[data-tab-panel][hidden]{display:none!important}
+/* About. */
+.about-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px}
+.about-brand{display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+.about-brand p{margin:0;color:var(--muted)}
+.about-brand .status{margin-left:0}
+.about-facts h2,.about-links h2{margin:0 0 12px;font-size:16px}
+.about-facts dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;margin:0}
+.about-facts dt{color:var(--muted)}
+.about-facts dd{margin:0;overflow-wrap:anywhere}
+.about-links{grid-column:1/-1}
+.about-links ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:10px 24px}
+.about-links a{display:inline-flex;align-items:center;gap:7px;color:var(--teal)}
+/* Logos for light and dark backgrounds. */
+.login-logo,.offline-logo,.about-logo{display:block;height:auto;max-width:100%;margin-bottom:14px}
+.login-logo-dark,.offline-logo-dark,.about-logo-dark{display:none}
+[data-theme="dark"] .login-logo-light,[data-theme="dark"] .offline-logo-light,[data-theme="dark"] .about-logo-light{display:none}
+[data-theme="dark"] .login-logo-dark,[data-theme="dark"] .offline-logo-dark,[data-theme="dark"] .about-logo-dark{display:block}
+.offline-page .action-bar{margin-top:8px}
+@media(max-width:800px){
+  .about-grid{grid-template-columns:1fr}
+  .connection-banner{margin:12px 16px 0}
+  /* Safe areas (notch, home indicator, rounded corners in landscape): the bars keep their colour behind them. */
+  .topbar{height:calc(60px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top);padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .sidebar{height:calc(64px + env(safe-area-inset-bottom));padding-bottom:calc(6px + env(safe-area-inset-bottom));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+  .main{padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+  .content{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .nav-item .ui-icon{width:21px;height:21px}
+  .action-bar .button{flex:0 1 auto}
+}
+/* On touch screens: targets of at least 44 px, and 16 px text in fields so iOS does not zoom in on focus. */
+@media(pointer:coarse){
+  input,select,textarea{font-size:16px!important}
+  .button,.icon-action,.sidebar-tool,.mobile-tool,.mobile-logout,.pagination a,.tab-bar a,.tab-bar button{min-height:44px}
+  .icon-action,.mobile-tool,.mobile-logout{min-width:44px}
+}
+.login-page{padding:max(25px,env(safe-area-inset-top)) max(25px,env(safe-area-inset-right)) max(25px,env(safe-area-inset-bottom)) max(25px,env(safe-area-inset-left))}

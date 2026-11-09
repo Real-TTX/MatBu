@@ -1,0 +1,42 @@
+@page
+@model MatBu.Pages.AboutModel
+@using MatBu.Logic
+@{ ViewData["Title"] = "Über MatBu"; }
+
+<div class="page-heading">
+    <div><p class="eyebrow">System</p><h1>Über MatBu</h1><p>Backup &amp; Sync für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox.</p></div>
+</div>
+
+<div class="about-grid">
+    <section class="panel about-brand">
+        <img class="about-logo about-logo-light" src="~/img/logo/matbu-logo.svg" alt="MatBu – Backup &amp; Sync" width="270" height="96" />
+        <img class="about-logo about-logo-dark" src="~/img/logo/matbu-logo-dark.svg" alt="MatBu – Backup &amp; Sync" width="270" height="96" />
+        <p>MatBu sichert Quellen auf Ziele – lokal oder über Secondary-Instanzen, die sich ausgehend mit ihrer Primary verbinden – als Full-, inkrementelle, differentielle oder Reverse-Incremental-Backups mit SHA-256-Prüfung.</p>
+        <span class="status @(Model.Info.Channel == "release" ? "" : "warning")">@SystemLogic.ChannelLabel(Model.Info.Channel)</span>
+    </section>
+
+    <section class="panel about-facts">
+        <h2>Diese Installation</h2>
+        <dl>
+            <dt>Version</dt><dd><code>@Model.Info.Version</code></dd>
+            <dt>Kanal</dt><dd>@SystemLogic.ChannelLabel(Model.Info.Channel)</dd>
+            <dt>Build-Datum</dt><dd>@(Model.Info.BuildDate?.ToString("dd.MM.yyyy") ?? "unbekannt")</dd>
+            <dt>Rolle</dt><dd>@Model.Info.Role@(Model.Info.TransferWorker ? " · Worker-Container" : "")</dd>
+            <dt>Laufzeit</dt><dd>@Model.Info.Runtime</dd>
+            <dt>Plattform-Vertrag</dt><dd>MatPlatform @Model.Info.PlatformVersion · <a href="/api">/api</a></dd>
+            @if (Model.Info.DataPath is not null)
+            {
+                <dt>Datenordner</dt><dd><code>@Model.Info.DataPath</code></dd>
+            }
+        </dl>
+    </section>
+
+    <section class="panel about-links">
+        <h2>Weiterführend</h2>
+        <ul>
+            <li><a href="https://github.com/Real-TTX/MatBu" rel="noopener" target="_blank"><icon name="external" />Quellcode und Dokumentation</a></li>
+            <li><a href="/api/health"><icon name="activity" />Zustand (<code>/api/health</code>)</a></li>
+            <li><a href="/llms.txt"><icon name="info" />Beschreibung für Sprachmodelle (<code>/llms.txt</code>)</a></li>
+        </ul>
+    </section>
+</div>

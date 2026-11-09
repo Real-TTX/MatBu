@@ -2,9 +2,9 @@ using MatBu.Data;
 using MatBu.Models;
 using Microsoft.AspNetCore.Mvc;
 
-namespace MatBu.Pages;
+namespace MatBu.Pages.Users;
 
-public class UsersModel(PersistentStore store) : AppPageModel(store)
+public class IndexModel(PersistentStore store) : AppPageModel(store)
 {
     public IReadOnlyList<AppUser> Items { get; private set; } = [];
     public IReadOnlySet<long> ActiveSessionUserIds { get; private set; } = new HashSet<long>();

@@ -1,65 +1,51 @@
+@inject MatBu.Logic.Biz Biz
 @{
     var pageTitle = ViewData["Title"]?.ToString() ?? "MatBu";
-    var currentUserName = ViewData["UserName"]?.ToString() ?? "Benutzer";
+    var currentUserName = Biz.User?.UserName ?? "Benutzer";
     var initials = string.Concat(currentUserName.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(part => char.ToUpperInvariant(part[0])).Take(2));
     if (string.IsNullOrWhiteSpace(initials)) initials = "U";
+    var currentPage = ViewContext.RouteData.Values["page"]?.ToString() ?? "";
+    string Active(params string[] prefixes) => prefixes.Any(prefix => currentPage.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ? "active" : "";
+    var version = MatBu.Services.MatBuVersion.Current;
 }
 <!DOCTYPE html>
 <html lang="de">
 <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0b7f8a" />
+    <partial name="_Head" />
     <title>@(ViewData["Title"] is string title ? $"{title} · MatBu" : "MatBu")</title>
-    <link rel="icon" type="image/svg+xml" href="~/favicon.svg" />
-    <link rel="icon" type="image/png" href="~/branding/matbu-app-icon.png" />
-    <link rel="apple-touch-icon" href="~/branding/matbu-app-icon.png" />
-    <link rel="manifest" href="~/site.webmanifest" />
-    <link rel="stylesheet" href="~/styles.css" asp-append-version="true" />
-    <link rel="stylesheet" href="~/schedule.css" asp-append-version="true" />
+    @await RenderSectionAsync("Styles", required: false)
 </head>
 <body>
-    <svg class="ui-icon-sprite" aria-hidden="true">
-        <symbol id="icon-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4Z" /></symbol>
-        <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H9l2 2h7.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-10Z" /></symbol>
-        <symbol id="icon-pencil" viewBox="0 0 24 24"><path d="M14.5 5.5 18.5 9.5M4 20l4.5-1 10-10a2.8 2.8 0 0 0-4-4l-10 10L4 20Z" /></symbol>
-        <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></symbol>
-        <symbol id="icon-log" viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6" /></symbol>
-        <symbol id="icon-retry" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5m10-1a7 7 0 0 0-12-4L4 10m1 3a7 7 0 0 0 12 4l3-3" /></symbol>
-        <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14" /></symbol>
-        <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="M4 5h16v14H4V5Zm4 4 3 3-3 3m5 0h3" /></symbol>
-        <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5" /></symbol>
-        <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></symbol>
-        <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5m4-4 4-4-4-4m4 4H9" /></symbol>
-        <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" /></symbol>
-        <symbol id="icon-sliders" viewBox="0 0 24 24"><path d="M4 6h10m4 0h2M4 12h6m4 0h6M4 18h10m4 0h2M14 4v4M10 10v4M14 16v4" /></symbol>
-        <symbol id="icon-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1M2 12h3m14 0h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></symbol>
-    </svg>
+    <partial name="_Icons" />
     <div class="app-shell">
         <aside class="sidebar">
-            <div class="brand"><img class="brand-mark" src="~/branding/matbu-app-icon.png" alt="" width="38" height="38" /><div><strong>MatBu</strong><span>Backup &amp; Sync</span></div></div>
-            <nav>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString() == "/Index" ? "active" : "")" asp-page="/Index"><span>⌂</span>Dashboard</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Tasks") == true || ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Jobs") == true || ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Restore") == true ? "active" : "")" asp-page="/Tasks/Index"><span>↻</span>Jobs</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Objects") == true ? "active" : "")" asp-page="/Objects/Index"><span>◈</span>Objects</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Instances") == true ? "active" : "")" asp-page="/Instances/Index"><span>⇄</span>Instanzen</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Users") == true ? "active" : "")" asp-page="/Users"><span>♙</span>Benutzer</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Protocol") == true ? "active" : "")" asp-page="/Protocol/Index"><span>▤</span>Protokoll</a>
+            <a class="brand" href="/"><img class="brand-mark" src="~/img/logo/matbu-mark.svg" alt="" width="38" height="38" /><div><strong>MatBu</strong><span>Backup &amp; Sync</span></div></a>
+            <nav aria-label="Hauptmenü">
+                <a class="nav-item @(currentPage == "/Index" ? "active" : "")" asp-page="/Index"><span><icon name="home" /></span>Dashboard</a>
+                <a class="nav-item @Active("/Tasks", "/Jobs", "/Restore")" asp-page="/Tasks/Index"><span><icon name="jobs" /></span>Jobs</a>
+                <a class="nav-item @Active("/Objects")" asp-page="/Objects/Index"><span><icon name="objects" /></span>Objects</a>
+                <a class="nav-item @Active("/Instances")" asp-page="/Instances/Index"><span><icon name="instances" /></span>Instanzen</a>
+                @if (Biz.IsAdmin)
+                {
+                    <a class="nav-item @Active("/Users")" asp-page="/Users/Index"><span><icon name="users" /></span>Benutzer</a>
+                }
+                <a class="nav-item @Active("/Protocol")" asp-page="/Protocol/Index"><span><icon name="protocol" /></span>Protokoll</a>
             </nav>
             <div class="sidebar-bottom">
                 <div class="sidebar-account">
                     <div class="avatar">@initials</div>
-                    <div class="sidebar-account-copy"><strong>@currentUserName</strong><small>Lokales Konto</small></div>
+                    <div class="sidebar-account-copy"><strong>@currentUserName</strong><small>@(Biz.User?.Role switch { MatBu.Models.UserRole.Admin => "Administrator", MatBu.Models.UserRole.Operator => "Operator", _ => "Benutzer" })</small></div>
                 </div>
-                <div class="sidebar-tools" aria-label="Benutzer und Darstellung">
+                <div class="sidebar-tools" aria-label="Einstellungen und Darstellung">
                     <button class="sidebar-tool theme-toggle" type="button" data-theme-toggle aria-label="Darstellung: System" title="Darstellung: System">◐</button>
-                    <a class="sidebar-tool" asp-page="/Settings/General" aria-label="Allgemein" title="Allgemein"><svg class="ui-icon"><use href="#icon-cog"></use></svg></a>
-                    <a class="sidebar-tool" asp-page="/Settings/Transfer" aria-label="Transfer &amp; Speicher" title="Transfer &amp; Speicher"><svg class="ui-icon"><use href="#icon-sliders"></use></svg></a>
-                    <a class="sidebar-tool" asp-page="/Settings/Notifications" aria-label="Benachrichtigungen" title="Benachrichtigungen"><svg class="ui-icon"><use href="#icon-bell"></use></svg></a>
-                    <form method="post" action="/Logout" asp-antiforgery="true" class="sidebar-logout-form"><button class="sidebar-tool danger" type="submit" aria-label="Abmelden" title="Abmelden"><svg class="ui-icon"><use href="#icon-logout"></use></svg></button></form>
+                    @if (Biz.IsAdmin)
+                    {
+                        <a class="sidebar-tool @Active("/Settings")" asp-page="/Settings/General" aria-label="Einstellungen" title="Einstellungen"><icon name="cog" /></a>
+                    }
+                    <form method="post" action="/Logout" asp-antiforgery="true" class="sidebar-logout-form"><button class="sidebar-tool danger" type="submit" aria-label="Abmelden" title="Abmelden"><icon name="logout" /></button></form>
                 </div>
-                <div class="connection"><i></i><span>System online</span></div>
-                <small>v@(MatBu.Services.MatBuVersion.Current) · local</small>
+                <div class="connection" data-connection-state><i></i><span>Verbunden</span></div>
+                <a class="sidebar-version @Active("/About")" asp-page="/About" title="Über MatBu">@(char.IsDigit(version[0]) ? "v" : "")@version</a>
             </div>
         </aside>
         <main class="main">
@@ -67,14 +53,26 @@
                 <div class="topbar-page-title"><h1>@pageTitle</h1></div>
                 <div class="mobile-topbar-tools">
                     <button class="theme-toggle" type="button" data-theme-toggle aria-label="Darstellung: System" title="Darstellung: System">◐</button>
+                    @if (Biz.IsAdmin)
+                    {
+                        <a class="mobile-tool" asp-page="/Settings/General" aria-label="Einstellungen" title="Einstellungen"><icon name="cog" /></a>
+                    }
+                    <a class="mobile-tool" asp-page="/About" aria-label="Über MatBu (@version)" title="Über MatBu · @version"><icon name="info" /></a>
                     <div class="avatar" title="@currentUserName">@initials</div>
-                    <form method="post" action="/Logout" asp-antiforgery="true"><button class="mobile-logout" type="submit" aria-label="Abmelden" title="Abmelden"><svg class="ui-icon"><use href="#icon-logout"></use></svg></button></form>
+                    <form method="post" action="/Logout" asp-antiforgery="true"><button class="mobile-logout" type="submit" aria-label="Abmelden" title="Abmelden"><icon name="logout" /></button></form>
                 </div>
             </header>
+            <div class="connection-banner" data-connection-banner role="status" aria-live="polite" hidden>
+                <icon name="wifi-off" />
+                <span data-connection-text>Keine Verbindung zu MatBu. Die Ansicht wird aktualisiert, sobald die Verbindung zurück ist.</span>
+                <button class="button" type="button" data-connection-retry><icon name="retry" />Erneut verbinden</button>
+            </div>
             <section class="content">@RenderBody()</section>
         </main>
     </div>
     <script src="~/theme.js" asp-append-version="true"></script>
+    <script src="~/ui.js" asp-append-version="true"></script>
+    <script src="~/connection.js" asp-append-version="true"></script>
     @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>

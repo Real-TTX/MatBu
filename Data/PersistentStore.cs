@@ -146,6 +146,13 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TransferChunk_TransferId_Sequence ON TransferChunk (TransferId, Sequence)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_TransferChunk_TransferId_State ON TransferChunk (TransferId, State)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_TransferChunk_Hash ON TransferChunk (Hash)");
+        // Every table carries CreateDate, CreateUserId, UpdateDate and UpdateUserId (0 = MatBu itself); these two had only some of them.
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN CreateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN UpdateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN CreateDate TEXT NOT NULL DEFAULT ''"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN CreateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN UpdateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        db.Database.ExecuteSqlRaw("UPDATE SmbCredential SET CreateDate = UpdateDate WHERE CreateDate = ''");
         if (!db.Users.Any()) ImportOrSeed(db);
         if (!db.Instances.Any())
         {
@@ -375,7 +382,7 @@ public sealed class PersistentStore
             db.BackupTaskLabels.AddRange(data.BackupTaskLabels);
             db.Users.AddRange(data.Users);
             db.UserSessions.AddRange(data.UserSessions);
-            db.SmbCredentials.AddRange(data.SmbCredentials.Select(x => new SmbCredential { Id = x.Id, ObjectId = x.ObjectId, Username = x.Username, ProtectedPassword = x.ProtectedPassword, UpdateDate = x.UpdateDate }));
+            db.SmbCredentials.AddRange(data.SmbCredentials.Select(x => new SmbCredential { Id = x.Id, ObjectId = x.ObjectId, Username = x.Username, ProtectedPassword = x.ProtectedPassword, CreateDate = x.CreateDate, CreateUserId = x.CreateUserId, UpdateDate = x.UpdateDate, UpdateUserId = x.UpdateUserId }));
             db.TransferJobs.AddRange(data.TransferJobs);
             db.JobSteps.AddRange(data.JobSteps);
             db.SecondaryCommands.AddRange(data.SecondaryCommands);
@@ -422,18 +429,39 @@ public sealed class PersistentStore
         return id;
     }
 
-    public bool IsSessionValid(string? token)
+    public bool IsSessionValid(string? token) => FindSessionUser(token) is not null;
+
+    /// <summary>
+    /// The user of a session cookie that has not expired, or null. Reads only the session and its user (every request asks this; <see cref="Read"/>
+    /// would load all tables). SQLite cannot compare DateTimeOffset in a query, so the expiry is checked here.
+    /// </summary>
+    public AppUser? FindSessionUser(string? token)
     {
-        if (string.IsNullOrWhiteSpace(token)) return false;
-        var session = Read().UserSessions.FirstOrDefault(x => x.Token == token);
-        return session is not null && session.ExpiresDate > DateTimeOffset.UtcNow;
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        lock (_gate)
+        {
+            using var db = new MatBuDbContext(_options);
+            var session = db.UserSessions.AsNoTracking().FirstOrDefault(x => x.Token == token);
+            if (session is null || session.ExpiresDate <= DateTimeOffset.UtcNow) return null;
+            return db.Users.AsNoTracking().FirstOrDefault(x => x.Id == session.UserId);
+        }
     }
 
-    public void SetSmbCredential(AppData data, long objectId, string username, string password)
+    /// <summary>Stores the credential of an object encrypted; <paramref name="userId"/> is who set it (0 = MatBu itself).</summary>
+    public void SetSmbCredential(AppData data, long objectId, string username, string password, long userId = 0)
     {
-        var existing = data.SmbCredentials.FirstOrDefault(x => x.ObjectId == objectId);
-        if (existing is null) data.SmbCredentials.Add(new SmbCredential { Id = NextId(data.SmbCredentials.Select(x => x.Id)), ObjectId = objectId, Username = username, ProtectedPassword = _credentialProtector.Protect(password), UpdateDate = DateTimeOffset.UtcNow });
-        else { existing.Username = username; existing.ProtectedPassword = _credentialProtector.Protect(password); existing.UpdateDate = DateTimeOffset.UtcNow; }
+        var now = DateTimeOffset.UtcNow;
+        var credential = data.SmbCredentials.FirstOrDefault(x => x.ObjectId == objectId);
+        if (credential is null)
+        {
+            credential = new SmbCredential { Id = NextId(data.SmbCredentials.Select(x => x.Id)), ObjectId = objectId, CreateDate = now, CreateUserId = userId };
+            data.SmbCredentials.Add(credential);
+        }
+
+        credential.Username = username;
+        credential.ProtectedPassword = _credentialProtector.Protect(password);
+        credential.UpdateDate = now;
+        credential.UpdateUserId = userId;
     }
 
     public string ProtectSecondaryCommandPayload(string json) => "protected:v1:" + _secondaryCommandProtector.Protect(json);

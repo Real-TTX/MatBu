@@ -1,0 +1,51 @@
+@model MatBu.Controls.ActionBarModel
+@* The buttons below a list or a form, left-aligned, positive to negative, the dangerous ones last with space before them (Controls/ActionBar.cs).
+   Submit buttons belong to the form the bar stands in. *@
+@if (Model.Items.Count > 0)
+{
+    <div class="action-bar">
+        @foreach (var item in Model.Main)
+        {
+            @RenderItem(item)
+        }
+        @if (Model.Dangerous.Any())
+        {
+            <span class="action-bar-gap" aria-hidden="true"></span>
+            @foreach (var item in Model.Dangerous)
+            {
+                @RenderItem(item)
+            }
+        }
+    </div>
+}
+
+@functions {
+    private static string CssClass(MatBu.Controls.ActionItem item) => item.Kind switch
+    {
+        MatBu.Controls.ActionKind.Primary => "button primary",
+        MatBu.Controls.ActionKind.Danger => "button danger",
+        _ => "button",
+    };
+
+    private Microsoft.AspNetCore.Html.IHtmlContent RenderItem(MatBu.Controls.ActionItem item)
+    {
+        var confirm = item.Confirm is null ? null : $"return confirm({System.Text.Json.JsonSerializer.Serialize(item.Confirm)})";
+        var builder = new Microsoft.AspNetCore.Html.HtmlContentBuilder();
+        if (item.Url is not null)
+        {
+            builder.AppendHtml($"<a class=\"{CssClass(item)}\" href=\"{System.Net.WebUtility.HtmlEncode(item.Url)}\"><svg class=\"ui-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{item.Icon}\"></use></svg>");
+            builder.Append(item.Label);
+            builder.AppendHtml("</a>");
+            return builder;
+        }
+
+        builder.AppendHtml($"<button class=\"{CssClass(item)}\" type=\"submit\"");
+        if (item.FormAction is not null) builder.AppendHtml($" formaction=\"{System.Net.WebUtility.HtmlEncode(item.FormAction)}\"");
+        if (item.NoValidate) builder.AppendHtml(" formnovalidate");
+        if (confirm is not null) builder.AppendHtml($" onclick=\"{System.Net.WebUtility.HtmlEncode(confirm)}\"");
+        builder.AppendHtml($"><svg class=\"ui-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{item.Icon}\"></use></svg>");
+        builder.Append(item.Label);
+        builder.AppendHtml("</button>");
+        return builder;
+    }
+}

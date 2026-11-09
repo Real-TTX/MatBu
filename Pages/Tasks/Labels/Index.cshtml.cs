@@ -1,39 +1,48 @@
-using MatBu.Data;
-using MatBu.Models;
+using MatBu.Controls;
+using MatBu.Logic;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Tasks.Labels;
 
-public class IndexModel(PersistentStore store) : AppPageModel(store)
+public class IndexModel : AppPageModel
 {
-    public IReadOnlyList<JobLabel> Items { get; private set; } = [];
-    public IReadOnlyDictionary<long, int> JobCounts { get; private set; } = new Dictionary<long, int>();
-    public bool CanEdit => CurrentUser?.Role != UserRole.User;
+    [BindProperty(SupportsGet = true)] public string? Search { get; set; }
+    [BindProperty(SupportsGet = true)] public int PageNumber { get; set; } = 1;
 
-    public IActionResult OnGet()
+    public PagedList<JobLabelRow> List { get; private set; } = PagedList<JobLabelRow>.Create([], 1);
+    public bool CanEdit => Biz.CanEdit;
+
+    public ToolbarModel Toolbar => new()
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        var data = Store.Read();
-        Items = data.JobLabels.OrderBy(label => label.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        JobCounts = data.BackupTaskLabels.GroupBy(item => item.JobLabelId).ToDictionary(group => group.Key, group => group.Count());
-        ViewData["UserName"] = CurrentUser!.UserName;
-        return Page();
-    }
+        Action = Url.Page("/Tasks/Labels/Index")!,
+        Label = "Tags",
+        Search = Search,
+        SearchPlaceholder = "Tags durchsuchen …",
+    };
+
+    public PagerModel Pager => PagerModel.For(List, Url.Page("/Tasks/Labels/Index")!, new Dictionary<string, string?> { ["Search"] = Search });
+
+    public ActionBarModel Actions => new(
+    [
+        CanEdit ? ActionItem.Create("Tag erstellen", Url.Page("/Tasks/Labels/Edit")!) : null,
+        ActionItem.Back(Url.Page("/Tasks/Index")!, "Zurück zu Jobs"),
+    ]);
+
+    public void OnGet() => List = PagedList<JobLabelRow>.Create(JobLabelLogic.List(Biz, Search), PageNumber);
 
     public IActionResult OnPostDelete(long id)
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        if (!CanEdit) return Forbid();
-        var data = Store.Read();
-        var label = data.JobLabels.FirstOrDefault(item => item.Id == id);
-        if (label is null) return NotFound();
-        if (data.BackupTaskLabels.Any(item => item.JobLabelId == id))
+        try
         {
-            TempData["LabelError"] = "Der Tag ist noch Jobs zugewiesen und kann deshalb nicht gelöscht werden.";
-            return RedirectToPage();
+            var name = JobLabelLogic.Get(Biz, id)?.Label.Name;
+            JobLabelLogic.Delete(Biz, id);
+            TempData["LabelSuccess"] = $"Tag „{name}“ wurde gelöscht.";
         }
-        Store.Update(current => current.JobLabels.RemoveAll(item => item.Id == id));
-        TempData["LabelSuccess"] = $"Tag „{label.Name}“ wurde gelöscht.";
+        catch (BizException exception)
+        {
+            TempData["LabelError"] = exception.Message;
+        }
+
         return RedirectToPage();
     }
 }
