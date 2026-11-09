@@ -1,0 +1,50 @@
+/* The job form (Pages/Tasks/Edit): its areas are panel tabs, the action bar closes the card. */
+
+/* The card has no padding of its own (the panels bring theirs), so the action bar gets its inset here. */
+.task-editor .action-bar {
+    margin: 0;
+    padding: 18px 24px;
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 62%, var(--card));
+}
+
+/* The master switch of the schedule takes the whole row above the schedule editor; its checkbox keeps its size (the form's inputs are 100 % wide). */
+.task-editor .job-enabled-field {
+    grid-column: 1 / -1;
+}
+
+.task-editor .job-enabled-field input[type="checkbox"] {
+    width: 17px;
+    flex: 0 0 auto;
+}
+
+/* The expand arrow of the folder picker is an icon. */
+.source-tree-expand {
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+}
+
+.source-picker-header .icon-action .ui-icon {
+    width: 18px;
+    height: 18px;
+}
+
+@media (max-width: 620px) {
+    .task-editor .action-bar {
+        padding: 15px 18px;
+    }
+
+    /* Five areas on a phone: three to a row, the icon above the label, instead of one or two to a row. */
+    [data-tabs="task-tabs"] {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    [data-tabs="task-tabs"] button {
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+        padding: 7px 4px;
+    }
+}

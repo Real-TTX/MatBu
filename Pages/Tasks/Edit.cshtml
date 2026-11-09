@@ -3,10 +3,14 @@
 @using System.Text.Json
 @{
     ViewData["Title"] = Model.Id is null ? "Job erstellen" : "Job bearbeiten";
-    ViewData["UserName"] = Model.CurrentUser?.UserName;
-    var sourceObjects = Model.Objects.Where(item => item.Direction != ObjectDirection.Target).ToList();
-    var targetObjects = Model.Objects.Where(item => item.Direction != ObjectDirection.Source).ToList();
-    var sourceOnlyObjects = Model.Objects.Where(item => item.Direction == ObjectDirection.Source).ToList();
+    var options = Model.Options;
+    var tabs = Model.Tabs;
+    var sourceOnlyObjects = options.SourceOnly.ToList();
+    var hasTargets = options.Targets.Any();
+    // A job created through the API may keep a retention the form does not offer: it stays selectable instead of changing silently.
+    var retentionChoices = Model.RetentionChoices.Contains(Model.Input.Retention) || string.IsNullOrWhiteSpace(Model.Input.Retention)
+        ? Model.RetentionChoices
+        : Model.RetentionChoices.Append(Model.Input.Retention).ToList();
     var weekdays = new[]
     {
         (Value: nameof(DayOfWeek.Monday), Short: "Mo", Name: "Montag"),
@@ -19,278 +23,308 @@
     };
 }
 
+@section Styles {
+    <link rel="stylesheet" href="~/schedule.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/tasks.css" asp-append-version="true" />
+}
+
 <div class="page-heading">
     <div><p class="eyebrow">Backup-Job</p><h1>@ViewData["Title"]</h1><p>Definiere Quelle, Ziel, Methode, Zeitplan und Retention.</p></div>
 </div>
 
+<partial name="_Tabs" model="tabs" />
+
 <form method="post" class="panel form task-editor">
     <div asp-validation-summary="All" class="validation-summary"></div>
-    @if (Model.Error is not null)
-    {
-        <div class="login-error">@Model.Error</div>
-    }
-    <div class="form-grid">
-        <div class="task-section-heading">
-            <span aria-hidden="true">A</span><div><h2>Allgemein</h2><p>Name und optionale Tags für Filter und Kundenzuordnung.</p></div>
-        </div>
-        <div class="field">
-            <label asp-for="Input.Name">Name</label>
-            <input asp-for="Input.Name" required />
-        </div>
-        <div class="field tag-field">
-            <div class="field-label-row"><label>Tags</label><a asp-page="/Tasks/Labels/Index">Tags verwalten</a></div>
-            <div class="tag-selector">
-                @foreach (var label in Model.JobLabels)
-                {
-                    <label class="tag-choice" style="--tag-color:@label.Color">
-                        <input type="checkbox" name="SelectedLabelIds" value="@label.Id" checked="@Model.SelectedLabelIds.Contains(label.Id)" />
-                        <span>@label.Name</span>
-                    </label>
-                }
-                @if (Model.JobLabels.Count == 0) { <small>Noch keine Tags vorhanden.</small> }
+
+    <section id="@Model.Tab("general").PanelId" data-tab-panel="general" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Allgemein" hidden="@(!tabs.IsActive(Model.Tab("general")))">
+        <div class="form-grid">
+            <div class="task-section-heading">
+                <span aria-hidden="true"><icon name="info" /></span><div><h2>Allgemein</h2><p>Name und optionale Tags für Filter und Kundenzuordnung.</p></div>
             </div>
-            <span asp-validation-for="SelectedLabelIds" class="field-error"></span>
-        </div>
-        <div class="task-section-heading">
-            <span aria-hidden="true">↔</span><div><h2>Datenweg</h2><p>Wo liegen die Quelldaten und welche Instanz schreibt sie an welches Ziel?</p></div>
-        </div>
-        <div class="field">
-            <label asp-for="Input.SourceId">Quelle</label>
-            <select asp-for="Input.SourceId" id="source-object">
-                <option value="">Bitte wählen</option>
-                @foreach (var instance in Model.Instances)
-                {
-                    var items = sourceObjects.Where(item => item.InstanceId == instance.Id).ToList();
-                    if (items.Count == 0) continue;
-                    <optgroup label="@instance.Name · @instance.Role">
-                        @foreach (var item in items)
-                        {
-                            <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
-                        }
-                    </optgroup>
-                }
-            </select>
-            <small>Die Instanz zeigt, in welchem Netzwerk der Zugriff ausgeführt wird.</small>
-        </div>
-        <div class="field source-selection-field" id="source-selection-field">
-            <label>Zu sichernde Inhalte</label>
-            <button class="source-picker-input" id="source-picker-open" type="button">
-                <span><strong id="source-picker-title">Gesamtes Object</strong><small id="source-picker-summary">Alle Ordner und Dateien werden gesichert</small></span>
-                <svg class="ui-icon"><use href="#icon-folder"></use></svg>
-            </button>
-            <div id="selected-source-inputs">
-                @foreach (var path in Model.SelectedSourcePaths) { <input type="hidden" name="SelectedSourcePaths" value="@path" /> }
+            <div class="field">
+                <label asp-for="Input.Name">Name</label>
+                <input asp-for="Input.Name" required maxlength="@MatBu.Logic.BackupTaskLogic.MaxNameLength" />
+                <span asp-validation-for="Input.Name" class="field-error"></span>
             </div>
-            <small>Optional: Mehrere Ordner auswählen. Eine leere Auswahl sichert das vollständige Object.</small>
+            <div class="field tag-field">
+                <div class="field-label-row"><label>Tags</label><a asp-page="/Tasks/Labels/Index">Tags verwalten</a></div>
+                <div class="tag-selector">
+                    @foreach (var label in options.Labels)
+                    {
+                        <label class="tag-choice" style="--tag-color:@label.Color">
+                            <input type="checkbox" name="SelectedLabelIds" value="@label.Id" checked="@Model.SelectedLabelIds.Contains(label.Id)" />
+                            <span>@label.Name</span>
+                        </label>
+                    }
+                    @if (options.Labels.Count == 0) { <small>Noch keine Tags vorhanden.</small> }
+                </div>
+                <span asp-validation-for="SelectedLabelIds" class="field-error"></span>
+            </div>
         </div>
-        <div class="field">
-            <label asp-for="Input.TargetId">Ziel</label>
-            <select asp-for="Input.TargetId" id="target-object">
-                <option value="">Bitte wählen</option>
-                @foreach (var instance in Model.Instances)
+    </section>
+
+    <section id="@Model.Tab("route").PanelId" data-tab-panel="route" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Datenweg" hidden="@(!tabs.IsActive(Model.Tab("route")))">
+        <div class="form-grid">
+            <div class="task-section-heading">
+                <span aria-hidden="true"><icon name="arrow" /></span><div><h2>Datenweg</h2><p>Wo liegen die Quelldaten und welche Instanz schreibt sie an welches Ziel?</p></div>
+            </div>
+            <div class="field">
+                <label asp-for="Input.SourceId">Quelle</label>
+                <select asp-for="Input.SourceId" id="source-object" required>
+                    <option value="">Bitte wählen</option>
+                    @foreach (var instance in options.Instances)
+                    {
+                        var items = options.Sources.Where(item => item.InstanceId == instance.Id).ToList();
+                        if (items.Count == 0) continue;
+                        <optgroup label="@instance.Name · @instance.Role">
+                            @foreach (var item in items)
+                            {
+                                <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
+                            }
+                        </optgroup>
+                    }
+                </select>
+                <small>Die Instanz zeigt, in welchem Netzwerk der Zugriff ausgeführt wird.</small>
+                <span asp-validation-for="Input.SourceId" class="field-error"></span>
+            </div>
+            <div class="field source-selection-field" id="source-selection-field">
+                <label>Zu sichernde Inhalte</label>
+                <button class="source-picker-input" id="source-picker-open" type="button">
+                    <span><strong id="source-picker-title">Gesamtes Object</strong><small id="source-picker-summary">Alle Ordner und Dateien werden gesichert</small></span>
+                    <icon name="folder" />
+                </button>
+                <div id="selected-source-inputs">
+                    @foreach (var path in Model.SelectedSourcePaths) { <input type="hidden" name="SelectedSourcePaths" value="@path" /> }
+                </div>
+                <small>Optional: Mehrere Ordner auswählen. Eine leere Auswahl sichert das vollständige Object.</small>
+            </div>
+            <div class="field">
+                <label asp-for="Input.TargetId">Ziel</label>
+                <select asp-for="Input.TargetId" id="target-object" required>
+                    <option value="">Bitte wählen</option>
+                    @foreach (var instance in options.Instances)
+                    {
+                        var items = options.Targets.Where(item => item.InstanceId == instance.Id).ToList();
+                        if (items.Count == 0) continue;
+                        <optgroup label="@instance.Name · @instance.Role">
+                            @foreach (var item in items)
+                            {
+                                <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
+                            }
+                        </optgroup>
+                    }
+                    @if (sourceOnlyObjects.Count > 0)
+                    {
+                        <optgroup label="Nicht als Ziel freigegeben">
+                            @foreach (var item in sourceOnlyObjects)
+                            {
+                                <option disabled>@item.Name · @options.InstanceName(item.InstanceId) · nur Quelle</option>
+                            }
+                        </optgroup>
+                    }
+                </select>
+                @if (!hasTargets)
                 {
-                    var items = targetObjects.Where(item => item.InstanceId == instance.Id).ToList();
-                    if (items.Count == 0) continue;
-                    <optgroup label="@instance.Name · @instance.Role">
-                        @foreach (var item in items)
-                        {
-                            <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
-                        }
-                    </optgroup>
+                    <small class="field-warning">Kein Ziel freigegeben. Öffne <a asp-page="/Objects/Index">Objects</a> und stelle beim gewünschten SMB-Object die Richtung auf „Ziel“ oder „Beides“.</small>
                 }
-                @if (sourceOnlyObjects.Count > 0)
+                else
                 {
-                    <optgroup label="Nicht als Ziel freigegeben">
-                        @foreach (var item in sourceOnlyObjects)
-                        {
-                            var instanceName = Model.Instances.FirstOrDefault(instance => instance.Id == item.InstanceId)?.Name ?? "Unbekannte Instanz";
-                            <option disabled>@item.Name · @instanceName · nur Quelle</option>
-                        }
-                    </optgroup>
+                    <small>Ziele sind nach der Instanz gruppiert, die auf das jeweilige Netzwerk zugreift. <a asp-page="/Objects/Index">Objects verwalten</a></small>
                 }
-            </select>
-            @if (targetObjects.Count == 0)
+                <span asp-validation-for="Input.TargetId" class="field-error"></span>
+            </div>
+        </div>
+    </section>
+
+    <section id="@Model.Tab("method").PanelId" data-tab-panel="method" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Verfahren" hidden="@(!tabs.IsActive(Model.Tab("method")))">
+        <div class="form-grid">
+            <div class="task-section-heading">
+                <span aria-hidden="true"><icon name="sliders" /></span><div><h2>Backupverfahren</h2><p>Nur passende Optionen zur gewählten Methode werden angezeigt.</p></div>
+            </div>
+            <div class="field">
+                <label asp-for="Input.Method">Backup-Methode</label>
+                <select asp-for="Input.Method" id="backup-method">
+                    <option value="ReverseIncremental">Reverse Incremental (empfohlen)</option>
+                    <option value="ForwardIncremental">Forward Incremental</option>
+                    <option value="Differential">Differential</option>
+                    <option value="ProxmoxNative" id="proxmox-native-option">Proxmox Native (PBS/CBT)</option>
+                    <option value="Full">Full</option>
+                </select>
+                <small id="backup-method-help">Reverse Incremental hält den aktuellen Stand direkt lesbar und überträgt nur geänderte Blöcke.</small>
+                <span asp-validation-for="Input.Method" class="field-error"></span>
+            </div>
+            <div class="field" id="chunk-size-field">
+                <label asp-for="Input.ChunkSizeMiB">Chunkgröße</label>
+                <select asp-for="Input.ChunkSizeMiB" id="chunk-size">
+                    @foreach (var chunkSize in Model.AllowedChunkSizesMiB)
+                    {
+                        <option value="@chunkSize">@chunkSize MiB</option>
+                    }
+                </select>
+                <small>Größere Chunks reduzieren Verwaltungsaufwand, kleinere Chunks erhöhen die Wiederverwendung.</small>
+                <span asp-validation-for="Input.ChunkSizeMiB" class="field-error"></span>
+            </div>
+            <div class="field" id="compression-field">
+                <label asp-for="Input.Compression">Kompression</label>
+                <select asp-for="Input.Compression" id="compression">
+                    <option value="None">Aus – für bereits komprimierte VM-Backups</option>
+                    <option value="Fast">Schnell – hoher Durchsatz (empfohlen)</option>
+                    <option value="Balanced">Ausgewogen</option>
+                    <option value="Maximum">Maximum – höchste CPU-Last</option>
+                </select>
+                <small>Full-Archive werden während der Erstellung gestreamt komprimiert. Für VMDK/ZIP ist „Aus“ oft schneller.</small>
+                <span asp-validation-for="Input.Compression" class="field-error"></span>
+            </div>
+            @if (Model.CanManageConsistency)
             {
-                <small class="field-warning">Kein Ziel freigegeben. Öffne <a asp-page="/Objects/Index">Objects</a> und stelle beim gewünschten SMB-Object die Richtung auf „Ziel“ oder „Beides“.</small>
+                <div class="task-section-heading" id="consistency-section-heading">
+                    <span aria-hidden="true"><icon name="shield" /></span><div><h2>Anwendungskonsistenz</h2><p>Nur für Full-Backups: Container während der Aufnahme pausieren oder Hooks ausführen.</p></div>
+                </div>
+                <div class="field consistency-main-field" data-consistency-section>
+                    <label asp-for="Input.ConsistencyMode">Anwendungskonsistenz</label>
+                    <select asp-for="Input.ConsistencyMode" id="consistency-mode">
+                        <option value="None">Keine · Crash-konsistent</option>
+                        <option value="DockerPause">Docker-Container während Aufnahme pausieren</option>
+                        <option value="DockerExec">Pre-/Post-Kommando im Docker-Container</option>
+                    </select>
+                    <small>Die Anwendung wird nur während der lokalen Quellaufnahme angehalten – nicht während der Übertragung.</small>
+                    <span asp-validation-for="Input.ConsistencyMode" class="field-error"></span>
+                </div>
+                <div class="field consistency-detail-field" data-consistency-section data-consistency-detail>
+                    <label asp-for="Input.ConsistencyContainerNames">Docker-Container</label>
+                    <input asp-for="Input.ConsistencyContainerNames" placeholder="z. B. vmware-backup oder db,app" />
+                    <small>Pause: mehrere Namen mit Komma trennen. Exec: genau ein Container.</small>
+                    <span asp-validation-for="Input.ConsistencyContainerNames" class="field-error"></span>
+                </div>
+                <div class="field consistency-exec-field" data-consistency-section data-consistency-exec>
+                    <label asp-for="Input.PreBackupCommand">Pre-Backup-Kommando</label>
+                    <input asp-for="Input.PreBackupCommand" placeholder="z. B. pg_start_backup" autocomplete="off" />
+                    <small>Wird über <code>/bin/sh -c</code> innerhalb des Containers ausgeführt.</small>
+                    <span asp-validation-for="Input.PreBackupCommand" class="field-error"></span>
+                </div>
+                <div class="field consistency-exec-field" data-consistency-section data-consistency-exec>
+                    <label asp-for="Input.PostBackupCommand">Post-Backup-Kommando</label>
+                    <input asp-for="Input.PostBackupCommand" placeholder="Anwendung wieder freigeben" autocomplete="off" />
+                    <small>Läuft auch dann als Cleanup, wenn die Quellaufnahme fehlschlägt.</small>
+                    <span asp-validation-for="Input.PostBackupCommand" class="field-error"></span>
+                </div>
+                <div class="field consistency-detail-field" data-consistency-section data-consistency-detail>
+                    <label asp-for="Input.ConsistencyTimeoutSeconds">Hook-Timeout</label>
+                    <div class="input-suffix"><input asp-for="Input.ConsistencyTimeoutSeconds" type="number" min="5" max="900" /><span>Sekunden</span></div>
+                    <span asp-validation-for="Input.ConsistencyTimeoutSeconds" class="field-error"></span>
+                </div>
             }
             else
             {
-                <small>Ziele sind nach der Instanz gruppiert, die auf das jeweilige Netzwerk zugreift. <a asp-page="/Objects/Index">Objects verwalten</a></small>
+                @* The consistency settings stay as an administrator set them; the hook commands are not even sent to the browser. *@
+                <input asp-for="Input.ConsistencyMode" type="hidden" />
+                <input asp-for="Input.ConsistencyContainerNames" type="hidden" />
+                <input asp-for="Input.ConsistencyTimeoutSeconds" type="hidden" />
             }
         </div>
-        <div class="task-section-heading">
-            <span aria-hidden="true">◆</span><div><h2>Backupverfahren</h2><p>Nur passende Optionen zur gewählten Methode werden angezeigt.</p></div>
-        </div>
-        <div class="field">
-            <label asp-for="Input.Method">Backup-Methode</label>
-            <select asp-for="Input.Method" id="backup-method">
-                <option value="ReverseIncremental">Reverse Incremental (empfohlen)</option>
-                <option value="ForwardIncremental">Forward Incremental</option>
-                <option value="Differential">Differential</option>
-                <option value="ProxmoxNative" id="proxmox-native-option">Proxmox Native (PBS/CBT)</option>
-                <option value="Full">Full</option>
-            </select>
-            <small id="backup-method-help">Reverse Incremental hält den aktuellen Stand direkt lesbar und überträgt nur geänderte Blöcke.</small>
-            <span asp-validation-for="Input.Method" class="field-error"></span>
-        </div>
-        <div class="field" id="chunk-size-field">
-            <label asp-for="Input.ChunkSizeMiB">Chunkgröße</label>
-            <select asp-for="Input.ChunkSizeMiB" id="chunk-size">
-                @foreach (var chunkSize in Model.AllowedChunkSizesMiB)
-                {
-                    <option value="@chunkSize">@chunkSize MiB</option>
-                }
-            </select>
-            <small>Größere Chunks reduzieren Verwaltungsaufwand, kleinere Chunks erhöhen die Wiederverwendung.</small>
-            <span asp-validation-for="Input.ChunkSizeMiB" class="field-error"></span>
-        </div>
-        <div class="field" id="compression-field">
-            <label asp-for="Input.Compression">Kompression</label>
-            <select asp-for="Input.Compression" id="compression">
-                <option value="None">Aus – für bereits komprimierte VM-Backups</option>
-                <option value="Fast">Schnell – hoher Durchsatz (empfohlen)</option>
-                <option value="Balanced">Ausgewogen</option>
-                <option value="Maximum">Maximum – höchste CPU-Last</option>
-            </select>
-            <small>Full-Archive werden während der Erstellung gestreamt komprimiert. Für VMDK/ZIP ist „Aus“ oft schneller.</small>
-            <span asp-validation-for="Input.Compression" class="field-error"></span>
-        </div>
-        @if (Model.CanManageConsistency)
-        {
-            <div class="task-section-heading" id="consistency-section-heading">
-                <span aria-hidden="true">✓</span><div><h2>Anwendungskonsistenz</h2><p>Nur für Full-Backups: Container während der Aufnahme pausieren oder Hooks ausführen.</p></div>
+    </section>
+
+    <section id="@Model.Tab("schedule").PanelId" data-tab-panel="schedule" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Zeitplan" hidden="@(!tabs.IsActive(Model.Tab("schedule")))">
+        <div class="form-grid">
+            <div class="task-section-heading">
+                <span aria-hidden="true"><icon name="jobs" /></span><div><h2>Zeitplan</h2><p>Einfaches Intervall, täglich oder an mehreren ausgewählten Wochentagen.</p></div>
             </div>
-            <div class="field consistency-main-field" data-consistency-section>
-                <label asp-for="Input.ConsistencyMode">Anwendungskonsistenz</label>
-                <select asp-for="Input.ConsistencyMode" id="consistency-mode">
-                    <option value="None">Keine · Crash-konsistent</option>
-                    <option value="DockerPause">Docker-Container während Aufnahme pausieren</option>
-                    <option value="DockerExec">Pre-/Post-Kommando im Docker-Container</option>
+            <div class="field job-enabled-field">
+                <label class="toggle-label"><input asp-for="Input.Enabled" /> Job aktiviert</label>
+                <small>Deaktivierte Jobs laufen nicht nach Zeitplan, können aber weiterhin manuell gestartet werden.</small>
+            </div>
+            <section class="schedule-editor" aria-labelledby="schedule-heading">
+                <div class="schedule-editor-heading">
+                    <div><label id="schedule-heading">Automatische Ausführung</label><small>Der nächste Start wird nach dem Speichern direkt berechnet.</small></div>
+                    <strong id="schedule-summary" aria-live="polite"></strong>
+                </div>
+                <div class="schedule-mode-options">
+                    <label class="schedule-mode"><input asp-for="ScheduleKind" type="radio" value="Interval" /><span><strong>Intervall</strong><small>Alle X Minuten oder Stunden</small></span></label>
+                    <label class="schedule-mode"><input asp-for="ScheduleKind" type="radio" value="Daily" /><span><strong>Täglich</strong><small>Jeden Tag zur gleichen Uhrzeit</small></span></label>
+                    <label class="schedule-mode"><input asp-for="ScheduleKind" type="radio" value="Weekly" /><span><strong>Wochentage</strong><small>Ein oder mehrere Tage zur gleichen Uhrzeit</small></span></label>
+                </div>
+                <div class="schedule-details">
+                    <div class="field" id="schedule-interval-field">
+                        <label asp-for="ScheduleInterval">Ausführen alle</label>
+                        <div class="schedule-inline">
+                            <input asp-for="ScheduleInterval" type="number" min="1" max="1440" inputmode="numeric" />
+                            <select asp-for="ScheduleIntervalUnit" id="schedule-interval-unit">
+                                <option value="Minutes">Minuten</option>
+                                <option value="Hours">Stunden</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="field weekday-field" id="schedule-weekday-field">
+                        <label>An diesen Tagen</label>
+                        <input type="hidden" name="ScheduleWeekdays" value="" />
+                        <div class="weekday-selector">
+                            @foreach (var day in weekdays)
+                            {
+                                <label class="weekday-choice" title="@day.Name">
+                                    <input type="checkbox" name="ScheduleWeekdays" value="@day.Value" checked="@Model.ScheduleWeekdays.Contains(day.Value)" />
+                                    <span>@day.Short</span>
+                                </label>
+                            }
+                        </div>
+                        <small>Mehrfachauswahl möglich, zum Beispiel Dienstag und Sonntag.</small>
+                    </div>
+                    <div class="field" id="schedule-time-field">
+                        <label asp-for="ScheduleTime">Start um</label>
+                        <input asp-for="ScheduleTime" id="schedule-time" type="time" step="60" />
+                    </div>
+                </div>
+                <span asp-validation-for="ScheduleKind" class="field-error"></span>
+            </section>
+        </div>
+    </section>
+
+    <section id="@Model.Tab("retention").PanelId" data-tab-panel="retention" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Aufbewahrung" hidden="@(!tabs.IsActive(Model.Tab("retention")))">
+        <div class="form-grid">
+            <div class="task-section-heading">
+                <span aria-hidden="true"><icon name="retry" /></span><div><h2>Aufbewahrung und Wiederholung</h2><p>Versionen begrenzen und festlegen, wie MatBu nach Verbindungsfehlern erneut versucht.</p></div>
+            </div>
+            <div class="field">
+                <label asp-for="Input.Retention">Retention</label>
+                <select asp-for="Input.Retention">
+                    @foreach (var retention in retentionChoices)
+                    {
+                        <option value="@retention">@retention</option>
+                    }
                 </select>
-                <small>Die Anwendung wird nur während der lokalen Quellaufnahme angehalten – nicht während der Übertragung.</small>
-                <span asp-validation-for="Input.ConsistencyMode" class="field-error"></span>
+                <small>Versionen werden nach dieser Zeit automatisch aus dem Backup-Ziel entfernt.</small>
+                <span asp-validation-for="Input.Retention" class="field-error"></span>
             </div>
-            <div class="field consistency-detail-field" data-consistency-section data-consistency-detail>
-                <label asp-for="Input.ConsistencyContainerNames">Docker-Container</label>
-                <input asp-for="Input.ConsistencyContainerNames" placeholder="z. B. vmware-backup oder db,app" />
-                <small>Pause: mehrere Namen mit Komma trennen. Exec: genau ein Container.</small>
-                <span asp-validation-for="Input.ConsistencyContainerNames" class="field-error"></span>
+            <div class="field">
+                <label asp-for="Input.MaxRetryAttempts">Maximale Versuche</label>
+                <input asp-for="Input.MaxRetryAttempts" id="max-retry-attempts" type="number" min="1" max="20" inputmode="numeric" />
+                <small>Inklusive Erstversuch. Mit 1 sind automatische Wiederholungen deaktiviert.</small>
+                <span asp-validation-for="Input.MaxRetryAttempts" class="field-error"></span>
             </div>
-            <div class="field consistency-exec-field" data-consistency-section data-consistency-exec>
-                <label asp-for="Input.PreBackupCommand">Pre-Backup-Kommando</label>
-                <input asp-for="Input.PreBackupCommand" placeholder="z. B. pg_start_backup" autocomplete="off" />
-                <small>Wird über <code>/bin/sh -c</code> innerhalb des Containers ausgeführt.</small>
-                <span asp-validation-for="Input.PreBackupCommand" class="field-error"></span>
+            <div class="field" id="retry-delay-field">
+                <label asp-for="Input.RetryDelayMinutes">Retry-Basiswartezeit</label>
+                <div class="input-suffix"><input asp-for="Input.RetryDelayMinutes" type="number" min="1" max="1440" inputmode="numeric" /><span>Minuten</span></div>
+                <small>Die Wartezeit verdoppelt sich nach jedem fehlgeschlagenen Versuch.</small>
+                <span asp-validation-for="Input.RetryDelayMinutes" class="field-error"></span>
             </div>
-            <div class="field consistency-exec-field" data-consistency-section data-consistency-exec>
-                <label asp-for="Input.PostBackupCommand">Post-Backup-Kommando</label>
-                <input asp-for="Input.PostBackupCommand" placeholder="Anwendung wieder freigeben" autocomplete="off" />
-                <small>Läuft auch dann als Cleanup, wenn die Quellaufnahme fehlschlägt.</small>
-            </div>
-            <div class="field consistency-detail-field" data-consistency-section data-consistency-detail>
-                <label asp-for="Input.ConsistencyTimeoutSeconds">Hook-Timeout</label>
-                <div class="input-suffix"><input asp-for="Input.ConsistencyTimeoutSeconds" type="number" min="5" max="900" /><span>Sekunden</span></div>
-                <span asp-validation-for="Input.ConsistencyTimeoutSeconds" class="field-error"></span>
-            </div>
-        }
-        else
-        {
-            <input asp-for="Input.ConsistencyMode" type="hidden" />
-            <input asp-for="Input.ConsistencyContainerNames" type="hidden" />
-            <input asp-for="Input.PreBackupCommand" type="hidden" />
-            <input asp-for="Input.PostBackupCommand" type="hidden" />
-            <input asp-for="Input.ConsistencyTimeoutSeconds" type="hidden" />
-        }
-        <div class="task-section-heading">
-            <span aria-hidden="true">◷</span><div><h2>Zeitplan</h2><p>Einfaches Intervall, täglich oder an mehreren ausgewählten Wochentagen.</p></div>
         </div>
-        <section class="schedule-editor" aria-labelledby="schedule-heading">
-            <div class="schedule-editor-heading">
-                <div><label id="schedule-heading">Automatische Ausführung</label><small>Der nächste Start wird nach dem Speichern direkt berechnet.</small></div>
-                <strong id="schedule-summary" aria-live="polite"></strong>
-            </div>
-            <div class="schedule-mode-options">
-                <label class="schedule-mode"><input asp-for="ScheduleKind" type="radio" value="Interval" /><span><strong>Intervall</strong><small>Alle X Minuten oder Stunden</small></span></label>
-                <label class="schedule-mode"><input asp-for="ScheduleKind" type="radio" value="Daily" /><span><strong>Täglich</strong><small>Jeden Tag zur gleichen Uhrzeit</small></span></label>
-                <label class="schedule-mode"><input asp-for="ScheduleKind" type="radio" value="Weekly" /><span><strong>Wochentage</strong><small>Ein oder mehrere Tage zur gleichen Uhrzeit</small></span></label>
-            </div>
-            <div class="schedule-details">
-                <div class="field" id="schedule-interval-field">
-                    <label asp-for="ScheduleInterval">Ausführen alle</label>
-                    <div class="schedule-inline">
-                        <input asp-for="ScheduleInterval" type="number" min="1" max="1440" inputmode="numeric" />
-                        <select asp-for="ScheduleIntervalUnit" id="schedule-interval-unit">
-                            <option value="Minutes">Minuten</option>
-                            <option value="Hours">Stunden</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="field weekday-field" id="schedule-weekday-field">
-                    <label>An diesen Tagen</label>
-                    <input type="hidden" name="ScheduleWeekdays" value="" />
-                    <div class="weekday-selector">
-                        @foreach (var day in weekdays)
-                        {
-                            <label class="weekday-choice" title="@day.Name">
-                                <input type="checkbox" name="ScheduleWeekdays" value="@day.Value" checked="@Model.ScheduleWeekdays.Contains(day.Value)" />
-                                <span>@day.Short</span>
-                            </label>
-                        }
-                    </div>
-                    <small>Mehrfachauswahl möglich, zum Beispiel Dienstag und Sonntag.</small>
-                </div>
-                <div class="field" id="schedule-time-field">
-                    <label asp-for="ScheduleTime">Start um</label>
-                    <input asp-for="ScheduleTime" id="schedule-time" type="time" step="60" />
-                </div>
-            </div>
-            <span asp-validation-for="ScheduleKind" class="field-error"></span>
-        </section>
-        <div class="task-section-heading">
-            <span aria-hidden="true">↻</span><div><h2>Aufbewahrung und Wiederholung</h2><p>Versionen begrenzen und festlegen, wie MatBu nach Verbindungsfehlern erneut versucht.</p></div>
-        </div>
-        <div class="field">
-            <label asp-for="Input.Retention">Retention</label>
-            <select asp-for="Input.Retention">
-                <option>30 Tage</option>
-                <option>12 Monate</option>
-                <option>8 Wochen</option>
-            </select>
-            <small>Versionen werden nach dieser Zeit automatisch aus dem Backup-Ziel entfernt.</small>
-        </div>
-        <div class="field">
-            <label asp-for="Input.MaxRetryAttempts">Maximale Versuche</label>
-            <input asp-for="Input.MaxRetryAttempts" id="max-retry-attempts" type="number" min="1" max="20" inputmode="numeric" />
-            <small>Inklusive Erstversuch. Mit 1 sind automatische Wiederholungen deaktiviert.</small>
-            <span asp-validation-for="Input.MaxRetryAttempts" class="field-error"></span>
-        </div>
-        <div class="field" id="retry-delay-field">
-            <label asp-for="Input.RetryDelayMinutes">Retry-Basiswartezeit</label>
-            <div class="input-suffix"><input asp-for="Input.RetryDelayMinutes" type="number" min="1" max="1440" inputmode="numeric" /><span>Minuten</span></div>
-            <small>Die Wartezeit verdoppelt sich nach jedem fehlgeschlagenen Versuch.</small>
-            <span asp-validation-for="Input.RetryDelayMinutes" class="field-error"></span>
-        </div>
-        <div class="field job-enabled-field">
-            <label class="toggle-label"><input asp-for="Input.Enabled" /> Job aktiviert</label>
-            <small>Deaktivierte Jobs können weiterhin manuell gestartet werden.</small>
-        </div>
-    </div>
-    <div class="form-actions button-row task-form-actions">
-        <button class="button primary" type="submit">Speichern</button>
-        <a class="button" asp-page="/Tasks/Index">Zurück</a>
-    </div>
+    </section>
+
+    <partial name="_ActionBar" model="Model.Actions" />
 </form>
 
 <dialog class="source-picker-dialog" id="source-picker-dialog">
     <div class="source-picker-shell">
-        <div class="source-picker-header"><div><span class="route-label">Quell-Object</span><h2>Backup-Ordner auswählen</h2></div><button class="icon-action" id="source-picker-close" type="button" aria-label="Dialog schließen">×</button></div>
+        <div class="source-picker-header"><div><span class="route-label">Quell-Object</span><h2>Backup-Ordner auswählen</h2></div><button class="icon-action" id="source-picker-close" type="button" title="Schließen" aria-label="Dialog schließen"><icon name="x" /></button></div>
         <div class="source-picker-toolbar"><button class="button" id="source-picker-all" type="button">Gesamtes Object</button><span id="source-picker-count">Keine Einschränkung</span></div>
         <div class="source-tree" id="source-tree"><div class="empty">Ordner werden beim Öffnen geladen.</div></div>
         <div class="source-picker-error" id="source-picker-error" hidden></div>
-        <div class="form-actions"><button class="button primary" id="source-picker-apply" type="button">Auswahl übernehmen</button><button class="button" id="source-picker-cancel" type="button">Abbrechen</button></div>
+        <div class="form-actions button-row"><button class="button primary" id="source-picker-apply" type="button"><icon name="check" />Auswahl übernehmen</button><button class="button" id="source-picker-cancel" type="button"><icon name="x" />Abbrechen</button></div>
     </div>
+    <template id="source-tree-expand-icon"><icon name="chevron-right" /></template>
 </dialog>
 
+@section Scripts {
 <script>
     (() => {
         const method = document.getElementById('backup-method');
@@ -426,9 +460,7 @@
         attempts.addEventListener('input', update);
         update();
     })();
-</script>
 
-<script>
     (() => {
         const source = document.getElementById('source-object');
         const dialog = document.getElementById('source-picker-dialog');
@@ -438,6 +470,7 @@
         const summary = document.getElementById('source-picker-summary');
         const count = document.getElementById('source-picker-count');
         const error = document.getElementById('source-picker-error');
+        const expandIcon = document.getElementById('source-tree-expand-icon');
         const supported = new Set(['LocalFolder', 'Smb', 'DockerVolume', 'Proxmox']);
         let selected = new Set(@Html.Raw(JsonSerializer.Serialize(Model.SelectedSourcePaths)));
         let draft = new Set(selected);
@@ -473,7 +506,8 @@
                 for (const entry of payload.entries) {
                     const row = document.createElement('div'); row.className = 'source-tree-node';
                     const line = document.createElement('div'); line.className = 'source-tree-line';
-                    const expand = document.createElement('button'); expand.type = 'button'; expand.className = 'source-tree-expand'; expand.textContent = '›'; expand.title = 'Unterordner laden';
+                    const expand = document.createElement('button'); expand.type = 'button'; expand.className = 'source-tree-expand'; expand.title = 'Unterordner laden';
+                    expand.append(expandIcon.content.cloneNode(true));
                     const label = document.createElement('label');
                     const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.path = entry.path; checkbox.checked = isCovered(entry.path);
                     const name = document.createElement('span'); name.textContent = entry.name;
@@ -499,3 +533,4 @@
         updateSummary();
     })();
 </script>
+}
