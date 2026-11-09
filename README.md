@@ -119,6 +119,17 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Direkt-ins-Ziel-Streaming für LocalFolder- und SMB-Ziele: kein vollständiges Cache-Duplikat auf der Primary (SMB offset-adressiert via SMBLibrary), Integrität via Zurücklesen + SHA-256
 - Grazile Job-Abbrüche: laufende Ausführungen können abgebrochen werden (Zustand „Abgebrochen", kein Retry, Cleanup, Secondary-Abbruchsignal)
 - parallele Quellgrößen-Ermittlung, damit %/ETA verfügbar sind, ohne den Transferstart zu blockieren
+- installierbar als PWA (Manifest, Service Worker, iOS-/Android-Icons, Safe Areas); ohne Verbindung zeigt MatBu eine Offline-Seite bzw. ein Banner und lädt die Ansicht nach der Wiederverbindung neu, damit keine veralteten Backup-Zustände stehen bleiben
+- **Über MatBu** (Klick auf die Version unten links, auf dem Handy das Info-Symbol): Version, Kanal, Build-Datum, Rolle; `robots.txt` (nichts indexieren) und `llms.txt`
+
+## Aufbau
+
+- `Pages/` – Razor Pages; sie lesen und ändern nichts selbst, sondern rufen den Business-Layer auf.
+- `Logic/` – der Business-Layer als statische Klassen (`BackupObjectLogic`, `UserLogic`, …) mit dem Kontext `Biz` (Store, angemeldeter Benutzer, Dienste). Jede Methode prüft die Berechtigung selbst (`RequireEditor`, `RequireAdmin`); Seiten und API teilen sich dieselben Regeln. Rollen: Administrator (alles), Operator (Jobs, Objects, Instanzen, Tags), Benutzer (nur lesen).
+- `Api/` – die Minimal-APIs (eigene API, Gateway zwischen Primary und Secondary, Monitoring).
+- `Controls/` und `Pages/Shared/_Toolbar`, `_Pager`, `_ActionBar`, `_Tabs`, `_Icons` – die gemeinsamen UI-Bausteine (Toolbar über jeder Liste, Seitenwahl direkt darunter, Aktionen links unten von positiv nach negativ, Tabs, Icons).
+- `Services/` – die Backup- und Transfer-Engine, `Data/` – SQLite (jede Tabelle mit `CreateDate`, `CreateUserId`, `UpdateDate`, `UpdateUserId`).
+- Logo in Detailstufen unter `wwwroot/img/logo/` (Mark, Logo hell/dunkel, Mono) sowie `wwwroot/favicon.svg` und `wwwroot/img/icon-maskable.svg`; die PNG-Icons rendert `tools/icons.js`.
 
 ## Proxmox VE als Quelle
 
@@ -263,7 +274,7 @@ Keine dieser Variablen ist erforderlich. Secondaries und der Worker-Container br
 
 ## Benachrichtigungen
 
-Unter **Benutzer → Benachrichtigungen** oder über das Glocken-Symbol können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
+Unter **Einstellungen → Benachrichtigungen** (Zahnrad unten links im Menü) können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
 
 **Mail über MatSMTP.** Installiert Mattiverse MatSMTP, setzt es die `MATSMTP_*`-Variablen (siehe Tabelle oben). Dann gehen alle E-Mails von MatBu (Job-Benachrichtigungen und Test-E-Mail) über MatSMTP, mit dessen Server, Port, Verschlüsselung, Relay-Benutzer und dem Absender `MATSMTP_FROM`. Auf der Seite **Benachrichtigungen** stehen die SMTP-Felder (Host, Port, Benutzer, Passwort, Absender, TLS) dann ausgegraut mit einem Satz, wohin die E-Mails gehen; das Passwort wird nie angezeigt. In `/api/configure` sind diese Felder `fixed: true`, eine Änderung beantwortet `PUT /api/configure` mit `400`. E-Mail an/aus, Empfänger und Ereignisse bleiben einstellbar. Die eigenen SMTP-Einstellungen bleiben gespeichert und gelten wieder, sobald die Variablen fehlen; ohne sie verhält sich MatBu wie bisher.
 
