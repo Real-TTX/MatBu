@@ -1,9 +1,16 @@
+@* The two areas of the jobs: the jobs themselves and the history of their runs (link tabs of the shared tabs control). *@
 @{
     var page = ViewContext.RouteData.Values["page"]?.ToString() ?? "";
-    var jobsActive = page.StartsWith("/Tasks", StringComparison.OrdinalIgnoreCase);
-    var historyActive = page.StartsWith("/Jobs", StringComparison.OrdinalIgnoreCase);
+    var tabs = new MatBu.Controls.TabsModel
+    {
+        Id = "job-tabs",
+        Label = "Jobs und Historie",
+        Active = page.StartsWith("/Jobs", StringComparison.OrdinalIgnoreCase) ? "history" : "jobs",
+        Items =
+        [
+            new MatBu.Controls.TabItem("jobs", "Jobs", "jobs") { Url = Url.Page("/Tasks/Index") },
+            new MatBu.Controls.TabItem("history", "Historie", "history") { Url = Url.Page("/Jobs") },
+        ],
+    };
 }
-<nav class="tab-bar" aria-label="Jobs und Historie">
-    <a class="@(jobsActive ? "active" : "")" asp-page="/Tasks/Index">Jobs</a>
-    <a class="@(historyActive ? "active" : "")" asp-page="/Jobs">Historie</a>
-</nav>
+<partial name="_Tabs" model="tabs" />

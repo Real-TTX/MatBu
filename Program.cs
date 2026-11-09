@@ -153,6 +153,7 @@ app.Use(async (context, next) =>
 app.MapMonitoringApi();
 app.MapGatewayApi();
 app.MapTaskApi();
+app.MapTransferJobApi();
 app.MapObjectApi();
 app.MapAccountApi();
 app.MapRazorPages();
