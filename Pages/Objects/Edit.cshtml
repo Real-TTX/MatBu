@@ -1,47 +1,49 @@
 @page
 @model MatBu.Pages.Objects.EditModel
-@using MatBu.Models
-@{
-    ViewData["Title"] = Model.Id is null ? "Object erstellen" : "Object bearbeiten";
-    ViewData["UserName"] = Model.CurrentUser?.UserName;
-}
+@using MatBu.Logic
+@{ ViewData["Title"] = Model.Id is null ? "Object erstellen" : "Object bearbeiten"; }
 
 <div class="page-heading">
     <div>
         <p class="eyebrow">Object</p>
         <h1>@ViewData["Title"]</h1>
-        <p>Konfiguriere Quelle, Ziel, Docker-Volume oder MatBu-Instanz.</p>
+        <p>Konfiguriere Quelle, Ziel, Docker-Volume, Proxmox oder MatBu-Instanz. Es erscheinen nur die Felder, die zum Typ passen.</p>
     </div>
 </div>
 
-<form method="post" class="panel form">
+<form method="post" class="panel form" data-object-form>
     <input type="hidden" asp-for="Id" />
-    <div asp-validation-summary="All" class="validation-summary"></div>
+    <div asp-validation-summary="ModelOnly" class="validation-summary"></div>
 
     <div class="form-grid">
         <div class="field">
             <label asp-for="Input.Name">Name</label>
             <input asp-for="Input.Name" required />
+            <span asp-validation-for="Input.Name" class="field-error"></span>
         </div>
         <div class="field">
             <label asp-for="Input.Kind">Typ</label>
-            <select asp-for="Input.Kind" id="object-kind">
-                <option value="Smb">SMB</option>
-                <option value="LocalFolder">Lokaler Ordner</option>
-                <option value="MatBuSlave">MatBu Slave</option>
-                <option value="DockerVolume">Docker Volume</option>
-                <option value="Proxmox">Proxmox VE</option>
-                <option value="ProxmoxBackupServer">Proxmox Backup Server</option>
+            <select asp-for="Input.Kind" data-object-kind>
+                @foreach (var kind in Enum.GetValues<ObjectKind>())
+                {
+                    <option value="@kind">@BackupObjectLogic.KindLabel(kind)</option>
+                }
             </select>
         </div>
-        <div class="field">
+        <div class="field" data-show-kinds="Smb LocalFolder MatBuSlave DockerVolume">
             <label asp-for="Input.Direction">Richtung</label>
-            <select asp-for="Input.Direction" id="object-direction">
-                <option value="Source">Quelle</option>
-                <option value="Target">Ziel</option>
-                <option value="Both">Beides</option>
+            <select asp-for="Input.Direction">
+                @foreach (var direction in Enum.GetValues<ObjectDirection>())
+                {
+                    <option value="@direction">@BackupObjectLogic.DirectionLabel(direction)</option>
+                }
             </select>
             <small>Bei Zielen prüft MatBu zusätzlich Schreib- und Löschrechte.</small>
+        </div>
+        <div class="field" data-show-kinds="Proxmox ProxmoxBackupServer">
+            <label>Richtung</label>
+            <input value="" readonly data-fixed-direction />
+            <small>Proxmox VE ist immer Quelle, ein Proxmox Backup Server immer Ziel.</small>
         </div>
         <div class="field">
             <label asp-for="Input.InstanceId">Ausführung auf</label>
@@ -52,34 +54,36 @@
                 }
             </select>
             <small>Test und Dateioperationen laufen auf dieser Instanz.</small>
+            <span asp-validation-for="Input.InstanceId" class="field-error"></span>
         </div>
         <div class="field" style="grid-column:1/-1">
-            <label asp-for="Input.Location">Adresse / Volume-Name</label>
-            <input asp-for="Input.Location" placeholder="\\server\freigabe\unterordner" required />
-            <small id="proxmox-location-help" hidden>Proxmox: <code>https://pve:8006/?node=pve&amp;storage=local&amp;path=/proxmox-dump&amp;verifyTls=false</code>. <code>path</code> muss in der zugeordneten MatBu-Instanz gemountet sein.</small>
-            <small id="pbs-location-help" hidden>PBS: <code>https://pbs:8007/?datastore=backup&amp;pveStorage=pbs-backup&amp;verifyTls=false</code>. <code>pveStorage</code> ist die Storage-ID in PVE.</small>
-            @if (!string.IsNullOrWhiteSpace(Model.SmbPathSummary))
-            {
-                <small class="path-summary">Erkannt: @Model.SmbPathSummary</small>
-            }
-            else
-            {
-                <small>SMB-Syntax: <code>\\server\freigabe\unterordner</code>. Der erste Teil nach dem Server ist immer die Freigabe.</small>
-            }
+            <label asp-for="Input.Location">Adresse</label>
+            <input asp-for="Input.Location" required spellcheck="false" autocapitalize="none" />
+            <span asp-validation-for="Input.Location" class="field-error"></span>
+            <small data-show-kinds="Smb">@(Model.SmbPathSummary is { } summary ? $"Erkannt: {summary}" : "") SMB-Syntax: <code>\\server\freigabe\unterordner</code>. Der erste Teil nach dem Server ist immer die Freigabe.</small>
+            <small data-show-kinds="LocalFolder">Pfad im Container der ausführenden Instanz, z. B. <code>/data/archive</code> oder ein eingebundener Host-Ordner.</small>
+            <small data-show-kinds="DockerVolume">Name des Docker-Volumes auf dem Host der ausführenden Instanz, z. B. <code>matdo_db-data</code>.</small>
+            <small data-show-kinds="MatBuSlave">Adresse der MatBu-Instanz.</small>
+            <small data-show-kinds="Proxmox">Proxmox: <code>https://pve:8006/?node=pve&amp;storage=local&amp;path=/proxmox-dump&amp;verifyTls=false</code>. <code>path</code> muss in der zugeordneten MatBu-Instanz eingebunden sein.</small>
+            <small data-show-kinds="ProxmoxBackupServer">PBS: <code>https://pbs:8007/?datastore=backup&amp;pveStorage=pbs-backup&amp;verifyTls=false</code>. <code>pveStorage</code> ist die Storage-ID in PVE.</small>
         </div>
         <div class="field" style="grid-column:1/-1">
             <label asp-for="Input.Detail">Beschreibung</label>
             <input asp-for="Input.Detail" />
         </div>
-        <div class="field">
-            <label asp-for="SmbUsername">Benutzer / API Token-ID</label>
-            <input asp-for="SmbUsername" autocomplete="username" placeholder="DOMAIN\benutzer oder matbu@pve!backup" />
-            <small id="credential-help">Leer lassen bedeutet bei SMB Gastzugriff.</small>
+        <div class="field" data-show-kinds="Smb Proxmox ProxmoxBackupServer">
+            <label asp-for="SmbUsername" data-credential-user-label>Benutzer</label>
+            <input asp-for="SmbUsername" autocomplete="username" autocapitalize="none" spellcheck="false" />
+            <small data-show-kinds="Smb">Leer lassen bedeutet Gastzugriff, z. B. <code>DOMAIN\benutzer</code>.</small>
+            <small data-show-kinds="Proxmox">Vollständige API Token-ID, z. B. <code>matbu@pve!backup</code>.</small>
+            <small data-show-kinds="ProxmoxBackupServer">Vollständige PBS API Token-ID, z. B. <code>matbu@pbs!backup</code>.</small>
+            <span asp-validation-for="SmbUsername" class="field-error"></span>
         </div>
-        <div class="field">
-            <label asp-for="SmbPassword">Passwort / API Token-Secret</label>
-            <input asp-for="SmbPassword" type="password" autocomplete="new-password" placeholder="leer = gespeichertes Passwort behalten" />
-            <small>@(Model.HasStoredSmbCredential ? "Ein verschlüsseltes Passwort ist gespeichert." : "Noch kein Passwort gespeichert.")</small>
+        <div class="field" data-show-kinds="Smb Proxmox ProxmoxBackupServer">
+            <label asp-for="SmbPassword" data-credential-secret-label>Passwort</label>
+            <input asp-for="SmbPassword" type="password" autocomplete="new-password" placeholder="leer = gespeichertes Geheimnis behalten" />
+            <small>@(Model.HasStoredSmbCredential ? "Ein verschlüsseltes Geheimnis ist gespeichert." : "Noch kein Geheimnis gespeichert.")</small>
+            <span asp-validation-for="SmbPassword" class="field-error"></span>
         </div>
     </div>
 
@@ -96,40 +100,33 @@
         <div class="test-result @(Model.Input.Status == ObjectStatus.Healthy ? "success" : "error")">@message</div>
     }
 
-    <div class="form-actions button-row">
-        <button class="button primary" type="submit">✓ Speichern</button>
-        <button class="button" type="submit" asp-page-handler="Test">↻ Speichern &amp; testen</button>
-        <a class="button" asp-page="/Objects/Index">← Zurück</a>
-        @if (Model.Id is not null)
-        {
-            <button class="button danger" type="submit" formaction="/Objects?handler=Delete&amp;id=@Model.Id">Löschen</button>
-        }
-    </div>
-    <small>„Speichern &amp; testen“ verwendet sofort die aktuell eingegebenen Werte und Zugangsdaten.</small>
+    <partial name="_ActionBar" model="Model.Actions" />
+    <small class="settings-help">„Speichern &amp; testen“ verwendet sofort die eingegebenen Werte und Zugangsdaten.</small>
 </form>
 
+@section Scripts {
 <script>
+    // Only the fields of the chosen type are shown (and sent); several object forms on one page stay apart.
     (() => {
-        const kind = document.getElementById('object-kind');
-        const direction = document.getElementById('object-direction');
-        const proxmoxHelp = document.getElementById('proxmox-location-help');
-        const pbsHelp = document.getElementById('pbs-location-help');
-        const credentialHelp = document.getElementById('credential-help');
-        if (!kind || !direction || !proxmoxHelp || !pbsHelp || !credentialHelp) return;
-        const update = () => {
-            const isProxmox = kind.value === 'Proxmox';
-            const isPbs = kind.value === 'ProxmoxBackupServer';
-            proxmoxHelp.hidden = !isProxmox;
-            pbsHelp.hidden = !isPbs;
-            credentialHelp.textContent = isProxmox
-                ? 'Erforderlich: vollständige API Token-ID, zum Beispiel matbu@pve!backup.'
-                : isPbs
-                ? 'Erforderlich: vollständige PBS API Token-ID, zum Beispiel matbu@pbs!backup.'
-                : 'Leer lassen bedeutet bei SMB Gastzugriff.';
-            if (isProxmox) direction.value = 'Source';
-            if (isPbs) direction.value = 'Target';
-        };
-        kind.addEventListener('change', update);
-        update();
+        for (const form of document.querySelectorAll('[data-object-form]')) {
+            const kind = form.querySelector('[data-object-kind]');
+            const userLabel = form.querySelector('[data-credential-user-label]');
+            const secretLabel = form.querySelector('[data-credential-secret-label]');
+            const fixedDirection = form.querySelector('[data-fixed-direction]');
+            const update = () => {
+                for (const element of form.querySelectorAll('[data-show-kinds]')) {
+                    const visible = element.dataset.showKinds.split(' ').includes(kind.value);
+                    element.hidden = !visible;
+                    for (const input of element.querySelectorAll('input, select')) input.disabled = !visible && !input.readOnly;
+                }
+                const isToken = kind.value === 'Proxmox' || kind.value === 'ProxmoxBackupServer';
+                userLabel.textContent = isToken ? 'API Token-ID' : 'Benutzer';
+                secretLabel.textContent = isToken ? 'API Token-Secret' : 'Passwort';
+                fixedDirection.value = kind.value === 'Proxmox' ? 'Quelle' : 'Ziel';
+            };
+            kind.addEventListener('change', update);
+            update();
+        }
     })();
 </script>
+}

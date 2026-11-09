@@ -1,5 +1,17 @@
 @page
 @model MatBu.Pages.Settings.MonitoringModel
-@{ ViewData["Title"] = "Monitoring API"; ViewData["UserName"] = Model.CurrentUser?.UserName; }
-<div class="page-heading"><div><p class="eyebrow">Administration</p><h1>Monitoring API</h1><p>Token für externe Monitoring-Software verwalten.</p></div></div>
-<div class="panel form"><div class="field"><label>Monitoring-Token</label><input value="@Model.Token" readonly spellcheck="false" /></div><p class="login-copy">Health-Endpunkt: <code>/api/monitoring/health</code><br />Header: <code>X-MatBu-Token</code></p>@if (Model.Message is not null) { <div class="login-copy">@Model.Message</div> }<div class="form-actions"><form method="post" asp-page-handler="Regenerate"><button class="button danger" type="submit">Token neu erzeugen</button></form></div></div>
+@{ ViewData["Title"] = "Einstellungen"; }
+
+<div class="page-heading">
+    <div><p class="eyebrow">Administration</p><h1>Einstellungen</h1><p>Token für externe Monitoring-Software (Uptime Kuma, Zabbix, Matmon …).</p></div>
+</div>
+<partial name="_SettingsTabs" model="@("monitoring")" />
+
+@if (Model.Message is not null) { <div class="notice-success">@Model.Message</div> }
+
+<form method="post" class="panel form settings-card">
+    <div class="panel-heading"><div><span class="route-label">Monitoring API</span><h2>Health-Endpunkt</h2></div></div>
+    <div class="field"><label for="monitoring-token">Monitoring-Token</label><input id="monitoring-token" value="@Model.Token" readonly spellcheck="false" /></div>
+    <p class="settings-help">Health-Endpunkt: <code>GET /api/monitoring/health</code> mit dem Header <code>X-MatBu-Token</code>. Antwort <code>200 Healthy</code> oder <code>503 Degraded</code> mit den betroffenen Objects, Jobs und Ausführungen.</p>
+    <partial name="_ActionBar" model="Model.Actions" />
+</form>

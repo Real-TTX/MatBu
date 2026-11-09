@@ -1,24 +1,25 @@
 @page
 @model MatBu.Pages.Settings.NotificationsModel
-@{ ViewData["Title"] = "Benachrichtigungen"; }
+@{ ViewData["Title"] = "Einstellungen"; }
 
 <div class="page-heading">
-    <div><h1>Benachrichtigungen</h1></div>
-    <div class="button-row"><a class="button" asp-page="/Settings/Monitoring">Monitoring API</a></div>
+    <div><p class="eyebrow">Administration</p><h1>Einstellungen</h1><p>Webhook- und E-Mail-Benachrichtigungen für erfolgreiche und fehlgeschlagene Backup- und Restore-Jobs.</p></div>
 </div>
+<partial name="_SettingsTabs" model="@("notifications")" />
 
 @if (Model.Message is not null)
 {
     <div class="@(Model.MessageIsError ? "login-error" : "notice-success")">@Model.Message</div>
 }
 
-<form method="post" class="notification-form">
+<form method="post" asp-page-handler="Save" class="notification-form">
+    <div asp-validation-summary="ModelOnly" class="login-error validation-summary"></div>
     <div class="settings-grid">
         <section class="panel form settings-card">
             <div class="panel-heading"><div><span class="route-label">Kanal</span><h2>Webhook</h2></div><label class="toggle-label"><input asp-for="Input.WebhookEnabled" /> Aktiv</label></div>
             <div class="field"><label asp-for="Input.WebhookUrl">Webhook-URL</label><input asp-for="Input.WebhookUrl" type="url" placeholder="https://monitoring.example/hooks/matbu" /></div>
             <p class="settings-help">MatBu sendet JSON mit Status, Job, Route, Größen und Fehlermeldung.</p>
-            <div class="form-actions"><button class="button" type="submit" asp-page-handler="TestWebhook">Webhook testen</button></div>
+            <div class="action-bar"><button class="button" type="submit" asp-page-handler="TestWebhook"><icon name="activity" />Webhook testen</button></div>
         </section>
 
         <section class="panel form settings-card">
@@ -36,7 +37,7 @@
                 <div class="field"><label asp-for="Input.MailRecipients">Empfänger</label><input asp-for="Input.MailRecipients" placeholder="admin@example.de; monitoring@example.de" /></div>
             </div>
             <label class="toggle-label inline-toggle"><input asp-for="Input.SmtpUseSsl" disabled="@Model.SmtpFixed" /> TLS/SSL verwenden</label>
-            <div class="form-actions"><button class="button" type="submit" asp-page-handler="TestEmail">E-Mail testen</button></div>
+            <div class="action-bar"><button class="button" type="submit" asp-page-handler="TestEmail"><icon name="bell" />E-Mail testen</button></div>
         </section>
     </div>
 
@@ -48,7 +49,7 @@
         </div>
     </section>
 
-    <div class="form-actions notification-save"><button class="button primary" type="submit" asp-page-handler="Save">Speichern</button><a class="button" asp-page="/Users">Zurück</a></div>
+    <partial name="_ActionBar" model="Model.Actions" />
 </form>
 
 <section class="panel compact-list-panel notification-history">

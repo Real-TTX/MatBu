@@ -189,7 +189,7 @@ img.brand-mark{background:none;border-radius:9px}
   .connection-banner{margin:12px 16px 0}
   /* Safe areas (notch, home indicator, rounded corners in landscape): the bars keep their colour behind them. */
   .topbar{height:calc(60px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top);padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
-  .sidebar{height:calc(64px + env(safe-area-inset-bottom));padding-bottom:calc(6px + env(safe-area-inset-bottom));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+  .sidebar{top:auto;height:calc(64px + env(safe-area-inset-bottom));padding-bottom:calc(6px + env(safe-area-inset-bottom));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
   .main{padding-bottom:calc(64px + env(safe-area-inset-bottom))}
   .content{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
   .nav-item .ui-icon{width:21px;height:21px}
@@ -202,3 +202,5 @@ img.brand-mark{background:none;border-radius:9px}
   .icon-action,.mobile-tool,.mobile-logout{min-width:44px}
 }
 .login-page{padding:max(25px,env(safe-area-inset-top)) max(25px,env(safe-area-inset-right)) max(25px,env(safe-area-inset-bottom)) max(25px,env(safe-area-inset-left))}
+/* hidden always hides, whatever display a class sets (fields shown per type, panels of tabs, banners). */
+[hidden]{display:none!important}

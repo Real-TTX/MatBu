@@ -1,10 +1,10 @@
 @page
 @model MatBu.Pages.Instances.SetupModel
-@{ ViewData["Title"] = $"{Model.Instance.Name} einrichten"; ViewData["UserName"] = Model.CurrentUser?.UserName; }
+@{ ViewData["Title"] = $"{Model.Instance.Name} einrichten"; }
 
-<div class="page-heading"><div><p class="eyebrow">Secondary</p><h1>@Model.Instance.Name einrichten</h1></div></div>
+<div class="page-heading"><div><p class="eyebrow">Secondary</p><h1>@Model.Instance.Name einrichten</h1><p>Das fertige Compose auf dem entfernten Host als <code>docker-compose.yml</code> ablegen und mit <code>docker compose up -d</code> starten.</p></div></div>
 
-<div class="panel secondary-setup">
+<form method="post" class="panel secondary-setup">
     <div class="setup-summary">
         <div><small>Secondary</small><strong>@Model.Instance.Name</strong></div>
         <div><small>Verbindet sich ausgehend mit</small><code>@Model.Instance.Endpoint</code></div>
@@ -17,41 +17,36 @@
     @if (!string.IsNullOrWhiteSpace(Model.Compose))
     {
         <div class="compose-editor">
-            <div><label for="secondary-compose">Fertiges Production-Compose</label><small>Enthält das geheime Instance-Token.</small></div>
-            <textarea id="secondary-compose" readonly spellcheck="false">@Model.Compose</textarea>
+            <div><label for="secondary-compose-@Model.Instance.Id">Fertiges Production-Compose</label><small>Enthält das geheime Instance-Token.</small></div>
+            <textarea id="secondary-compose-@Model.Instance.Id" data-compose readonly spellcheck="false">@Model.Compose</textarea>
+            <div class="action-bar"><button class="button" type="button" data-copy-compose><icon name="copy" /><span>Compose kopieren</span></button></div>
         </div>
-        <div class="secret-warning">Behandle diese Datei wie ein Kennwort. Wer das Token besitzt, kann sich als diese Secondary bei der Primary anmelden.</div>
-        <div class="form-actions button-row">
-            <button class="button primary" type="button" id="copy-compose">Compose kopieren</button>
-            <a class="button" asp-page-handler="Download" asp-route-id="@Model.Instance.Id"><svg class="ui-icon"><use href="#icon-download"></use></svg> Compose herunterladen</a>
-            <a class="button" asp-page="/Instances/Index">Zurück</a>
-        </div>
+        <div class="secret-warning">Behandle diese Datei wie ein Kennwort. Wer das Token besitzt, kann sich als diese Secondary bei der Primary anmelden. Nach „Token erneuern“ muss das neue Compose auf der Secondary eingespielt werden.</div>
         <div class="setup-command"><small>Auf der Secondary starten</small><code>docker compose up -d</code></div>
     }
 
-    <form method="post" asp-page-handler="Regenerate" asp-route-id="@Model.Instance.Id" class="token-rotate" onsubmit="return confirm('Das bisherige Token wird sofort ungültig. Token wirklich erneuern?')">
-        <button class="button danger" type="submit">Token erneuern</button>
-        <small>Danach muss das neu heruntergeladene Compose auf der Secondary eingespielt werden.</small>
-    </form>
-</div>
+    <partial name="_ActionBar" model="Model.Actions" />
+</form>
 
 @section Scripts {
 <script>
     (() => {
-        const button = document.getElementById('copy-compose');
-        const compose = document.getElementById('secondary-compose');
-        if (!button || !compose) return;
-        button.addEventListener('click', async () => {
-            try {
-                await navigator.clipboard.writeText(compose.value);
-                button.textContent = 'Kopiert';
-            } catch {
-                compose.select();
-                document.execCommand('copy');
-                button.textContent = 'Kopiert';
-            }
-            window.setTimeout(() => button.textContent = 'Compose kopieren', 1800);
-        });
+        for (const editor of document.querySelectorAll('.compose-editor')) {
+            const button = editor.querySelector('[data-copy-compose]');
+            const compose = editor.querySelector('[data-compose]');
+            if (!button || !compose) continue;
+            const label = button.querySelector('span');
+            button.addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(compose.value);
+                } catch {
+                    compose.select();
+                    document.execCommand('copy');
+                }
+                label.textContent = 'Kopiert';
+                window.setTimeout(() => label.textContent = 'Compose kopieren', 1800);
+            });
+        }
     })();
 </script>
 }

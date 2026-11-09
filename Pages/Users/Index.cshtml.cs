@@ -1,48 +1,59 @@
-using MatBu.Data;
+using MatBu.Controls;
+using MatBu.Logic;
 using MatBu.Models;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Users;
 
-public class IndexModel(PersistentStore store) : AppPageModel(store)
+public class IndexModel : AppPageModel
 {
-    public IReadOnlyList<AppUser> Items { get; private set; } = [];
-    public IReadOnlySet<long> ActiveSessionUserIds { get; private set; } = new HashSet<long>();
     [BindProperty(SupportsGet = true)] public string? Search { get; set; }
-    [BindProperty(SupportsGet = true)] public string RoleFilter { get; set; } = "Alle";
+    [BindProperty(SupportsGet = true)] public string? RoleFilter { get; set; }
     [BindProperty(SupportsGet = true)] public string Sort { get; set; } = "name";
+    [BindProperty(SupportsGet = true)] public int PageNumber { get; set; } = 1;
 
-    public IActionResult OnGet()
+    public PagedList<UserRow> List { get; private set; } = PagedList<UserRow>.Create([], 1);
+
+    public ToolbarModel Toolbar => new()
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        if (CurrentUser!.Role != UserRole.Admin) return Forbid();
+        Action = Url.Page("/Users/Index")!,
+        Label = "Benutzer",
+        Search = Search,
+        SearchPlaceholder = "Benutzer durchsuchen …",
+        Filters =
+        [
+            new ToolbarFilter("RoleFilter", "Alle Rollen", Enum.GetValues<UserRole>().Select(role => new ToolbarOption(role.ToString(), UserLogic.RoleLabel(role))).ToList(), RoleFilter),
+        ],
+        SortOptions = [new("name", "Name"), new("updated", "Zuletzt geändert")],
+        Sort = Sort,
+    };
 
-        var data = Store.Read();
-        ActiveSessionUserIds = data.UserSessions
-            .Where(x => x.ExpiresDate > DateTimeOffset.UtcNow)
-            .Select(x => x.UserId)
-            .ToHashSet();
-        var query = data.Users.AsEnumerable();
-        if (!string.IsNullOrWhiteSpace(Search)) query = query.Where(x => x.UserName.Contains(Search, StringComparison.OrdinalIgnoreCase));
-        if (RoleFilter != "Alle") query = query.Where(x => x.Role.ToString() == RoleFilter);
-        query = Sort == "updated" ? query.OrderByDescending(x => x.UpdateDate) : query.OrderBy(x => x.UserName);
-        Items = query.ToList();
-        ViewData["UserName"] = CurrentUser.UserName;
-        return Page();
+    public PagerModel Pager => PagerModel.For(List, Url.Page("/Users/Index")!, new Dictionary<string, string?>
+    {
+        ["Search"] = Search,
+        ["RoleFilter"] = RoleFilter,
+        ["Sort"] = Sort,
+    });
+
+    public ActionBarModel Actions => new([ActionItem.Create("Benutzer erstellen", Url.Page("/Users/Edit")!)]);
+
+    public void OnGet()
+    {
+        var role = Enum.TryParse<UserRole>(RoleFilter, out var parsed) ? parsed : (UserRole?)null;
+        List = PagedList<UserRow>.Create(UserLogic.List(Biz, Search, role, Sort), PageNumber);
     }
 
     public IActionResult OnPostDelete(long id)
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        if (CurrentUser!.Role != UserRole.Admin) return Forbid();
-        Store.Update(data =>
+        try
         {
-            if (data.Users.Count(x => x.Role == UserRole.Admin) > 1 || data.Users.FirstOrDefault(x => x.Id == id)?.Role != UserRole.Admin)
-            {
-                data.Users.RemoveAll(x => x.Id == id);
-                data.UserSessions.RemoveAll(x => x.UserId == id);
-            }
-        });
+            UserLogic.Delete(Biz, id);
+        }
+        catch (BizException exception)
+        {
+            TempData["UserError"] = exception.Message;
+        }
+
         return RedirectToPage();
     }
 }
