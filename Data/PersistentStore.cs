@@ -333,7 +333,7 @@ public sealed class PersistentStore
     public bool IsRegisteredSecondaryTokenValid(string? token)
     {
         if (string.IsNullOrWhiteSpace(token)) return false;
-        foreach (var instance in Read().Instances.Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
+        foreach (var instance in ReadOverview().Instances.Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
         {
             var registered = GetInstanceToken(instance.Id);
             if (!string.IsNullOrWhiteSpace(registered) && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(token), System.Text.Encoding.UTF8.GetBytes(registered))) return true;
@@ -481,7 +481,7 @@ public sealed class PersistentStore
 
     public string? GetInstanceToken(long instanceId)
     {
-        var instance = Read().Instances.FirstOrDefault(x => x.Id == instanceId);
+        var instance = ReadOverview().Instances.FirstOrDefault(x => x.Id == instanceId);
         if (instance is null || string.IsNullOrWhiteSpace(instance.ProtectedToken)) return null;
         try { return _instanceTokenProtector.Unprotect(instance.ProtectedToken); }
         catch (CryptographicException) { return null; }

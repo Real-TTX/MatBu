@@ -131,14 +131,13 @@ app.Use(async (context, next) =>
         var monitoringAccess = context.Request.Path.StartsWithSegments("/api/monitoring/health") && store.IsMonitoringTokenValid(context.Request.Headers["X-MatBu-Token"].FirstOrDefault());
         var gatewayAccess = context.Request.Path.StartsWithSegments("/api/gateway") && store.IsInstanceTokenValid(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault());
         var secondaryConnectionAccess = context.Request.Path.StartsWithSegments("/api/secondary") && store.IsRegisteredSecondaryTokenValid(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault());
-        if (!monitoringAccess && !gatewayAccess && !secondaryConnectionAccess && !store.IsSessionValid(context.Request.Cookies["matbu_session"]))
+        // The outer gate; the business layer checks the permission of each operation again.
+        var user = store.FindSessionUser(context.Request.Cookies[UserAccountService.SessionCookie]);
+        if (!monitoringAccess && !gatewayAccess && !secondaryConnectionAccess && user is null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
-        var sessionData = store.Read();
-        var session = sessionData.UserSessions.FirstOrDefault(x => x.Token == context.Request.Cookies["matbu_session"]);
-        var user = session is null ? null : sessionData.Users.FirstOrDefault(x => x.Id == session.UserId);
         var isWrite = context.Request.Method is "POST" or "PUT" or "DELETE";
         if (context.Request.Path.StartsWithSegments("/api/users") && user?.Role != UserRole.Admin ||
             isWrite && (context.Request.Path.StartsWithSegments("/api/tasks") || context.Request.Path.StartsWithSegments("/api/objects")) && user?.Role == UserRole.User)
