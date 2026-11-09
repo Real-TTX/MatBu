@@ -42,14 +42,20 @@ public abstract class AppPageModel : PageModel
 
     /// <summary>
     /// Runs an operation of the business layer for a form: a broken rule (<see cref="BizException"/>) becomes the error of its field and the
-    /// answer is false, so the handler shows the form again.
+    /// answer is false, so the handler shows the form again. A form whose values could not even be read (a number field with text) does not
+    /// run the operation at all.
     /// </summary>
     protected bool TryRun(Action operation)
     {
+        if (!ModelState.IsValid)
+        {
+            return false;
+        }
+
         try
         {
             operation();
-            return ModelState.IsValid;
+            return true;
         }
         catch (BizException exception)
         {
@@ -61,10 +67,15 @@ public abstract class AppPageModel : PageModel
     /// <inheritdoc cref="TryRun(Action)"/>
     protected async Task<bool> TryRunAsync(Func<Task> operation)
     {
+        if (!ModelState.IsValid)
+        {
+            return false;
+        }
+
         try
         {
             await operation();
-            return ModelState.IsValid;
+            return true;
         }
         catch (BizException exception)
         {

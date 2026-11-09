@@ -204,3 +204,5 @@ img.brand-mark{background:none;border-radius:9px}
 .login-page{padding:max(25px,env(safe-area-inset-top)) max(25px,env(safe-area-inset-right)) max(25px,env(safe-area-inset-bottom)) max(25px,env(safe-area-inset-left))}
 /* hidden always hides, whatever display a class sets (fields shown per type, panels of tabs, banners). */
 [hidden]{display:none!important}
+/* A message above a list or form keeps its distance to what follows. */
+.content>.test-result,.content>.notice-success,.content>.login-error{margin:0 0 14px}

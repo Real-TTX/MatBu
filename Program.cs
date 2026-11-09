@@ -21,7 +21,8 @@ builder.Services
     .SetApplicationName("MatBu")
     .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
 builder.Services.AddSingleton<PersistentStore>();
-builder.Services.AddRazorPages();
+// The business layer checks the input; a non-nullable string is not "required" by itself (an empty field is a rule of the logic, with its own message).
+builder.Services.AddRazorPages().AddMvcOptions(options => options.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true);
 builder.Services.AddProblemDetails();
 builder.Services.AddRateLimiter(options =>
 {
