@@ -30,10 +30,14 @@ public static class SettingsLogic
     public static IReadOnlyList<TimeZoneChoice> TimeZones(Biz biz)
     {
         biz.RequireAdmin();
+        // IANA ids on every system (Europe/Berlin, as stored and as a Linux container knows them); Windows names its zones differently, and a
+        // list of those would match no stored zone and save the first one of the list.
         return TimeZoneInfo.GetSystemTimeZones()
-            .OrderBy(zone => zone.BaseUtcOffset)
-            .ThenBy(zone => zone.Id, StringComparer.OrdinalIgnoreCase)
-            .Select(zone => new TimeZoneChoice(zone.Id, $"{zone.Id} (UTC{(zone.BaseUtcOffset < TimeSpan.Zero ? "-" : "+")}{zone.BaseUtcOffset:hh\\:mm})"))
+            .Select(zone => (Zone: zone, Id: zone.HasIanaId ? zone.Id : TimeZoneInfo.TryConvertWindowsIdToIanaId(zone.Id, out var iana) ? iana : zone.Id))
+            .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(item => item.Zone.BaseUtcOffset)
+            .ThenBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(item => new TimeZoneChoice(item.Id, $"{item.Id} (UTC{(item.Zone.BaseUtcOffset < TimeSpan.Zero ? "-" : "+")}{item.Zone.BaseUtcOffset:hh\\:mm})"))
             .ToList();
     }
 

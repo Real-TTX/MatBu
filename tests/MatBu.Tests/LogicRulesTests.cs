@@ -123,6 +123,15 @@ public sealed class LogicRulesTests : IDisposable
     }
 
     [Fact]
+    public void TheTimeZonesAreIanaIdsOnEverySystem()
+    {
+        var zones = SettingsLogic.TimeZones(As(_admin));
+        Assert.Contains(zones, zone => zone.Id == "Europe/Berlin");
+        Assert.DoesNotContain(zones, zone => zone.Id == "W. Europe Standard Time");
+        Assert.Equal(zones.Count, zones.Select(zone => zone.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
     public void TheTestAccountIsAnAdministratorAndAddedOnce()
     {
         _store.EnsureTestAccount();
