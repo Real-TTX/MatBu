@@ -38,8 +38,23 @@
     return minutes > 0 ? `${minutes}Min ${seconds}Sek` : `${seconds}Sek`;
   };
   const share = (value, total) => total > 0 ? Math.min(100, Math.max(0, Math.floor(value * 100 / total))) : 0;
-  const stateClass = state => ['Fehler', 'Failed', 'Abgebrochen', 'Cancelled'].includes(state) ? 'offline' : ACTIVE.has(state) ? 'warning' : '';
-  const stepClass = state => state === 'Failed' || state === 'Cancelled' ? 'offline' : ['Started', 'Queued', 'Resumed'].includes(state) ? 'warning' : '';
+  // The tones of Controls/RunUi.cs: the pill of a run's or a step's state and the point of a step on the timeline.
+  const PILL_TONES = ['mat-pill--ok', 'mat-pill--info', 'mat-pill--busy', 'mat-pill--error', 'mat-pill--warn'];
+  const statePill = state => {
+    if (state === 'Completed') return 'mat-pill--ok';
+    if (state === 'Running' || state === 'Queued') return 'mat-pill--info mat-pill--busy';
+    if (state === 'Geplant') return 'mat-pill--info';
+    if (state === 'Fehler' || state === 'Failed') return 'mat-pill--error';
+    if (state === 'Abgebrochen' || state === 'Cancelled') return 'mat-pill--warn';
+    return '';
+  };
+  const stepPill = state => {
+    if (state === 'Completed') return 'mat-pill--ok';
+    if (state === 'Failed') return 'mat-pill--error';
+    if (state === 'Cancelled' || state === 'Warning') return 'mat-pill--warn';
+    return ['Started', 'Queued', 'Resumed', 'Running'].includes(state) ? 'mat-pill--info' : '';
+  };
+  const stepPoint = state => state === 'Completed' ? 'mat-timeline__ok' : state === 'Failed' ? 'mat-timeline__error' : state === 'Cancelled' || state === 'Warning' ? 'mat-timeline__warn' : '';
   const offline = () => window.MatBuConnection !== undefined && !window.MatBuConnection.online;
 
   function element(tag, className, text) {
@@ -49,36 +64,33 @@
     return result;
   }
 
-  function instancesIcon() {
+  function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'ui-icon');
+    svg.setAttribute('class', 'mat-icon');
     svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
     const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', '#icon-instances');
+    use.setAttribute('href', `#mat-i-${name}`);
     svg.append(use);
     return svg;
   }
 
-  // A step as the page renders it; every value goes in as text (messages and paths come from the backed-up data).
+  // A step as the page renders it (a point of the MatUi timeline); every value goes in as text (messages and paths come from the backed-up data).
   function stepItem(step) {
-    const item = element('li', (step.state || '').toLowerCase());
+    const item = element('li', stepPoint(step.state));
     item.id = `step-${step.id}`;
     item.dataset.stepId = step.id;
-    const title = element('div');
-    title.append(element('span', `status ${stepClass(step.state)}`.trim(), step.stage || ''), element('strong', '', step.state || ''));
-    const heading = element('div', 'timeline-heading');
-    heading.append(title, element('time', '', formatDateTime(step.createDate)));
-    const meta = element('div', 'timeline-meta');
+    const heading = element('div', 'matbu-step__head');
+    heading.append(element('strong', '', step.stage || ''), element('span', `mat-pill ${stepPill(step.state)}`.trim(), step.state || ''));
+    const meta = element('div', 'matbu-step__meta');
     if (step.instanceName) {
       const instance = element('span');
-      instance.append(instancesIcon(), document.createTextNode(step.instanceName));
+      instance.append(icon('server'), document.createTextNode(step.instanceName));
       meta.append(instance);
     }
-    if (step.location) meta.append(element('code', '', step.location));
-    if (step.totalBytes > 0) meta.append(element('span', '', `${step.bytesTransferred} / ${step.totalBytes} Bytes`));
-    const content = element('div', 'timeline-content');
-    content.append(heading, element('p', '', step.message || ''), meta);
-    item.append(element('div', 'timeline-marker'), content);
+    if (step.location) meta.append(element('code', 'matbu-path', step.location));
+    if (step.totalBytes > 0) meta.append(element('span', 'mat-mono', `${step.bytesTransferred} / ${step.totalBytes} Bytes`));
+    item.append(element('span', 'mat-timeline__time', formatDateTime(step.createDate)), heading, element('p', 'matbu-message', step.message || ''), meta);
     return item;
   }
 
@@ -110,7 +122,14 @@
 
     const all = selector => root.querySelectorAll(selector);
     const set = (selector, text) => { for (const target of all(selector)) target.textContent = text; };
-    const bar = (selector, percent) => { for (const target of all(selector)) target.style.width = `${percent}%`; };
+    // A bar is a MatUi meter: its width is data (data-value and the property the toolkit reads), its value is told to screen readers.
+    const bar = (selector, percent) => {
+      for (const target of all(selector)) {
+        target.dataset.value = String(percent);
+        target.style.setProperty('--mat-meter', `${percent}%`);
+        target.parentElement?.setAttribute('aria-valuenow', String(percent));
+      }
+    };
     const leave = url => { leaving = true; if (url) location.href = url; else location.reload(); };
 
     function stage(name, value, total, speed) {
@@ -169,18 +188,18 @@
       root.dataset.jobStatus = job.state;
       for (const badge of all('[data-job-state]')) {
         badge.textContent = job.state;
-        badge.className = `status ${stateClass(job.state)}`.trim();
+        badge.classList.remove(...PILL_TONES);
+        badge.classList.add(...statePill(job.state).split(' ').filter(Boolean));
       }
       const phase = job.phase && job.phase.trim() ? job.phase : job.state;
       for (const badge of all('[data-job-phase]')) {
         badge.textContent = phase;
         badge.classList.toggle('is-paused', phase.includes('pausiert'));
       }
-      for (const panel of all('.job-live')) panel.classList.toggle('is-active', ACTIVE.has(job.state));
 
-      // Cancel only while the run runs and was not asked to stop yet (the dangerous button of the action bar, or a row button).
+      // Cancel only while the run runs and was not asked to stop yet (the dangerous button of the button row with the space before it, or a row button).
       const cancellable = job.state === 'Running' && job.cancelRequested !== true;
-      for (const cancel of all('[data-job-actions] .button.danger, [data-job-actions] .action-bar-gap, [data-job-cancel]')) cancel.hidden = !cancellable;
+      for (const cancel of all('[data-job-actions] .mat-btn--danger, [data-job-actions] .mat-btn-row__spacer, [data-job-cancel]')) cancel.hidden = !cancellable;
 
       overall(job);
       stage('read', job.bytesRead, job.estimatedSourceBytes, job.readSpeedBytesPerSecond);

@@ -37,10 +37,15 @@ public class JobsModel : AppPageModel
         ["Sort"] = Sort,
     };
 
+    /// <summary>A search or a filter is in effect (the empty list says "nothing found" instead of "nothing yet").</summary>
+    public bool Filtered => !string.IsNullOrWhiteSpace(Search) || SelectedState is not null || LabelId is not null;
+
     public ToolbarModel Toolbar => new()
     {
+        Id = "history",
         Action = Url.Page("/Jobs")!,
         Label = "Historie",
+        Info = List.TotalItems == 1 ? "1 Ausführung" : $"{List.TotalItems} Ausführungen",
         Search = Search,
         SearchPlaceholder = "Historie, Jobs, Objects oder Ziele durchsuchen …",
         Filters = Filters(),
@@ -53,7 +58,8 @@ public class JobsModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         new ActionItem("Protokoll öffnen", "list") { Url = Url.Page("/Protocol/Index") },
-    ]);
+    ])
+    { UnderList = true };
 
     public void OnGet()
     {
@@ -68,11 +74,11 @@ public class JobsModel : AppPageModel
         try
         {
             TransferJobLogic.RetryTask(Biz, taskId);
-            TempData["RunSuccess"] = "Der Job wurde zur erneuten Ausführung eingeplant.";
+            TempData["Message"] = "Der Job wurde zur erneuten Ausführung eingeplant.";
         }
         catch (BizException exception)
         {
-            TempData["RunError"] = exception.Message;
+            TempData["Error"] = exception.Message;
         }
 
         return RedirectToPage(RouteValues);

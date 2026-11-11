@@ -5,6 +5,8 @@
     var job = Model.Job;
     var run = Model.Run;
     ViewData["Title"] = $"{run.TaskName} · Ausführung #{job.Id}";
+    ViewData["Sub"] = $"Versuch {Math.Max(1, job.Attempt)} · Transfer-ID {job.TransferId}";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Jobs", Url.Page("/Tasks/Index")), ("Historie", Url.Page("/Jobs")) };
     var selectedSourcePaths = MatBu.Services.SourceSelection.Parse(job.SourceSelectionJson);
     var tabs = Model.Tabs;
     var isActive = TransferJobLogic.IsActive(job.State);
@@ -15,152 +17,159 @@
     var writePercent = RunFormat.Share(job.BytesWritten, job.EstimatedStoredBytes);
 }
 
-@section Styles { <link rel="stylesheet" href="~/css/runs.css" asp-append-version="true" /> }
-
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Ausführungsprotokoll</p>
-        <h1>@run.TaskName</h1>
-        <p>Ausführung #@job.Id · Versuch @Math.Max(1, job.Attempt) · Transfer-ID @job.TransferId</p>
-    </div>
-</div>
-
-@if (TempData["RunError"] is string runError) { <div class="test-result error">@runError</div> }
-@if (TempData["RunSuccess"] is string runSuccess) { <div class="test-result success">@runSuccess</div> }
-
 @* data-job-detail: job-detail-live.js updates everything inside while the run is not finished and reloads the page once it ends or resumes. *@
-<div class="run-detail" data-job-detail data-job-id="@job.Id" data-job-status="@job.State" data-job-cross="@(run.IsCrossInstance ? "1" : "0")">
-    <p class="run-detail-meta">Ausführung #@job.Id · Versuch @Math.Max(1, job.Attempt) · Transfer-ID <code>@job.TransferId</code></p>
-
+<div class="matbu-run" data-job-detail data-job-id="@job.Id" data-job-status="@job.State" data-job-cross="@(run.IsCrossInstance ? "1" : "0")">
     <partial name="_Tabs" model="tabs" />
 
-    <section id="run-overview" class="run-panel" data-tab-panel="@DetailsModel.OverviewTab" data-tabs-for="@tabs.Id" role="tabpanel" hidden="@(!tabs.IsActive(tabs.Items[0]))">
-        <div class="job-route panel">
-            <section>
-                <span class="route-label">Quelle</span>
-                <strong>@run.Source.ObjectName</strong>
-                <small>@run.Source.Kind · @run.Source.InstanceName</small>
-                <code>@run.Source.Location</code>
-            </section>
-            <div class="route-arrow"><span>@run.Source.InstanceName</span><b><icon name="arrow-right" /></b><span>@run.Target.InstanceName</span></div>
-            <section>
-                <span class="route-label">Konfiguriertes Ziel</span>
-                <strong>@run.Target.ObjectName</strong>
-                <small>@run.Target.Kind · @run.Target.InstanceName</small>
-                <code>@run.Target.Location</code>
-            </section>
-        </div>
-
-        <div class="actual-destination panel">
-            <span class="route-label">Tatsächlich geschrieben nach</span>
-            <code>@run.ActualDestination</code>
-            @if (!string.IsNullOrWhiteSpace(job.ArchiveSha256)) { <small>SHA-256 <code>@job.ArchiveSha256</code></small> }
-        </div>
-
-        <div class="actual-destination panel">
-            <span class="route-label">Gesicherter Quellumfang</span>
-            @if (selectedSourcePaths.Count == 0) { <strong>Gesamtes Object</strong> }
-            else { <div class="job-tags">@foreach (var path in selectedSourcePaths) { <span class="job-tag">@path</span> }</div> }
-        </div>
-
-        @if (job.ConsistencyMode != BackupConsistencyMode.None)
-        {
-            <div class="actual-destination panel">
-                <span class="route-label">Anwendungskonsistenz</span>
-                <strong>@RunFormat.ConsistencyName(job.ConsistencyMode)</strong>
-                <code>@job.ConsistencyContainerNames</code>
-                <small>Timeout @job.ConsistencyTimeoutSeconds Sekunden · Pre-/Post-Kommandos werden aus Sicherheitsgründen nicht in der Jobhistorie gespeichert.</small>
-            </div>
-        }
-
-        @if (job.RetentionExpired)
-        {
-            <div class="test-result"><strong>Version durch Retention entfernt</strong><span>Das Ausführungsprotokoll bleibt erhalten, die Sicherungsdaten dieser Version sind nicht mehr wiederherstellbar.</span></div>
-        }
-
-        <div class="panel job-live @(isActive ? "is-active" : "")">
-            <div class="job-live-head">
-                <span class="status @RunFormat.StateClass(job.State)" data-job-state>@job.State</span>
-                <span class="phase-badge" data-job-phase>@phaseText</span>
-                <span class="job-live-updated">Aktualisiert <time data-job-updated>@RunFormat.Time(job.UpdateDate)</time></span>
+    <div class="mat-tabpanel" role="tabpanel" id="run-overview" aria-labelledby="@tabs.Id-tab-@DetailsModel.OverviewTab" hidden="@(!tabs.IsActive(tabs.Items[0]))">
+        <div class="mat-stack">
+            <div class="mat-alert mat-alert--danger" role="alert" data-job-error-panel hidden="@string.IsNullOrWhiteSpace(job.Error)">
+                @Ui.Icon("x-circle")
+                <div class="mat-alert__body"><strong>Fehler.</strong> <span data-job-error>@job.Error</span></div>
             </div>
 
-            <div class="overall-progress">
-                <div class="overall-progress-top">
-                    <div><span class="overall-label">Gesamtfortschritt</span> <strong data-job-overall-percent>@(progress)%</strong></div>
-                    <div class="overall-metrics">
-                        <span data-job-overall-speed>—</span>
-                        <span class="overall-eta" data-job-remaining>@(isActive ? "—" : RunFormat.Remaining(job))</span>
-                    </div>
-                </div>
-                <div class="progress-track large"><div class="progress-fill" data-job-overall-bar style="width:@(progress)%"></div></div>
-                <div class="overall-progress-foot"><span data-job-overall-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span>Ø aus geschriebenen Bytes seit Start</span></div>
-            </div>
-
-            <div class="pipeline-stages">
-                <div class="pipeline-stage stage-read">
-                    <div class="pipeline-stage-head"><span class="stage-name">① Lesen &amp; Komprimieren</span><span class="stage-percent" data-stage-read-percent>@readPercent%</span></div>
-                    <div class="progress-track"><div class="progress-fill" data-stage-read-bar style="width:@readPercent%"></div></div>
-                    <div class="pipeline-stage-foot"><span data-stage-read-bytes>@RunFormat.Bytes(job.BytesRead) / @RunFormat.Bytes(job.EstimatedSourceBytes)</span><span class="stage-speed" data-stage-read-speed>@RunFormat.Speed(job.ReadSpeedBytesPerSecond)</span></div>
-                </div>
-
-                <div class="pipeline-stage stage-transfer" data-stage-transfer hidden="@(!run.IsCrossInstance)">
-                    <div class="pipeline-stage-head"><span class="stage-name">② Überträgt</span><span class="stage-percent" data-stage-transfer-percent>@transferPercent%</span></div>
-                    <div class="progress-track"><div class="progress-fill" data-stage-transfer-bar style="width:@transferPercent%"></div></div>
-                    <div class="pipeline-stage-foot"><span data-stage-transfer-bytes>@RunFormat.Bytes(job.BytesTransferred) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="stage-speed" data-stage-transfer-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span></div>
-                </div>
-
-                <div class="pipeline-stage stage-write">
-                    <div class="pipeline-stage-head"><span class="stage-name">@(run.IsCrossInstance ? "③" : "②") Schreibt Ziel</span><span class="stage-percent" data-stage-write-percent>@writePercent%</span></div>
-                    <div class="progress-track"><div class="progress-fill" data-stage-write-bar style="width:@writePercent%"></div></div>
-                    <div class="pipeline-stage-foot"><span data-stage-write-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="stage-speed" data-stage-write-speed>@RunFormat.Speed(job.WriteSpeedBytesPerSecond)</span></div>
-                </div>
-            </div>
-        </div>
-
-        <div class="stats job-stats">
-            <div class="stat"><span class="stat-label">Methode</span><div class="stat-value compact-value">@MatBu.Services.BackupMethodPolicy.Label(job.Method)</div></div>
-            <div class="stat"><span class="stat-label">Snapshot-ID</span><div class="stat-value compact-value">@RunFormat.SnapshotLabel(job)</div></div>
-            <div class="stat"><span class="stat-label">Quelldaten</span><div class="stat-value compact-value" data-job-source>@RunFormat.Bytes(job.SourceBytes)</div></div>
-            <div class="stat"><span class="stat-label">Gespeichert</span><div class="stat-value compact-value" data-job-stored>@RunFormat.Bytes(job.StoredBytes)</div></div>
-            <div class="stat"><span class="stat-label">Kompression</span><div class="stat-value compact-value">@RunFormat.CompressionName(job.Compression)</div><span class="stat-note">@(job.SourceBytes > 0 ? $"{RunFormat.CompressionRate(job)} der Quelldaten" : "Keine Messdaten")</span></div>
-            <div class="stat"><span class="stat-label">Geschätzte Endgröße</span><div class="stat-value compact-value" data-job-estimated>@RunFormat.Bytes(job.EstimatedStoredBytes)</div></div>
-            <div class="stat"><span class="stat-label">Wiederverwendet</span><div class="stat-value compact-value">@RunFormat.Bytes(job.ReusedBytes)</div></div>
-            <div class="stat"><span class="stat-label">Effizienzquote</span><div class="stat-value compact-value">@RunFormat.Efficiency(job)</div><span class="stat-note">Anteil wiederverwendeter Quelldaten</span></div>
-        </div>
-
-        <div class="test-result error" data-job-error-panel hidden="@string.IsNullOrWhiteSpace(job.Error)"><strong>Fehler</strong><span data-job-error>@job.Error</span></div>
-    </section>
-
-    <section id="run-log" class="run-panel" data-tab-panel="@DetailsModel.LogTab" data-tabs-for="@tabs.Id" role="tabpanel" hidden="@(!tabs.IsActive(tabs.Items[1]))">
-        <div class="panel job-log-panel">
-            <div class="panel-heading"><h2>Ablaufprotokoll</h2><span><span data-step-count>@run.Steps.Count</span> Schritte</span></div>
-            <div class="empty" data-timeline-empty hidden="@(run.Steps.Count > 0)">Noch kein Schrittprotokoll vorhanden.</div>
-            <ol class="job-timeline" data-job-timeline hidden="@(run.Steps.Count == 0)">
-            @foreach (var step in run.Steps)
+            @if (job.RetentionExpired)
             {
-                <li id="step-@step.Id" class="@step.State.ToLowerInvariant()" data-step-id="@step.Id">
-                    <div class="timeline-marker"></div>
-                    <div class="timeline-content">
-                        <div class="timeline-heading">
-                            <div><span class="status @RunFormat.StepStateClass(step.State)">@step.Stage</span><strong>@step.State</strong></div>
-                            <time>@step.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</time>
+                <div class="mat-alert mat-alert--warning">
+                    @Ui.Icon("alert")
+                    <div class="mat-alert__body"><strong>Version durch Retention entfernt.</strong> Das Ausführungsprotokoll bleibt erhalten, die Sicherungsdaten dieser Version sind nicht mehr wiederherstellbar.</div>
+                </div>
+            }
+
+            <section class="mat-card matbu-live" aria-labelledby="live-title">
+                <div class="mat-card__head">
+                    @Ui.Icon("activity")
+                    <h2 class="mat-card__title" id="live-title">Fortschritt</h2>
+                    <span class="mat-pill @RunUi.StatePill(job.State) mat-ms-auto" data-job-state>@job.State</span>
+                </div>
+                <div class="mat-card__body mat-stack">
+                    <div class="mat-row mat-row--between">
+                        <span class="mat-tag matbu-phase @(phaseText.Contains("pausiert") ? "is-paused" : null)" data-job-phase>@phaseText</span>
+                        <small class="mat-muted">Aktualisiert <time class="mat-mono" data-job-updated>@RunFormat.Time(job.UpdateDate)</time></small>
+                    </div>
+
+                    <div class="matbu-stage">
+                        <div class="mat-row mat-row--between">
+                            <span>Gesamtfortschritt <strong class="mat-mono" data-job-overall-percent>@(progress)%</strong></span>
+                            <span class="mat-mono"><span data-job-overall-speed>—</span> · <span data-job-remaining>@(isActive ? "—" : RunFormat.Remaining(job))</span></span>
                         </div>
-                        <p>@step.Message</p>
-                        <div class="timeline-meta">
-                            @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span><icon name="server" />@step.InstanceName</span> }
-                            @if (!string.IsNullOrWhiteSpace(step.Location)) { <code>@step.Location</code> }
-                            @if (step.TotalBytes > 0) { <span>@step.BytesTransferred / @step.TotalBytes Bytes</span> }
+                        <div class="mat-meter mat-meter--lg" role="progressbar" aria-label="Gesamtfortschritt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-overall-bar data-value="@progress"></div></div>
+                        <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-job-overall-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span>Ø aus geschriebenen Bytes seit Start</span></div>
+                    </div>
+
+                    <div class="matbu-stages">
+                        <div class="matbu-stage">
+                            <div class="mat-row mat-row--between"><span>① Lesen und Komprimieren</span><strong class="mat-mono" data-stage-read-percent>@readPercent%</strong></div>
+                            <div class="mat-meter" role="progressbar" aria-label="Lesen und Komprimieren" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@readPercent"><div class="mat-meter__fill" data-stage-read-bar data-value="@readPercent"></div></div>
+                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-read-bytes>@RunFormat.Bytes(job.BytesRead) / @RunFormat.Bytes(job.EstimatedSourceBytes)</span><span class="mat-mono" data-stage-read-speed>@RunFormat.Speed(job.ReadSpeedBytesPerSecond)</span></div>
+                        </div>
+                        <div class="matbu-stage" data-stage-transfer hidden="@(!run.IsCrossInstance)">
+                            <div class="mat-row mat-row--between"><span>② Überträgt</span><strong class="mat-mono" data-stage-transfer-percent>@transferPercent%</strong></div>
+                            <div class="mat-meter" role="progressbar" aria-label="Überträgt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@transferPercent"><div class="mat-meter__fill" data-stage-transfer-bar data-value="@transferPercent"></div></div>
+                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-transfer-bytes>@RunFormat.Bytes(job.BytesTransferred) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="mat-mono" data-stage-transfer-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span></div>
+                        </div>
+                        <div class="matbu-stage">
+                            <div class="mat-row mat-row--between"><span>@(run.IsCrossInstance ? "③" : "②") Schreibt Ziel</span><strong class="mat-mono" data-stage-write-percent>@writePercent%</strong></div>
+                            <div class="mat-meter" role="progressbar" aria-label="Schreibt Ziel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@writePercent"><div class="mat-meter__fill" data-stage-write-bar data-value="@writePercent"></div></div>
+                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-write-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="mat-mono" data-stage-write-speed>@RunFormat.Speed(job.WriteSpeedBytesPerSecond)</span></div>
                         </div>
                     </div>
-                </li>
-            }
-            </ol>
+                </div>
+            </section>
+
+            <section class="mat-card" aria-labelledby="route-title">
+                <div class="mat-card__head">@Ui.Icon("route")<h2 class="mat-card__title" id="route-title">Weg und Ziel</h2></div>
+                <div class="mat-card__body">
+                    <dl class="mat-kv">
+                        <dt>Quelle</dt>
+                        <dd><div class="matbu-lines"><strong>@run.Source.ObjectName</strong><small class="mat-muted">@run.Source.Kind · @run.Source.InstanceName</small><code class="matbu-path">@run.Source.Location</code></div></dd>
+                        <dt>Konfiguriertes Ziel</dt>
+                        <dd><div class="matbu-lines"><strong>@run.Target.ObjectName</strong><small class="mat-muted">@run.Target.Kind · @run.Target.InstanceName</small><code class="matbu-path">@run.Target.Location</code></div></dd>
+                        <dt>Tatsächlich geschrieben nach</dt>
+                        <dd><code class="matbu-path">@run.ActualDestination</code></dd>
+                        @if (!string.IsNullOrWhiteSpace(job.ArchiveSha256))
+                        {
+                            <dt>SHA-256</dt>
+                            <dd><code class="matbu-path">@job.ArchiveSha256</code></dd>
+                        }
+                        <dt>Gesicherter Quellumfang</dt>
+                        <dd>
+                            @if (selectedSourcePaths.Count == 0)
+                            {
+                                <span>Gesamtes Object</span>
+                            }
+                            else
+                            {
+                                <span class="matbu-tags">@foreach (var path in selectedSourcePaths) { <span class="mat-tag mat-mono">@path</span> }</span>
+                            }
+                        </dd>
+                        @if (job.ConsistencyMode != BackupConsistencyMode.None)
+                        {
+                            <dt>Anwendungskonsistenz</dt>
+                            <dd>
+                                <div class="matbu-lines">
+                                    <strong>@RunFormat.ConsistencyName(job.ConsistencyMode)</strong>
+                                    <code class="matbu-path">@job.ConsistencyContainerNames</code>
+                                    <small class="mat-muted">Timeout @job.ConsistencyTimeoutSeconds Sekunden · Pre-/Post-Kommandos werden aus Sicherheitsgründen nicht in der Jobhistorie gespeichert.</small>
+                                </div>
+                            </dd>
+                        }
+                    </dl>
+                </div>
+            </section>
+
+            <section class="mat-card" aria-labelledby="figures-title">
+                <div class="mat-card__head">@Ui.Icon("bar-chart")<h2 class="mat-card__title" id="figures-title">Kennzahlen</h2></div>
+                <div class="mat-card__body">
+                    <dl class="mat-kv">
+                        <dt>Methode</dt><dd>@MatBu.Services.BackupMethodPolicy.Label(job.Method)</dd>
+                        <dt>Snapshot-ID</dt><dd class="mat-mono">@RunFormat.SnapshotLabel(job)</dd>
+                        <dt>Quelldaten</dt><dd class="mat-mono" data-job-source>@RunFormat.Bytes(job.SourceBytes)</dd>
+                        <dt>Gespeichert</dt><dd class="mat-mono" data-job-stored>@RunFormat.Bytes(job.StoredBytes)</dd>
+                        <dt>Kompression</dt><dd>@RunFormat.CompressionName(job.Compression) <small class="mat-muted">· @(job.SourceBytes > 0 ? $"{RunFormat.CompressionRate(job)} der Quelldaten" : "Keine Messdaten")</small></dd>
+                        <dt>Geschätzte Endgröße</dt><dd class="mat-mono" data-job-estimated>@RunFormat.Bytes(job.EstimatedStoredBytes)</dd>
+                        <dt>Wiederverwendet</dt><dd class="mat-mono">@RunFormat.Bytes(job.ReusedBytes)</dd>
+                        <dt>Effizienzquote</dt><dd><span class="mat-mono">@RunFormat.Efficiency(job)</span> <small class="mat-muted">· Anteil wiederverwendeter Quelldaten</small></dd>
+                    </dl>
+                </div>
+            </section>
         </div>
-    </section>
+    </div>
+
+    <div class="mat-tabpanel" role="tabpanel" id="run-log" aria-labelledby="@tabs.Id-tab-@DetailsModel.LogTab" hidden="@(!tabs.IsActive(tabs.Items[1]))">
+        <section class="mat-card" aria-labelledby="log-title">
+            <div class="mat-card__head">
+                @Ui.Icon("file-text")
+                <h2 class="mat-card__title" id="log-title">Ablaufprotokoll</h2>
+                <span class="mat-card__sub mat-ms-auto"><span data-step-count>@run.Steps.Count</span> Schritte</span>
+            </div>
+            <div class="mat-card__body">
+                <div class="mat-empty" data-timeline-empty hidden="@(run.Steps.Count > 0)">
+                    <span class="mat-empty__icon">@Ui.Icon("file-text")</span>
+                    <div class="mat-empty__title">Noch kein Schrittprotokoll</div>
+                    <p>Die Schritte erscheinen hier, sobald die Ausführung sie meldet.</p>
+                </div>
+                <ol class="mat-timeline matbu-steps" data-job-timeline hidden="@(run.Steps.Count == 0)">
+                @foreach (var step in run.Steps)
+                {
+                    <li id="step-@step.Id" class="@RunUi.StepTimeline(step.State)" data-step-id="@step.Id">
+                        <span class="mat-timeline__time">@step.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</span>
+                        <div class="matbu-step__head"><strong>@step.Stage</strong><span class="mat-pill @RunUi.StepPill(step.State)">@step.State</span></div>
+                        <p class="matbu-message">@step.Message</p>
+                        <div class="matbu-step__meta">
+                            @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span>@Ui.Icon("server")@step.InstanceName</span> }
+                            @if (!string.IsNullOrWhiteSpace(step.Location)) { <code class="matbu-path">@step.Location</code> }
+                            @if (step.TotalBytes > 0) { <span class="mat-mono">@step.BytesTransferred / @step.TotalBytes Bytes</span> }
+                        </div>
+                    </li>
+                }
+                </ol>
+            </div>
+        </section>
+    </div>
 
     @* Cancel (the dangerous button of the bar) only while the run runs: job-detail-live.js hides it as soon as the run ends. *@
-    <form method="post" data-job-actions>
+    <form method="post" class="mat-mt-4" data-job-actions>
         <partial name="_ActionBar" model="Model.Actions" />
     </form>
 </div>

@@ -1,88 +1,124 @@
 @page
 @model MatBu.Pages.JobsModel
 @using MatBu.Logic
-@{ ViewData["Title"] = "Historie"; }
-
-@section Styles { <link rel="stylesheet" href="~/css/runs.css" asp-append-version="true" /> }
-
-<div class="page-heading">
-    <div><p class="eyebrow">Ausführungen</p><h1>Historie</h1><p>Gelaufene Jobs mit Backup-Weg, Ziel, Live-Fortschritt und Ergebnis.</p></div>
-</div>
+@{
+    ViewData["Title"] = "Historie";
+    ViewData["Sub"] = "Gelaufene Jobs mit Backup-Weg, Ziel, Live-Fortschritt und Ergebnis.";
+}
 
 @await Html.PartialAsync("_JobTabs")
 
-@if (TempData["RunError"] is string runError) { <div class="test-result error">@runError</div> }
-@if (TempData["RunSuccess"] is string runSuccess) { <div class="test-result success">@runSuccess</div> }
-
-<partial name="_Toolbar" model="Model.Toolbar" />
-
 @* data-jobs-live: jobs-live.js keeps the rows of runs that are not finished up to date. *@
-<div class="panel compact-list-panel" data-jobs-live>
-    <table class="data-table compact-table job-table">
-        <colgroup><col style="width:16%" /><col style="width:25%" /><col style="width:19%" /><col style="width:19%" /><col style="width:10%" /><col style="width:11%" /></colgroup>
-        <thead><tr><th>Ausführung</th><th>Weg &amp; tatsächliches Ziel</th><th>Status &amp; Fortschritt</th><th>Daten &amp; Effizienz</th><th>Zeitpunkt</th><th class="action-cell">Aktionen</th></tr></thead>
-        <tbody>
-        @foreach (var row in Model.List.Items)
-        {
-            var job = row.Job;
-            var progress = RunFormat.Progress(job);
-            var showPhase = TransferJobLogic.IsActive(job.State) && !string.IsNullOrWhiteSpace(job.Phase);
-            <tr data-job-id="@job.Id" data-job-status="@job.State">
-                <td>
-                    <div class="cell-stack">
-                        <strong class="cell-primary">@row.TaskName</strong>
-                        @if (row.Labels.Count > 0)
-                        {
-                            <div class="job-tags">@foreach (var label in row.Labels) { <span class="job-tag" style="--tag-color:@label.Color">@label.Name</span> }</div>
-                        }
-                        <small class="cell-meta">#@job.Id · @MatBu.Services.BackupMethodPolicy.Label(job.Method) · @(job.RetentionExpired ? "Version abgelaufen" : $"Snapshot {RunFormat.SnapshotLabel(job)}")</small>
-                    </div>
-                </td>
-                <td data-job-destination>
-                    <div class="cell-stack">
-                        <div class="route-compact"><span>@row.SourceObjectName</span><icon name="arrow-right" /><span>@row.TargetObjectName</span></div>
-                        <small class="cell-meta" title="@row.Destination">@row.SourceInstanceName → @row.TargetInstanceName · <code>@row.Destination</code></small>
-                    </div>
-                </td>
-                <td data-job-state>
-                    <div class="cell-stack">
-                        <div class="cell-status"><span class="status @RunFormat.StateClass(job.State)">@job.State</span><strong data-job-progress data-job-progress-mode="compact">@progress%</strong></div>
-                        <div class="compact-progress">
-                            <div class="job-progress"><div data-job-bar style="width:@progress%"></div></div>
-                            <small class="cell-meta" data-job-pipeline>Gelesen @RunFormat.Bytes(job.BytesRead) · übertragen @RunFormat.Bytes(job.BytesTransferred) · geschrieben @RunFormat.Bytes(job.BytesWritten)</small>
-                            <small class="compact-live-meta"><span data-job-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span><span data-job-remaining>@RunFormat.Remaining(job)</span></small>
-                            <small class="phase-inline" data-job-phase hidden="@(!showPhase)">@(showPhase ? job.Phase : "")</small>
-                        </div>
-                    </div>
-                </td>
-                <td>
-                    <div class="cell-stack">
-                        <span class="cell-meta" data-job-sizes>Quelle @RunFormat.Bytes(job.SourceBytes) · gespeichert @RunFormat.Bytes(job.StoredBytes)</span>
-                        <small class="cell-meta" data-job-efficiency>@Efficiency(job)</small>
-                    </div>
-                </td>
-                <td><div class="cell-stack"><strong class="cell-primary" data-job-updated>@RunFormat.Timestamp(job.UpdateDate)</strong><small class="cell-meta">Start @job.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small></div></td>
-                <td class="action-cell">
-                    <div class="row-actions">
-                        <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="file-text" /></a>
-                        @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0)
-                        {
-                            <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId"><button class="icon-action" type="submit" title="Wiederholen" aria-label="Ausführung @job.Id wiederholen"><icon name="refresh" /></button></form>
-                        }
-                        @if (Model.CanEdit && TransferJobLogic.IsActive(job.State))
-                        {
-                            <button class="icon-action danger destructive-action" type="button" data-job-cancel="@job.Id" hidden="@(job.State != TransferJobLogic.Running || job.CancelRequested)" title="Abbrechen" aria-label="Ausführung @job.Id abbrechen"><icon name="stop" /></button>
-                        }
-                    </div>
-                </td>
-            </tr>
-        }
-        @if (Model.List.Items.Count == 0) { <tr><td colspan="6"><div class="empty">Keine Ausführungen für diesen Filter gefunden.</div></td></tr> }
-        </tbody>
-    </table>
+<div class="mat-list" data-jobs-live>
+    <partial name="_Toolbar" model="Model.Toolbar" />
+
+    @if (Model.List.Items.Count == 0)
+    {
+        <div class="mat-empty">
+            <span class="mat-empty__icon">@Ui.Icon("clock")</span>
+            @if (Model.Filtered)
+            {
+                <div class="mat-empty__title">Keine Ausführungen gefunden</div>
+                <p>Für diese Suche und diese Filter gibt es keine Ausführung.</p>
+                <a class="mat-btn mat-btn--secondary" asp-page="/Jobs">@Ui.Icon("refresh")<span>Alles zurücksetzen</span></a>
+            }
+            else
+            {
+                <div class="mat-empty__title">Noch keine Ausführungen</div>
+                <p>Sobald ein Job läuft, steht seine Ausführung hier.</p>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Ausführungen</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Ausführung</th>
+                        <th scope="col" class="mat-hide-sm">Weg und tatsächliches Ziel</th>
+                        <th scope="col">Status und Fortschritt</th>
+                        <th scope="col" class="mat-hide-sm">Daten und Effizienz</th>
+                        <th scope="col">Zeitpunkt</th>
+                        <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var row in Model.List.Items)
+                {
+                    var job = row.Job;
+                    var progress = RunFormat.Progress(job);
+                    var showPhase = TransferJobLogic.IsActive(job.State) && !string.IsNullOrWhiteSpace(job.Phase);
+                    <tr data-job-id="@job.Id" data-job-status="@job.State">
+                        <td data-label="Ausführung">
+                            <div class="mat-table__name">
+                                <span>
+                                    <a class="mat-text-nowrap" asp-page="/Jobs/Details" asp-route-id="@job.Id">@row.TaskName</a>
+                                    <small>#@job.Id · @MatBu.Services.BackupMethodPolicy.Label(job.Method) · @(job.RetentionExpired ? "Version abgelaufen" : $"Snapshot {RunFormat.SnapshotLabel(job)}")</small>
+                                    @if (row.Labels.Count > 0)
+                                    {
+                                        <span class="matbu-tags">@foreach (var label in row.Labels) { <span class="mat-tag" data-colour="@label.Color">@label.Name</span> }</span>
+                                    }
+                                </span>
+                            </div>
+                        </td>
+                        <td data-label="Weg" class="mat-hide-sm" data-job-destination>
+                            <div class="matbu-lines">
+                                <span class="matbu-route"><span>@row.SourceObjectName</span>@Ui.Icon("arrow-right")<span>@row.TargetObjectName</span></span>
+                                <small class="mat-muted">@row.SourceInstanceName → @row.TargetInstanceName</small>
+                                <code class="matbu-path" title="@row.Destination">@row.Destination</code>
+                            </div>
+                        </td>
+                        <td data-label="Status" data-job-state>
+                            <div class="matbu-progress">
+                                <div class="matbu-progress__head">
+                                    <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@job.State</span>
+                                    <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
+                                    <small class="matbu-phase @(showPhase && job.Phase.Contains("pausiert") ? "is-paused" : null)" data-job-phase hidden="@(!showPhase)">@(showPhase ? job.Phase : "")</small>
+                                </div>
+                                <div class="mat-meter mat-meter--sm" role="progressbar" aria-label="Fortschritt von Ausführung @job.Id" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-bar data-value="@progress" data-tone="@RunUi.MeterTone(job.State)"></div></div>
+                                <small class="mat-muted" data-job-pipeline>Gelesen @RunFormat.Bytes(job.BytesRead) · übertragen @RunFormat.Bytes(job.BytesTransferred) · geschrieben @RunFormat.Bytes(job.BytesWritten)</small>
+                                <small class="mat-muted"><span data-job-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span> · <span data-job-remaining>@RunFormat.Remaining(job)</span></small>
+                            </div>
+                        </td>
+                        <td data-label="Daten" class="mat-hide-sm">
+                            <div class="matbu-lines">
+                                <span data-job-sizes>Quelle @RunFormat.Bytes(job.SourceBytes) · gespeichert @RunFormat.Bytes(job.StoredBytes)</span>
+                                <small class="mat-muted" data-job-efficiency>@Efficiency(job)</small>
+                            </div>
+                        </td>
+                        <td data-label="Zeitpunkt">
+                            <div class="matbu-lines">
+                                <span class="mat-mono mat-text-nowrap" data-job-updated>@RunFormat.Timestamp(job.UpdateDate)</span>
+                                <small class="mat-muted mat-text-nowrap">Start @job.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small>
+                            </div>
+                        </td>
+                        <td class="mat-table__cell-actions">
+                            <div class="mat-table__actions">
+                                <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="Ausführung @job.Id öffnen" data-tip="Protokoll und Details">@Ui.Icon("file-text")</a>
+                                @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0)
+                                {
+                                    <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId">
+                                        <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="Ausführung @job.Id wiederholen" data-tip="Wiederholen">@Ui.Icon("refresh")</button>
+                                    </form>
+                                }
+                                @if (Model.CanEdit && TransferJobLogic.IsActive(job.State))
+                                {
+                                    <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="button" data-job-cancel="@job.Id" hidden="@(job.State != TransferJobLogic.Running || job.CancelRequested)" aria-label="Ausführung @job.Id abbrechen" data-tip="Abbrechen">@Ui.Icon("stop")</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_Pager" model="Model.Pager" />
+    <partial name="_ActionBar" model="Model.Actions" />
 </div>
-<partial name="_Pager" model="Model.Pager" />
-<partial name="_ActionBar" model="Model.Actions" />
 
 @functions {
     static string Efficiency(MatBu.Models.TransferJob job) => job.Method switch
