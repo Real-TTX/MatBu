@@ -1,6 +1,4 @@
-using MatBu.Controls;
 using MatBu.Logic;
-using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages;
 
@@ -16,12 +14,6 @@ public class IndexModel : AppPageModel
         < 17 => "Guten Tag",
         _ => "Guten Abend",
     };
-
-    public ActionBarModel Actions => new(
-    [
-        CanEdit ? ActionItem.Create("Job erstellen", Url.Page("/Tasks/Edit")!) : null,
-        new ActionItem("Historie", "clock") { Url = Url.Page("/Jobs") },
-    ]);
 
     public void OnGet() => Overview = DashboardLogic.Overview(Biz);
 }

@@ -52,7 +52,16 @@
     if (completed >= job.totalBytes) return 'Fertig';
     return job.speedBytesPerSecond > 0 ? formatDuration((job.totalBytes - completed) / job.speedBytesPerSecond) : '—';
   };
-  const stateClass = state => ['Fehler', 'Failed', 'Abgebrochen', 'Cancelled'].includes(state) ? 'offline' : ['Running', 'Queued', 'Geplant'].includes(state) ? 'warning' : '';
+  // The tones of Controls/RunUi.cs: the pill of a state and the colour of its progress bar.
+  const statePill = state => {
+    if (state === 'Completed') return 'mat-pill--ok';
+    if (state === 'Running' || state === 'Queued') return 'mat-pill--info mat-pill--busy';
+    if (state === 'Geplant') return 'mat-pill--info';
+    if (state === 'Fehler' || state === 'Failed') return 'mat-pill--error';
+    if (state === 'Abgebrochen' || state === 'Cancelled') return 'mat-pill--warn';
+    return '';
+  };
+  const meterTone = state => state === 'Completed' ? 'ok' : state === 'Fehler' || state === 'Failed' ? 'error' : state === 'Abgebrochen' || state === 'Cancelled' ? 'warn' : '';
   const compressionName = value => ({ Fast: 'Brotli schnell', Balanced: 'Brotli ausgewogen', Maximum: 'Brotli maximal' })[value] || 'Unkomprimiert';
   const rate = (value, total) => total > 0 ? `${number(Math.min(100, Math.max(0, value * 100 / total)), 1)}%` : '—';
   const efficiency = job => {
@@ -65,8 +74,15 @@
   function updateRow(row, job) {
     const set = (selector, text) => { const element = row.querySelector(selector); if (element) element.textContent = text; };
     const progress = share(completedBytes(job), job.totalBytes);
+    // The bar is a MatUi meter: its width is data (data-value, the property the toolkit reads), its tone follows the state.
     const bar = row.querySelector('[data-job-bar]');
-    if (bar) bar.style.width = `${progress}%`;
+    if (bar) {
+      bar.dataset.value = String(progress);
+      bar.style.setProperty('--mat-meter', `${progress}%`);
+      const tone = meterTone(job.state);
+      if (tone) bar.dataset.tone = tone; else delete bar.dataset.tone;
+      bar.parentElement?.setAttribute('aria-valuenow', String(progress));
+    }
     const progressText = row.querySelector('[data-job-progress]');
     if (progressText) {
       progressText.textContent = progressText.dataset.jobProgressMode === 'compact'
@@ -81,10 +97,10 @@
     set('[data-job-efficiency]', efficiency(job));
     set('[data-job-estimate]', `≈ ${formatBytes(job.estimatedStoredBytes)} gespeichert`);
 
-    const state = row.querySelector('[data-job-state] .status');
+    const state = row.querySelector('[data-job-pill]');
     if (state) {
       state.textContent = job.state;
-      state.className = `status ${stateClass(job.state)}`.trim();
+      state.className = `mat-pill ${statePill(job.state)}`.trim();
     }
     row.dataset.jobStatus = job.state;
 
@@ -164,7 +180,9 @@
       const button = event.target.closest('[data-job-cancel]');
       if (!button || !area.contains(button)) return;
       event.preventDefault();
-      if (!window.confirm('Diese Ausführung wirklich abbrechen?')) return;
+      // The question and the answers are dialogs and toasts of the toolkit (never the browser's).
+      const ok = await window.MatUi.confirm('Diese Ausführung wirklich abbrechen?', { danger: true, ok: 'Ausführung abbrechen', cancel: 'Weiterlaufen lassen' });
+      if (!ok) return;
       button.disabled = true;
       try {
         const response = await fetch(`/api/transfer-jobs/${encodeURIComponent(button.dataset.jobCancel)}/cancel`, {
@@ -173,14 +191,15 @@
         if (response.status === 401) { leave('/Login'); return; }
         if (!response.ok) {
           const body = await response.json().catch(() => null);
-          window.alert(body && body.message ? body.message : 'Die Ausführung konnte nicht abgebrochen werden.');
+          window.MatUi.toast(body && body.message ? body.message : 'Die Ausführung konnte nicht abgebrochen werden.', { tone: 'danger' });
           button.disabled = false;
           return;
         }
         button.hidden = true;
+        window.MatUi.toast('Abbruch angefordert. Die Ausführung endet, sobald der laufende Schritt anhält.', { tone: 'success' });
         refresh();
       } catch {
-        window.alert('Keine Verbindung zu MatBu. Bitte erneut versuchen, sobald die Verbindung zurück ist.');
+        window.MatUi.toast('Keine Verbindung zu MatBu. Bitte erneut versuchen, sobald die Verbindung zurück ist.', { tone: 'danger' });
         button.disabled = false;
       }
     });

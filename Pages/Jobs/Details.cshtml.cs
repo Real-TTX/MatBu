@@ -60,10 +60,10 @@ public class DetailsModel : AppPageModel
             case CancelOutcome.NotFound:
                 return NotFound();
             case CancelOutcome.NotRunning:
-                TempData["RunError"] = "Nur laufende Ausführungen können abgebrochen werden.";
+                TempData["Error"] = "Nur laufende Ausführungen können abgebrochen werden.";
                 break;
             default:
-                TempData["RunSuccess"] = "Abbruch angefordert. Die Ausführung endet, sobald der laufende Schritt anhält.";
+                TempData["Message"] ="Abbruch angefordert. Die Ausführung endet, sobald der laufende Schritt anhält.";
                 break;
         }
 

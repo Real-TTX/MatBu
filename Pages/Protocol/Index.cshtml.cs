@@ -22,10 +22,15 @@ public class IndexModel : AppPageModel
     private string? SelectedStage => TransferJobLogic.IsFilterValue(StageFilter) ? StageFilter : null;
     private string? SelectedState => TransferJobLogic.IsFilterValue(StateFilter) ? StateFilter : null;
 
+    /// <summary>A search or a filter is in effect (the empty list says "nothing found" instead of "nothing yet").</summary>
+    public bool Filtered => !string.IsNullOrWhiteSpace(Search) || SelectedStage is not null || SelectedState is not null;
+
     public ToolbarModel Toolbar => new()
     {
+        Id = "protocol",
         Action = Url.Page("/Protocol/Index")!,
         Label = "Protokoll",
+        Info = List.TotalItems == 1 ? "1 Eintrag" : $"{List.TotalItems} Einträge",
         Search = Search,
         SearchPlaceholder = "Meldungen, Jobs, Instanzen oder Pfade durchsuchen …",
         Filters =
@@ -48,7 +53,8 @@ public class IndexModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         new ActionItem("Historie öffnen", "clock") { Url = Url.Page("/Jobs") },
-    ]);
+    ])
+    { UnderList = true };
 
     public void OnGet()
     {

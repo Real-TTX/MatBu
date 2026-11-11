@@ -34,6 +34,8 @@ public class ExplorerModel : AppPageModel
 
     public ToolbarModel Toolbar => new()
     {
+        Id = "files",
+        Info = Entries.TotalItems == 1 ? "1 Eintrag" : $"{Entries.TotalItems} Einträge",
         Action = Url.Page("/Restore/Explorer")!,
         Label = "Dateien",
         Search = Search,
@@ -62,7 +64,8 @@ public class ExplorerModel : AppPageModel
             : null,
         Version is null ? null : new ActionItem("Ausführungsprotokoll", "file-text") { Url = Url.Page("/Jobs/Details", new { id = Version.Id }) },
         ActionItem.Back(Url.Page("/Tasks/Index")!, "Zurück zu den Jobs"),
-    ]);
+    ])
+    { UnderList = true };
 
     /// <summary>Where the explorer stands (version, job, folder): kept by the toolbar, the pages and every link of a folder.</summary>
     private Dictionary<string, string?> Location => new()
@@ -90,7 +93,7 @@ public class ExplorerModel : AppPageModel
             return Page();
         }
 
-        TempData["RestoreSuccess"] = $"Restore Job #{result!.RestoreJobId} abgeschlossen: {result.FileCount} Datei(en) nach {result.Destination}.";
+        TempData["Message"] = $"Restore Job #{result!.RestoreJobId} abgeschlossen: {result.FileCount} Datei(en) nach {result.Destination}.";
         return RedirectToPage(new { id = Id, taskId = TaskId, folder = Folder });
     }
 
@@ -103,7 +106,7 @@ public class ExplorerModel : AppPageModel
         }
         catch (BizException exception)
         {
-            TempData["DownloadError"] = exception.Message;
+            TempData["Error"] = $"Download fehlgeschlagen: {exception.Message}";
             return RedirectToPage(new { id = Id, taskId = TaskId, folder = Folder });
         }
     }

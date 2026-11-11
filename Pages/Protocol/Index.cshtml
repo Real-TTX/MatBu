@@ -1,39 +1,98 @@
 @page "/Protocol"
 @model MatBu.Pages.Protocol.IndexModel
 @using MatBu.Logic
-@{ ViewData["Title"] = "Protokoll"; }
+@{
+    ViewData["Title"] = "Protokoll";
+    ViewData["Sub"] = "Technische Schritte, Meldungen, Instanzen und Pfade aller Ausführungen.";
+}
 
-<div class="page-heading">
-    <div><p class="eyebrow">Systemweit</p><h1>Protokoll</h1><p>Technische Schritte, Meldungen, Instanzen und Pfade aller Ausführungen.</p></div>
+<div class="mat-list">
+    <partial name="_Toolbar" model="Model.Toolbar" />
+
+    @if (Model.List.Items.Count == 0)
+    {
+        <div class="mat-empty">
+            <span class="mat-empty__icon">@Ui.Icon("list")</span>
+            @if (Model.Filtered)
+            {
+                <div class="mat-empty__title">Keine Protokolleinträge gefunden</div>
+                <p>Für diese Suche und diese Filter gibt es keinen Schritt.</p>
+                <a class="mat-btn mat-btn--secondary" asp-page="/Protocol/Index">@Ui.Icon("refresh")<span>Alles zurücksetzen</span></a>
+            }
+            else
+            {
+                <div class="mat-empty__title">Noch keine Protokolleinträge</div>
+                <p>Jeder Schritt einer Ausführung erscheint hier.</p>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Protokolleinträge</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Zeitpunkt</th>
+                        <th scope="col">Job und Ausführung</th>
+                        <th scope="col">Schritt und Meldung</th>
+                        <th scope="col" class="mat-hide-sm">Instanz und Pfad</th>
+                        <th scope="col">Status</th>
+                        <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var entry in Model.List.Items)
+                {
+                    var step = entry.Step;
+                    <tr>
+                        <td data-label="Zeitpunkt">
+                            <div class="matbu-lines">
+                                <span class="mat-mono mat-text-nowrap">@step.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm:ss")</span>
+                                <small class="mat-muted">Schritt @step.Sequence</small>
+                            </div>
+                        </td>
+                        <td data-label="Job">
+                            <div class="matbu-lines">
+                                <strong>@entry.JobName</strong>
+                                <small class="mat-muted">Ausführung #@step.TransferJobId · @(entry.Run?.State ?? "entfernt")</small>
+                            </div>
+                        </td>
+                        <td data-label="Schritt">
+                            <div class="matbu-lines">
+                                <strong>@step.Stage</strong>
+                                <small class="mat-muted matbu-message">@step.Message</small>
+                            </div>
+                        </td>
+                        <td data-label="Instanz" class="mat-hide-sm">
+                            <div class="matbu-lines">
+                                <span>@(string.IsNullOrWhiteSpace(step.InstanceName) ? "—" : step.InstanceName)</span>
+                                @if (string.IsNullOrWhiteSpace(step.Location))
+                                {
+                                    <small class="mat-muted">Kein Pfad</small>
+                                }
+                                else
+                                {
+                                    <code class="matbu-path" title="@step.Location">@step.Location</code>
+                                }
+                            </div>
+                        </td>
+                        <td data-label="Status"><span class="mat-pill @RunUi.StepPill(step.State)">@step.State</span></td>
+                        <td class="mat-table__cell-actions">
+                            <div class="mat-table__actions">
+                                @if (entry.Run is not null)
+                                {
+                                    <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Jobs/Details" asp-route-id="@step.TransferJobId" asp-fragment="step-@step.Id" aria-label="Schritt @step.Sequence von Ausführung @step.TransferJobId öffnen" data-tip="Ausführungsprotokoll öffnen">@Ui.Icon("file-text")</a>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_Pager" model="Model.Pager" />
+    <partial name="_ActionBar" model="Model.Actions" />
 </div>
-
-<partial name="_Toolbar" model="Model.Toolbar" />
-
-<div class="panel compact-list-panel">
-    <table class="data-table compact-table protocol-table">
-        <colgroup><col style="width:14%" /><col style="width:20%" /><col style="width:31%" /><col style="width:20%" /><col style="width:9%" /><col style="width:6%" /></colgroup>
-        <thead><tr><th>Zeitpunkt</th><th>Job &amp; Ausführung</th><th>Schritt &amp; Meldung</th><th>Instanz &amp; Pfad</th><th>Status</th><th class="action-cell">Aktionen</th></tr></thead>
-        <tbody>
-        @foreach (var entry in Model.List.Items)
-        {
-            var step = entry.Step;
-            <tr>
-                <td><div class="cell-stack"><strong class="cell-primary">@step.CreateDate.ToLocalTime().ToString("dd.MM.yy")</strong><small class="cell-meta">@step.CreateDate.ToLocalTime().ToString("HH:mm:ss") · Schritt @step.Sequence</small></div></td>
-                <td><div class="cell-stack"><strong class="cell-primary">@entry.JobName</strong><small class="cell-meta">Ausführung #@step.TransferJobId · @(entry.Run?.State ?? "entfernt")</small></div></td>
-                <td><div class="cell-stack"><strong class="cell-primary">@step.Stage</strong><small class="cell-meta" title="@step.Message">@step.Message</small></div></td>
-                <td><div class="cell-stack"><strong class="cell-primary">@(string.IsNullOrWhiteSpace(step.InstanceName) ? "—" : step.InstanceName)</strong><small class="cell-meta" title="@step.Location">@(string.IsNullOrWhiteSpace(step.Location) ? "Kein Pfad" : step.Location)</small></div></td>
-                <td><div class="cell-status"><span class="status @RunFormat.StepStateClass(step.State)">@step.State</span></div></td>
-                <td class="action-cell">
-                    @if (entry.Run is not null)
-                    {
-                        <div class="row-actions"><a class="icon-action" asp-page="/Jobs/Details" asp-route-id="@step.TransferJobId" asp-fragment="step-@step.Id" title="Ausführungsprotokoll öffnen" aria-label="Ausführung @step.TransferJobId öffnen"><icon name="file-text" /></a></div>
-                    }
-                </td>
-            </tr>
-        }
-        @if (Model.List.Items.Count == 0) { <tr><td colspan="6"><div class="empty">Keine Protokolleinträge für diesen Filter gefunden.</div></td></tr> }
-        </tbody>
-    </table>
-</div>
-<partial name="_Pager" model="Model.Pager" />
-<partial name="_ActionBar" model="Model.Actions" />
