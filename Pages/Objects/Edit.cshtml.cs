@@ -19,7 +19,7 @@ public class EditModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         ActionItem.Save(),
-        new ActionItem("Speichern & testen", "retry") { FormAction = Url.Page("/Objects/Edit", "Test", new { id = Id }) },
+        new ActionItem("Speichern & testen", "refresh") { FormAction = Url.Page("/Objects/Edit", "Test", new { id = Id }) },
         ActionItem.Back(Url.Page("/Objects/Index")!),
         Id is null ? null : ActionItem.Delete(Url.Page("/Objects/Edit", "Delete", new { id = Id })!, "Object wirklich löschen?"),
     ]);

@@ -1,16 +1,28 @@
 @model MatBu.Controls.TabsModel
-@* Tabs (Controls/Tabs.cs): links to the pages of one area, or buttons that show the <section data-tab-panel="key" data-tabs-for="id"> of this page (tabs.js). *@
-<nav class="tab-bar" id="@Model.Id" aria-label="@Model.Label" role="@(Model.Items.Any(item => item.PanelId is not null) ? "tablist" : null)" data-tabs="@Model.Id">
-    @foreach (var item in Model.Items)
-    {
-        var active = Model.IsActive(item);
-        if (item.Url is not null)
+@*
+    Tabs (MatUi, Controls/Tabs.cs). Link tabs switch between the pages of one area (aria-current on the current one). Panel tabs show one
+    <div class="mat-tabpanel" id="PanelId" role="tabpanel"> of this page at a time; matui.js finds the panel by aria-controls, so the panels may stand
+    anywhere on the page (inside the form). Several tab controls on a page are told apart by their Id.
+*@
+@if (Model.Items.Any(item => item.PanelId is not null))
+{
+    <div data-tabs id="@Model.Id">
+        <div class="mat-tabs" role="tablist" aria-label="@Model.Label">
+            @foreach (var item in Model.Items)
+            {
+                var active = Model.IsActive(item);
+                <button type="button" class="mat-tab" role="tab" id="@Model.Id-tab-@item.Key" aria-controls="@item.PanelId" aria-selected="@(active ? "true" : "false")" tabindex="@(active ? null : "-1")" data-tab="@item.Key">@Ui.Icon(item.Icon)<span>@item.Label</span></button>
+            }
+        </div>
+    </div>
+}
+else
+{
+    <nav class="mat-tabs" id="@Model.Id" aria-label="@Model.Label">
+        @foreach (var item in Model.Items)
         {
-            <a class="@(active ? "active" : null)" href="@item.Url" aria-current="@(active ? "page" : null)"><icon name="@item.Icon" />@item.Label</a>
+            var active = Model.IsActive(item);
+            <a class="mat-tab @(active ? "is-active" : null)" href="@item.Url" aria-current="@(active ? "page" : null)">@Ui.Icon(item.Icon)<span>@item.Label</span></a>
         }
-        else
-        {
-            <button type="button" role="tab" class="@(active ? "active" : null)" aria-selected="@(active ? "true" : "false")" aria-controls="@item.PanelId" data-tab="@item.Key"><icon name="@item.Icon" />@item.Label</button>
-        }
-    }
-</nav>
+    </nav>
+}

@@ -26,7 +26,7 @@ public class DetailsModel : AppPageModel
         Items =
         [
             new TabItem(OverviewTab, "Übersicht", "activity") { PanelId = "run-overview" },
-            new TabItem(LogTab, "Ablaufprotokoll", "log") { PanelId = "run-log" },
+            new TabItem(LogTab, "Ablaufprotokoll", "file-text") { PanelId = "run-log" },
         ],
     };
 

@@ -39,7 +39,7 @@
             <span class="stat-note @(overview.FailedJobs24Hours > 0 ? "warn" : "")">@(overview.FailedJobs24Hours > 0 ? "Protokolle prüfen" : "Keine neuen Fehler")</span>
         </div>
         <div class="stat dashboard-stat">
-            <div class="stat-top"><span class="stat-icon"><icon name="objects" /></span><span class="status @(overview.AttentionObjectCount > 0 ? "warning" : "")">Objects</span></div>
+            <div class="stat-top"><span class="stat-icon"><icon name="database" /></span><span class="status @(overview.AttentionObjectCount > 0 ? "warning" : "")">Objects</span></div>
             <span class="stat-label">Erreichbare Objects</span>
             <div class="stat-value">@overview.HealthyObjects <small>/ @overview.ObjectCount</small></div>
             <span class="stat-note @(overview.AttentionObjectCount > 0 ? "warn" : "")">@(overview.AttentionObjectCount > 0 ? $"{overview.AttentionObjectCount} mit Aufmerksamkeit" : "Alle erreichbar")</span>
@@ -84,7 +84,7 @@
                             </td>
                             <td class="action-cell">
                                 <div class="row-actions">
-                                    <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="log" /></a>
+                                    <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="file-text" /></a>
                                     @if (Model.CanEdit)
                                     {
                                         <button class="icon-action danger destructive-action" type="button" data-job-cancel="@job.Id" hidden="@job.CancelRequested" title="Abbrechen" aria-label="Ausführung @job.Id abbrechen"><icon name="stop" /></button>
@@ -152,7 +152,7 @@
                         <span class="list-icon" title="@(isRestore ? "Restore" : "Backup")"><icon name="@(isRestore ? "download" : "jobs")" /></span>
                         <span class="row-main"><strong>@job.TaskName</strong><small>#@job.Id · @job.SourceInstanceName → @job.TargetInstanceName · @job.UpdateDate.ToLocalTime().ToString("dd.MM. HH:mm")</small></span>
                         <span class="status @RunFormat.StateClass(job.State)">@job.State</span>
-                        <a class="icon-action" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="log" /></a>
+                        <a class="icon-action" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="file-text" /></a>
                     </div>
                 }
                 @if (overview.RecentJobs.Count == 0) { <div class="empty">Noch keine Ausführungen vorhanden.</div> }

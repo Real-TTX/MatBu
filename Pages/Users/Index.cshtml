@@ -25,7 +25,7 @@
                 <td><div class="cell-stack"><strong class="cell-primary">Angelegt @item.CreateDate.ToLocalTime().ToString("dd.MM.yyyy")</strong><small class="cell-meta">Geändert @item.UpdateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small></div></td>
                 <td class="action-cell">
                     <div class="row-actions">
-                        <a class="icon-action" asp-page="/Users/Edit" asp-route-id="@item.Id" title="Bearbeiten" aria-label="@item.UserName bearbeiten"><icon name="pencil" /></a>
+                        <a class="icon-action" asp-page="/Users/Edit" asp-route-id="@item.Id" title="Bearbeiten" aria-label="@item.UserName bearbeiten"><icon name="edit" /></a>
                         <form class="destructive-action" method="post" asp-page-handler="Delete" asp-route-id="@item.Id" onsubmit="return confirm('Benutzer wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@item.UserName löschen"><icon name="trash" /></button></form>
                     </div>
                 </td>

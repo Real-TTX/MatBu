@@ -36,7 +36,7 @@
                 </td>
                 <td>
                     <div class="cell-stack">
-                        <div class="route-compact"><span>@row.SourceName</span><icon name="arrow" /><span>@row.TargetName</span></div>
+                        <div class="route-compact"><span>@row.SourceName</span><icon name="arrow-right" /><span>@row.TargetName</span></div>
                         <small class="cell-meta">@row.SourceInstanceName → @row.TargetInstanceName</small>
                     </div>
                 </td>
@@ -59,7 +59,7 @@
                         }
                         @if (Model.CanEdit)
                         {
-                            <a class="icon-action" asp-page="/Tasks/Edit" asp-route-id="@task.Id" title="Bearbeiten" aria-label="@task.Name bearbeiten"><icon name="pencil" /></a>
+                            <a class="icon-action" asp-page="/Tasks/Edit" asp-route-id="@task.Id" title="Bearbeiten" aria-label="@task.Name bearbeiten"><icon name="edit" /></a>
                             <form class="destructive-action" method="post" asp-page-handler="Delete" asp-all-route-data="Model.RowRoute(task.Id)" onsubmit="return confirm('Job wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@task.Name löschen"><icon name="trash" /></button></form>
                         }
                     </div>

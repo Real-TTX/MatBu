@@ -32,7 +32,7 @@
                     @if (Model.CanEdit)
                     {
                         <div class="row-actions">
-                            <a class="icon-action" asp-page="/Objects/Edit" asp-route-id="@item.Id" title="Bearbeiten und Verbindung testen" aria-label="@item.Name bearbeiten"><icon name="pencil" /></a>
+                            <a class="icon-action" asp-page="/Objects/Edit" asp-route-id="@item.Id" title="Bearbeiten und Verbindung testen" aria-label="@item.Name bearbeiten"><icon name="edit" /></a>
                             <form class="destructive-action" method="post" asp-page-handler="Delete" asp-route-id="@item.Id" onsubmit="return confirm('Object wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@item.Name löschen"><icon name="trash" /></button></form>
                         </div>
                     }

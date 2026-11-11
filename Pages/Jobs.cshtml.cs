@@ -52,7 +52,7 @@ public class JobsModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        new ActionItem("Protokoll öffnen", "protocol") { Url = Url.Page("/Protocol/Index") },
+        new ActionItem("Protokoll öffnen", "list") { Url = Url.Page("/Protocol/Index") },
     ]);
 
     public void OnGet()

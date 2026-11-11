@@ -67,7 +67,7 @@
     <section id="@Model.Tab("route").PanelId" data-tab-panel="route" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Datenweg" hidden="@(!tabs.IsActive(Model.Tab("route")))">
         <div class="form-grid">
             <div class="task-section-heading">
-                <span aria-hidden="true"><icon name="arrow" /></span><div><h2>Datenweg</h2><p>Wo liegen die Quelldaten und welche Instanz schreibt sie an welches Ziel?</p></div>
+                <span aria-hidden="true"><icon name="arrow-right" /></span><div><h2>Datenweg</h2><p>Wo liegen die Quelldaten und welche Instanz schreibt sie an welches Ziel?</p></div>
             </div>
             <div class="field">
                 <label asp-for="Input.SourceId">Quelle</label>
@@ -228,7 +228,7 @@
     <section id="@Model.Tab("schedule").PanelId" data-tab-panel="schedule" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Zeitplan" hidden="@(!tabs.IsActive(Model.Tab("schedule")))">
         <div class="form-grid">
             <div class="task-section-heading">
-                <span aria-hidden="true"><icon name="jobs" /></span><div><h2>Zeitplan</h2><p>Einfaches Intervall, täglich oder an mehreren ausgewählten Wochentagen.</p></div>
+                <span aria-hidden="true"><icon name="list-checks" /></span><div><h2>Zeitplan</h2><p>Einfaches Intervall, täglich oder an mehreren ausgewählten Wochentagen.</p></div>
             </div>
             <div class="field job-enabled-field">
                 <label class="toggle-label"><input asp-for="Input.Enabled" /> Job aktiviert</label>
@@ -282,7 +282,7 @@
     <section id="@Model.Tab("retention").PanelId" data-tab-panel="retention" data-tabs-for="@tabs.Id" role="tabpanel" aria-label="Aufbewahrung" hidden="@(!tabs.IsActive(Model.Tab("retention")))">
         <div class="form-grid">
             <div class="task-section-heading">
-                <span aria-hidden="true"><icon name="retry" /></span><div><h2>Aufbewahrung und Wiederholung</h2><p>Versionen begrenzen und festlegen, wie MatBu nach Verbindungsfehlern erneut versucht.</p></div>
+                <span aria-hidden="true"><icon name="refresh" /></span><div><h2>Aufbewahrung und Wiederholung</h2><p>Versionen begrenzen und festlegen, wie MatBu nach Verbindungsfehlern erneut versucht.</p></div>
             </div>
             <div class="field">
                 <label asp-for="Input.Retention">Retention</label>

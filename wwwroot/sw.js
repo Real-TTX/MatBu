@@ -3,10 +3,14 @@
    - Pages always come from the network: backup states that are old would mislead. Without a network the offline page (offline.html)
      says so and reconnects by itself.
    - The API, the health checks, the downloads and every POST are never cached. */
-const VERSION = 'matbu-v1';
+const VERSION = 'matbu-v2';
 const SHELL = [
   '/offline.html',
-  '/styles.css',
+  '/js/offline.js',
+  '/matui/matui.css',
+  '/matui/matui.boot.js',
+  '/css/matbu.css',
+  '/img/logo/matbu-mark.svg',
   '/favicon.svg',
   '/img/favicon-32.png',
   '/img/icon-192.png',

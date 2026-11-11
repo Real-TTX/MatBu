@@ -1,0 +1,6 @@
+/* What only MatBu needs on top of the toolkit MatUi (wwwroot/matui, MatDesign). Every page is built from MatUi classes; a rule here exists only
+   for something the toolkit has no class for, uses the toolkit's tokens (--mat-*) and never a literal colour (COLOR-02), and its class starts
+   with matbu-. */
+
+/* The connection banner of the layout (connection.js) stands above the heading of the page. */
+.matbu-connection { margin-bottom: var(--mat-space-4, 16px); }

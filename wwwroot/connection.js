@@ -28,7 +28,8 @@
     }
     if (!banner) return;
     banner.hidden = online && !(wasOffline && dirty);
-    banner.classList.toggle('reconnected', online);
+    banner.classList.toggle('mat-alert--warning', !online);
+    banner.classList.toggle('mat-alert--info', online);
     if (text) {
       text.textContent = online
         ? 'Die Verbindung ist wieder da. Lade die Seite neu, sobald deine Eingaben gespeichert sind.'
@@ -83,4 +84,21 @@
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => { /* not installable here (http on a LAN address) */ }));
   }
+
+  // "App installieren" in the menu of the user ([data-pwa-install]): shown where the browser offers the installation (Chrome, Edge, Android),
+  // hidden in the installed app. On an iPhone it is "Teilen → Zum Home-Bildschirm", which no page can start.
+  let offer = null;
+  const installButtons = () => document.querySelectorAll('[data-pwa-install]');
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    offer = event;
+    installButtons().forEach(button => { button.hidden = false; });
+  });
+  window.addEventListener('appinstalled', () => { offer = null; installButtons().forEach(button => { button.hidden = true; }); });
+  document.addEventListener('click', event => {
+    const button = event.target.closest('[data-pwa-install]');
+    if (!button || !offer) return;
+    offer.prompt();
+    offer.userChoice.finally(() => { offer = null; installButtons().forEach(item => { item.hidden = true; }); });
+  });
 })();

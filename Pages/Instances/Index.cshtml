@@ -31,7 +31,7 @@
                             {
                                 <a class="icon-action" asp-page="/Instances/Setup" asp-route-id="@item.Id" title="Setup und Compose" aria-label="@item.Name einrichten"><icon name="terminal" /></a>
                             }
-                            <a class="icon-action" asp-page="/Instances/Edit" asp-route-id="@item.Id" title="Bearbeiten" aria-label="@item.Name bearbeiten"><icon name="pencil" /></a>
+                            <a class="icon-action" asp-page="/Instances/Edit" asp-route-id="@item.Id" title="Bearbeiten" aria-label="@item.Name bearbeiten"><icon name="edit" /></a>
                             @if (item.Id != InstanceLogic.PrimaryId)
                             {
                                 <form class="destructive-action" method="post" asp-page-handler="Delete" asp-route-id="@item.Id" onsubmit="return confirm('Instanz wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@item.Name löschen"><icon name="trash" /></button></form>

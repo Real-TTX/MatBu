@@ -20,7 +20,7 @@ public class IndexModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         CanEdit ? ActionItem.Create("Job erstellen", Url.Page("/Tasks/Edit")!) : null,
-        new ActionItem("Historie", "history") { Url = Url.Page("/Jobs") },
+        new ActionItem("Historie", "clock") { Url = Url.Page("/Jobs") },
     ]);
 
     public void OnGet() => Overview = DashboardLogic.Overview(Biz);

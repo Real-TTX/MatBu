@@ -8,8 +8,8 @@
         Active = page.StartsWith("/Jobs", StringComparison.OrdinalIgnoreCase) ? "history" : "jobs",
         Items =
         [
-            new MatBu.Controls.TabItem("jobs", "Jobs", "jobs") { Url = Url.Page("/Tasks/Index") },
-            new MatBu.Controls.TabItem("history", "Historie", "history") { Url = Url.Page("/Jobs") },
+            new MatBu.Controls.TabItem("jobs", "Jobs", "list-checks") { Url = Url.Page("/Tasks/Index") },
+            new MatBu.Controls.TabItem("history", "Historie", "clock") { Url = Url.Page("/Jobs") },
         ],
     };
 }

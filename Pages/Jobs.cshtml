@@ -40,7 +40,7 @@
                 </td>
                 <td data-job-destination>
                     <div class="cell-stack">
-                        <div class="route-compact"><span>@row.SourceObjectName</span><icon name="arrow" /><span>@row.TargetObjectName</span></div>
+                        <div class="route-compact"><span>@row.SourceObjectName</span><icon name="arrow-right" /><span>@row.TargetObjectName</span></div>
                         <small class="cell-meta" title="@row.Destination">@row.SourceInstanceName → @row.TargetInstanceName · <code>@row.Destination</code></small>
                     </div>
                 </td>
@@ -64,10 +64,10 @@
                 <td><div class="cell-stack"><strong class="cell-primary" data-job-updated>@RunFormat.Timestamp(job.UpdateDate)</strong><small class="cell-meta">Start @job.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small></div></td>
                 <td class="action-cell">
                     <div class="row-actions">
-                        <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="log" /></a>
+                        <a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><icon name="file-text" /></a>
                         @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0)
                         {
-                            <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId"><button class="icon-action" type="submit" title="Wiederholen" aria-label="Ausführung @job.Id wiederholen"><icon name="retry" /></button></form>
+                            <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId"><button class="icon-action" type="submit" title="Wiederholen" aria-label="Ausführung @job.Id wiederholen"><icon name="refresh" /></button></form>
                         }
                         @if (Model.CanEdit && TransferJobLogic.IsActive(job.State))
                         {

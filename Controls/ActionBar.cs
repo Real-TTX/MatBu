@@ -28,9 +28,9 @@ public sealed record ActionItem(string Label, string Icon, ActionKind Kind = Act
     /// <summary>Skips the browser's validation of the form (Delete and Back must work with an invalid form).</summary>
     public bool NoValidate { get; init; }
 
-    public static ActionItem Save(string label = "Speichern") => new(label, "check", ActionKind.Primary);
+    public static ActionItem Save(string label = "Speichern") => new(label, "save", ActionKind.Primary);
 
-    public static ActionItem Back(string url, string label = "Zurück") => new(label, "arrow-left") { Url = url };
+    public static ActionItem Back(string url, string label = "Zurück") => new(label, "back") { Url = url };
 
     public static ActionItem Create(string label, string url) => new(label, "plus", ActionKind.Primary) { Url = url };
 
@@ -44,6 +44,9 @@ public sealed record ActionItem(string Label, string Icon, ActionKind Kind = Act
 /// </summary>
 public sealed class ActionBarModel(IEnumerable<ActionItem?> items)
 {
+    /// <summary>The actions below a list (MatUi <c>mat-actions</c>, left-aligned, no line above); without it the button row of a form.</summary>
+    public bool UnderList { get; init; }
+
     public IReadOnlyList<ActionItem> Items { get; } = items.OfType<ActionItem>().OrderBy(item => item.Kind).ToList();
 
     public IEnumerable<ActionItem> Main => Items.Where(item => item.Kind != ActionKind.Danger);

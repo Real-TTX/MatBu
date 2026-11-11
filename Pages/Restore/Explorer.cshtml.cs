@@ -56,11 +56,11 @@ public class ExplorerModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        ShowRestoreForm && Explorer.Targets.Count > 0 ? new ActionItem("Auswahl wiederherstellen", "retry", ActionKind.Primary) : null,
+        ShowRestoreForm && Explorer.Targets.Count > 0 ? new ActionItem("Auswahl wiederherstellen", "refresh", ActionKind.Primary) : null,
         Version is null && CanEdit
             ? new ActionItem("Backup jetzt ausführen", "play", ActionKind.Primary) { FormAction = Url.Page("/Tasks/Index", "Run", new { id = Explorer.Task.Id }) }
             : null,
-        Version is null ? null : new ActionItem("Ausführungsprotokoll", "log") { Url = Url.Page("/Jobs/Details", new { id = Version.Id }) },
+        Version is null ? null : new ActionItem("Ausführungsprotokoll", "file-text") { Url = Url.Page("/Jobs/Details", new { id = Version.Id }) },
         ActionItem.Back(Url.Page("/Tasks/Index")!, "Zurück zu den Jobs"),
     ]);
 

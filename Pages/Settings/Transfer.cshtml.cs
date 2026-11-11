@@ -13,7 +13,7 @@ public sealed class TransferModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         ActionItem.Save(),
-        new ActionItem("Standardwerte", "retry") { FormAction = Url.Page("/Settings/Transfer", "Reset"), Confirm = "Alle Transfer-Einstellungen auf die Standardwerte zurücksetzen?", NoValidate = true },
+        new ActionItem("Standardwerte", "refresh") { FormAction = Url.Page("/Settings/Transfer", "Reset"), Confirm = "Alle Transfer-Einstellungen auf die Standardwerte zurücksetzen?", NoValidate = true },
         ActionItem.Back(Url.Page("/Index")!),
     ]);
 

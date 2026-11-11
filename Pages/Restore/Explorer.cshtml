@@ -141,7 +141,7 @@
                         <tbody>
                         @if (!string.IsNullOrEmpty(explorer.Folder))
                         {
-                            <tr class="parent-folder-row">@if (Model.ShowRestoreForm) { <td></td> }<td><a class="restore-entry folder" asp-page="/Restore/Explorer" asp-route-id="@version.Id" asp-route-taskId="@explorer.Task.Id" asp-route-folder="@explorer.ParentFolder"><span><icon name="arrow-left" /></span><strong>Übergeordneter Ordner</strong></a></td><td>Ordner</td><td>—</td><td>—</td><td></td></tr>
+                            <tr class="parent-folder-row">@if (Model.ShowRestoreForm) { <td></td> }<td><a class="restore-entry folder" asp-page="/Restore/Explorer" asp-route-id="@version.Id" asp-route-taskId="@explorer.Task.Id" asp-route-folder="@explorer.ParentFolder"><span><icon name="back" /></span><strong>Übergeordneter Ordner</strong></a></td><td>Ordner</td><td>—</td><td>—</td><td></td></tr>
                         }
                         @foreach (var entry in Model.Entries.Items)
                         {
@@ -157,7 +157,7 @@
                                     }
                                     else
                                     {
-                                        <div class="restore-entry"><span><icon name="log" /></span><strong>@entry.Name</strong></div>
+                                        <div class="restore-entry"><span><icon name="file-text" /></span><strong>@entry.Name</strong></div>
                                     }
                                 </td>
                                 <td>@(entry.IsDirectory ? "Dateiordner" : "Datei")</td>

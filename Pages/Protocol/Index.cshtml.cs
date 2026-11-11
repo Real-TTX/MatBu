@@ -47,7 +47,7 @@ public class IndexModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        new ActionItem("Historie öffnen", "history") { Url = Url.Page("/Jobs") },
+        new ActionItem("Historie öffnen", "clock") { Url = Url.Page("/Jobs") },
     ]);
 
     public void OnGet()

@@ -42,7 +42,7 @@
                 <small>@run.Source.Kind · @run.Source.InstanceName</small>
                 <code>@run.Source.Location</code>
             </section>
-            <div class="route-arrow"><span>@run.Source.InstanceName</span><b><icon name="arrow" /></b><span>@run.Target.InstanceName</span></div>
+            <div class="route-arrow"><span>@run.Source.InstanceName</span><b><icon name="arrow-right" /></b><span>@run.Target.InstanceName</span></div>
             <section>
                 <span class="route-label">Konfiguriertes Ziel</span>
                 <strong>@run.Target.ObjectName</strong>
@@ -148,7 +148,7 @@
                         </div>
                         <p>@step.Message</p>
                         <div class="timeline-meta">
-                            @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span><icon name="instances" />@step.InstanceName</span> }
+                            @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span><icon name="server" />@step.InstanceName</span> }
                             @if (!string.IsNullOrWhiteSpace(step.Location)) { <code>@step.Location</code> }
                             @if (step.TotalBytes > 0) { <span>@step.BytesTransferred / @step.TotalBytes Bytes</span> }
                         </div>

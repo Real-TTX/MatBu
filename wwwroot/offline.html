@@ -1,52 +1,32 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-app="matbu" data-density="compact">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#173034" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#0b7f8a" />
   <title>Offline · MatBu</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css" />
-  <script>
-    try {
-      var mode = localStorage.getItem('matbu-theme') || 'system';
-      var dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    } catch (e) { /* private mode */ }
-  </script>
+  <script src="/matui/matui.boot.js"></script>
+  <link rel="stylesheet" href="/matui/matui.css" />
+  <link rel="stylesheet" href="/css/matbu.css" />
 </head>
 <body>
-  <!-- Shown by the service worker (sw.js) when a page of MatBu cannot be loaded. It checks /health every 5 seconds and loads the page
-       that was asked for as soon as MatBu answers again. -->
-  <div class="login-page offline-page">
-    <div class="login-card">
-      <img class="offline-logo offline-logo-light" src="/img/logo/matbu-logo.svg" alt="MatBu" width="180" height="64" />
-      <img class="offline-logo offline-logo-dark" src="/img/logo/matbu-logo-dark.svg" alt="MatBu" width="180" height="64" />
-      <h1>Keine Verbindung</h1>
-      <p class="login-copy">MatBu ist gerade nicht erreichbar – das Gerät ist offline oder der Server antwortet nicht. Sobald die Verbindung zurück ist, öffnet sich die Seite von selbst.</p>
-      <p class="login-copy" id="offline-status" aria-live="polite">Nächster Versuch in wenigen Sekunden …</p>
-      <div class="action-bar"><button class="button primary" type="button" id="offline-retry">Erneut versuchen</button></div>
+  <!-- Shown by the service worker (sw.js) when a page of MatBu cannot be loaded. js/offline.js checks /health every 5 seconds and loads the
+       page that was asked for as soon as MatBu answers again. -->
+  <main class="mat-auth" id="main">
+    <div class="mat-auth__card">
+      <div class="mat-auth__brand">
+        <span class="mat-logo mat-logo--lg" role="img" aria-label="MatBu"><img src="/img/logo/matbu-mark.svg" alt="" /></span>
+        <h1>MatBu ist offline</h1>
+        <p class="mat-muted">Das Gerät ist offline oder der Server antwortet nicht. Sobald die Verbindung zurück ist, öffnet sich die Seite von selbst.</p>
+      </div>
+      <p class="mat-muted" id="offline-status" aria-live="polite">Nächster Versuch in wenigen Sekunden …</p>
+      <div class="mat-btn-row mat-btn-row--plain">
+        <button class="mat-btn mat-btn--primary mat-btn--block" type="button" id="offline-retry">Erneut versuchen</button>
+      </div>
     </div>
-  </div>
-  <script>
-    (function () {
-      var status = document.getElementById('offline-status');
-      var busy = false;
-      function check() {
-        if (busy) return;
-        busy = true;
-        status.textContent = 'Verbinde …';
-        fetch('/health', { cache: 'no-store' })
-          .then(function () { location.reload(); })
-          .catch(function () { status.textContent = 'Noch keine Verbindung. Nächster Versuch in 5 Sekunden.'; })
-          .then(function () { busy = false; });
-      }
-      document.getElementById('offline-retry').addEventListener('click', check);
-      window.addEventListener('online', check);
-      setInterval(function () { if (!document.hidden) check(); }, 5000);
-    })();
-  </script>
+  </main>
+  <script src="/js/offline.js"></script>
 </body>
 </html>

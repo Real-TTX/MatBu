@@ -43,10 +43,10 @@ public class EditModel : AppPageModel
         Items =
         [
             new TabItem("general", "Allgemein", "info") { PanelId = "task-panel-general" },
-            new TabItem("route", "Datenweg", "arrow") { PanelId = "task-panel-route" },
+            new TabItem("route", "Datenweg", "route") { PanelId = "task-panel-route" },
             new TabItem("method", "Verfahren", "sliders") { PanelId = "task-panel-method" },
-            new TabItem("schedule", "Zeitplan", "jobs") { PanelId = "task-panel-schedule" },
-            new TabItem("retention", "Aufbewahrung", "retry") { PanelId = "task-panel-retention" },
+            new TabItem("schedule", "Zeitplan", "calendar") { PanelId = "task-panel-schedule" },
+            new TabItem("retention", "Aufbewahrung", "archive") { PanelId = "task-panel-retention" },
         ],
     };
 
