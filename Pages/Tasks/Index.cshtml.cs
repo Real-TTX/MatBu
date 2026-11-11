@@ -16,7 +16,7 @@ public class IndexModel : AppPageModel
     public IReadOnlyList<JobLabelRow> Labels { get; private set; } = [];
     public bool CanEdit => Biz.CanEdit;
 
-    /// <summary>The query of the list without the page: it stays when the person pages, runs or deletes a job.</summary>
+    /// <summary>The query of the list without the page: it stays when the person pages or runs a job.</summary>
     public Dictionary<string, string?> Query => new()
     {
         ["Search"] = Search,
@@ -25,13 +25,13 @@ public class IndexModel : AppPageModel
         ["Sort"] = Sort == BackupTaskLogic.SortByName ? null : Sort,
     };
 
-    /// <summary>The query with the page: where run and delete return to.</summary>
+    /// <summary>The query with the page: where run returns to.</summary>
     public Dictionary<string, string> RouteQuery => Query
         .Append(new KeyValuePair<string, string?>("PageNumber", PageNumber > 1 ? PageNumber.ToString() : null))
         .Where(pair => !string.IsNullOrEmpty(pair.Value))
         .ToDictionary(pair => pair.Key, pair => pair.Value!);
 
-    /// <summary>The route of a row action (run, delete): the job and the query of the list.</summary>
+    /// <summary>The route of a row action (run): the job and the query of the list.</summary>
     public Dictionary<string, string> RowRoute(long id)
     {
         var route = RouteQuery;
@@ -94,17 +94,6 @@ public class IndexModel : AppPageModel
             default:
                 TempData["Error"] = "Den Job gibt es nicht mehr.";
                 break;
-        }
-
-        return RedirectToPage("/Tasks/Index", RouteQuery);
-    }
-
-    public IActionResult OnPostDelete(long id)
-    {
-        var name = BackupTaskLogic.Get(Biz, id)?.Name;
-        if (BackupTaskLogic.Delete(Biz, id))
-        {
-            TempData["Message"] = $"Job „{name}“ wurde gelöscht.";
         }
 
         return RedirectToPage("/Tasks/Index", RouteQuery);

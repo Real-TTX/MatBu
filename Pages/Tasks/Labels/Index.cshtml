@@ -67,9 +67,6 @@
                                 {
                                     <div class="mat-table__actions">
                                         <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Tasks/Labels/Edit" asp-route-id="@row.Label.Id" aria-label="@row.Label.Name bearbeiten" data-tip="Bearbeiten">@Ui.Icon("edit")</a>
-                                        <form method="post" asp-page-handler="Delete" asp-route-id="@row.Label.Id">
-                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@row.Label.Name löschen" data-tip="Löschen" data-confirm="Tag „@row.Label.Name“ wirklich löschen? Nur ein Tag, den kein Job verwendet, kann gelöscht werden." data-confirm-title="Tag löschen" data-confirm-ok="Löschen" data-confirm-danger>@Ui.Icon("trash")</button>
-                                        </form>
                                     </div>
                                 }
                             </td>

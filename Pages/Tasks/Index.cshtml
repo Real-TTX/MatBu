@@ -116,9 +116,6 @@
                                     @if (Model.CanEdit)
                                     {
                                         <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Tasks/Edit" asp-route-id="@task.Id" aria-label="@task.Name bearbeiten" data-tip="Bearbeiten">@Ui.Icon("edit")</a>
-                                        <form method="post" asp-page-handler="Delete" asp-all-route-data="Model.RowRoute(task.Id)">
-                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@task.Name löschen" data-tip="Löschen" data-confirm="Job „@task.Name“ wirklich löschen?" data-confirm-title="Job löschen" data-confirm-ok="Löschen" data-confirm-danger>@Ui.Icon("trash")</button>
-                                        </form>
                                     }
                                 </div>
                             </td>

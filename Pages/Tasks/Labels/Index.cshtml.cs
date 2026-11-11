@@ -34,20 +34,4 @@ public class IndexModel : AppPageModel
     };
 
     public void OnGet() => List = PagedList<JobLabelRow>.Create(JobLabelLogic.List(Biz, Search), PageNumber);
-
-    public IActionResult OnPostDelete(long id)
-    {
-        try
-        {
-            var name = JobLabelLogic.Get(Biz, id)?.Label.Name;
-            JobLabelLogic.Delete(Biz, id);
-            TempData["Message"] = $"Tag „{name}“ wurde gelöscht.";
-        }
-        catch (BizException exception)
-        {
-            TempData["Error"] = exception.Message;
-        }
-
-        return RedirectToPage();
-    }
 }
