@@ -122,6 +122,18 @@ public sealed class LogicRulesTests : IDisposable
         Assert.Throws<BizException>(() => JobLabelLogic.Delete(As(_operator), label));
     }
 
+    [Fact]
+    public void TheTestAccountIsAnAdministratorAndAddedOnce()
+    {
+        _store.EnsureTestAccount();
+        _store.EnsureTestAccount();
+
+        var accounts = _store.Read().Users.Where(user => user.UserName == PersistentStore.TestAccountUserName).ToList();
+        var account = Assert.Single(accounts);
+        Assert.Equal(UserRole.Admin, account.Role);
+        Assert.True(PersistentStore.VerifyPassword(PersistentStore.TestAccountPassword, account.PasswordHash));
+    }
+
     public void Dispose()
     {
         _services.Dispose();

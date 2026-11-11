@@ -52,7 +52,7 @@ docker compose -f docker-compose.dev.yml up -d              # Development
 docker compose -f docker-compose.local.yml up -d --build    # Lokal: jede Änderung neu bauen und starten
 ```
 
-Die Oberfläche ist danach unter `http://localhost:9293` erreichbar (erste Anmeldung `admin` / `admin`, danach das Passwort ändern). Alle Daten liegen im Volume `web-data` des Stacks (`matbu_web-data`, `matbu-dev_web-data`, `matbu-local_web-data`). Zeitzone, Transfer, Benachrichtigungen und Secondary-Instanzen werden in der Oberfläche eingestellt. Die Version steht unten links im Menü; ein Klick darauf öffnet **Über MatBu**.
+Die Oberfläche ist danach unter `http://localhost:9293` erreichbar (erste Anmeldung `admin` / `admin`, danach das Passwort ändern). Der lokale Stack und `dotnet run` (Development) haben zusätzlich das Testkonto jeder Mat-App, `admin@example.com` / `Start12345` (Administrator); Release- und Nightly-Images legen es nie an. Alle Daten liegen im Volume `web-data` des Stacks (`matbu_web-data`, `matbu-dev_web-data`, `matbu-local_web-data`). Zeitzone, Transfer, Benachrichtigungen und Secondary-Instanzen werden in der Oberfläche eingestellt. Die Version steht unten links im Menü; ein Klick darauf öffnet **Über MatBu**.
 
 Laufen zwei MatBu-Container auf demselben Datenvolume (z. B. Web und Worker einer getrennten Installation wie in Mattiverse), führt immer nur einer die Jobs aus: Er hält die Sperre `/data/executor.lock`, der andere übernimmt erst, wenn der erste stoppt. `MATBU_ALL_IN_ONE` wird dafür nicht mehr gebraucht.
 

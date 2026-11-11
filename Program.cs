@@ -106,6 +106,15 @@ authentication.AddMatIdentitySignIn<MatBuIdentityUsers>(platform, options =>
 });
 
 var app = builder.Build();
+
+// A developer machine (the image of docker-compose.local.yml, or Development) has the test account of every Mat app; release and nightly
+// images never do.
+if (app.Environment.IsDevelopment() || MatBuVersion.Channel == "local")
+{
+    app.Services.GetRequiredService<PersistentStore>().EnsureTestAccount();
+    app.Logger.LogWarning("Local build: test account {UserName} / {Password} is available", PersistentStore.TestAccountUserName, PersistentStore.TestAccountPassword);
+}
+
 app.UseExceptionHandler();
 app.UseForwardedHeaders();
 if (app.Environment.IsProduction()) app.UseHsts();

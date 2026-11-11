@@ -61,13 +61,13 @@ function Register-Secondary {
         "Input.Endpoint" = "http://primary:9293"
         "Input.Enabled" = "true"
     }
-    Invoke-WebRequest "$BaseUrl/Instances/Edit" -Method Post -WebSession $Session -Body $form -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 10 | Out-Null
-
-    # MatBu makes the token of a new Secondary; its setup page shows it in the ready compose.
-    $setup = Invoke-WebRequest "$BaseUrl/Instances/Setup?id=2" -WebSession $Session -UseBasicParsing -TimeoutSec 10
+    # Saving a new Secondary leads to its setup page (/Instances/Setup?id=<id>); MatBu made its token, the ready compose shows it.
+    $setup = Invoke-WebRequest "$BaseUrl/Instances/Edit" -Method Post -WebSession $Session -Body $form -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 10
+    $id = [regex]::Match($setup.BaseResponse.ResponseUri.Query, 'id=(\d+)')
+    Assert-True $id.Success "Nach dem Speichern der Secondary kam keine Setup-Seite."
     $token = [regex]::Match($setup.Content, 'MATBU_INSTANCE_TOKEN:\s*(?:&quot;|")?([A-Za-z0-9_-]{20,})')
     Assert-True $token.Success "Die Setup-Seite der Secondary zeigt kein Instance-Token."
-    return $token.Groups[1].Value
+    return [pscustomobject]@{ Id = [long]$id.Groups[1].Value; Token = $token.Groups[1].Value }
 }
 
 function Get-ExecutorService {
@@ -164,13 +164,14 @@ try {
     Invoke-Api "Post" "/api/auth/login" @{ userName = "admin"; password = "admin" } | Out-Null
 
     Write-Host "[E2E] Secondary anlegen und mit ihrem Token starten"
-    $env:MATBU_E2E_SECONDARY_TOKEN = Register-Secondary
+    $secondary = Register-Secondary
+    $env:MATBU_E2E_SECONDARY_TOKEN = $secondary.Token
     Invoke-Compose "up" "-d" "--force-recreate" "secondary"
 
     Write-Host "[E2E] Secondary-Quelle vorbereiten und Reverse-Verbindung prüfen"
     Invoke-Compose "exec" "-T" "secondary" "sh" "-c" "mkdir -p /data/e2e/source && dd if=/dev/urandom of=/data/e2e/source/payload.bin bs=1M count=32 status=none"
     Invoke-Compose "exec" "-T" "primary" "sh" "-c" "mkdir -p /data/e2e/gateway-target /data/e2e/local-source /data/e2e/local-target"
-    $secondarySource = New-ObjectEntry "E2E Secondary Source" "Source" "/data/e2e/source" 2
+    $secondarySource = New-ObjectEntry "E2E Secondary Source" "Source" "/data/e2e/source" $secondary.Id
     $primaryTarget = New-ObjectEntry "E2E Primary Target" "Target" "/data/e2e/gateway-target" 1
 
     $connected = $false
@@ -196,7 +197,7 @@ try {
     Invoke-Compose "exec" "-T" "primary" "sh" "-c" "dd if=/dev/urandom of=/data/e2e/local-source/primary-payload.bin bs=1M count=16 status=none"
     Invoke-Compose "exec" "-T" "secondary" "sh" "-c" "mkdir -p /data/e2e/secondary-target"
     $primarySourceForSecondary = New-ObjectEntry "E2E Primary Source" "Source" "/data/e2e/local-source" 1
-    $secondaryTarget = New-ObjectEntry "E2E Secondary Target" "Target" "/data/e2e/secondary-target" 2
+    $secondaryTarget = New-ObjectEntry "E2E Secondary Target" "Target" "/data/e2e/secondary-target" $secondary.Id
     $reverseGatewayTask = New-BackupTask "E2E Primary nach Secondary" $primarySourceForSecondary.id $secondaryTarget.id
     Start-Task $reverseGatewayTask.id
     $reverseCompleted = Wait-Job $reverseGatewayTask.id @("Completed") 180

@@ -567,6 +567,29 @@ public sealed class PersistentStore
         db.SaveChanges();
     }
 
+    /// <summary>The test account of every Mat app on a developer machine.</summary>
+    public const string TestAccountUserName = "admin@example.com";
+    public const string TestAccountPassword = "Start12345";
+
+    /// <summary>
+    /// Adds the test account (an administrator) when it does not exist yet; an existing one keeps its password and role. Only a local build or
+    /// Development calls this, never a release or nightly image.
+    /// </summary>
+    public void EnsureTestAccount() => Update(data =>
+    {
+        if (data.Users.Any(user => user.UserName.Equals(TestAccountUserName, StringComparison.OrdinalIgnoreCase))) return;
+        var now = DateTimeOffset.UtcNow;
+        data.Users.Add(new AppUser
+        {
+            Id = NextId(data.Users.Select(user => user.Id)),
+            UserName = TestAccountUserName,
+            PasswordHash = HashPassword(TestAccountPassword),
+            Role = UserRole.Admin,
+            CreateDate = now,
+            UpdateDate = now,
+        });
+    });
+
     private static AppData Seed()
     {
         var now = DateTimeOffset.UtcNow;
