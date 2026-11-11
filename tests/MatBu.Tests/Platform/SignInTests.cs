@@ -56,6 +56,23 @@ public sealed class LocalSignInTests(MatBuFactory site) : IClassFixture<MatBuFac
     }
 
     [Fact]
+    public async Task The_connections_area_is_for_signed_in_administrators()
+    {
+        var browser = site.Browser();
+        var unsigned = await browser.GetAsync("/Settings/Connections");
+        Assert.Equal(HttpStatusCode.Redirect, unsigned.StatusCode);
+        Assert.StartsWith("/Login", SignIn.Path(unsigned));
+
+        var login = await (await browser.GetAsync("/Login")).Content.ReadAsStringAsync();
+        await SignIn.PostLocalFormAsync(browser, "/Login", login);
+        var page = await browser.GetAsync("/Settings/Connections");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        var html = await page.Content.ReadAsStringAsync();
+        Assert.Contains("data-connections", html);
+        Assert.Contains("identity.oidc", html);
+    }
+
+    [Fact]
     public async Task There_is_no_matidentity_callback()
         => Assert.Equal(HttpStatusCode.NotFound, (await site.Browser().GetAsync("/signin-oidc")).StatusCode);
 }

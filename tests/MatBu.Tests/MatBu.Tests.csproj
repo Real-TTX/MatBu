@@ -20,7 +20,7 @@
     <ProjectReference Include="..\..\MatBu.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The MatUi icon sprite (a copy of MatDesign src/MatUi/wwwroot/img/matui-icons.svg; MatBu has no MatUi yet): the icons a definition may name. -->
-    <None Update="Fixtures\matui-icons.svg" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The MatUi icon sprite of the app itself (wwwroot/matui, a copy of the toolkit): the icons a platform definition may name. -->
+    <None Include="..\..\wwwroot\matui\matui-icons.svg" Link="Fixtures\matui-icons.svg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

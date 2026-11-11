@@ -1,8 +1,9 @@
-// MatPlatform 1.4.0 – a copy from MatDesign, do not edit here
+// MatPlatform 2.4.0 – a copy from MatDesign, do not edit here
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,11 +22,11 @@ public static class MatPlatformEndpoints
     public const string AnonymousRateLimit = "matplatform-anonymous";
 
     /// <summary>The paths the platform implements, as <c>GET /api</c> lists them.</summary>
-    public static readonly IReadOnlyList<string> Paths = ["/api/health", "/api/state", "/api/configure", "/api/actions"];
+    public static readonly IReadOnlyList<string> Paths = ["/api/health", "/api/state", "/api/configure", "/api/actions", "/api/bindings", "/api/connections", "/api/widgets", "/api/quotas"];
 
     /// <summary>
     /// Registers the platform: the description of the app (<paramref name="describe"/>), the settings from the environment (<c>MAT_API_KEY</c>,
-    /// <c>MATIDENTITY_*</c>), the key check and the rate limit of the anonymous endpoints. The values come from the services that implement
+    /// <c>MATIDENTITY_*</c>), the key check, the rate limit of the anonymous endpoints and the headers of <c>MAT_FRAME_ANCESTORS</c> (<see cref="MatFrameAncestors"/>). The values come from the services that implement
     /// <see cref="IMatPlatformState"/>, <see cref="IMatPlatformConfiguration"/>, <see cref="IMatPlatformActions"/> and <see cref="IMatPlatformHealth"/>
     /// (<see cref="AddMatPlatform{TApp}"/> registers one class for all). Returns the settings for <c>AddMatIdentitySignIn</c>.
     /// </summary>
@@ -44,6 +45,20 @@ public static class MatPlatformEndpoints
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton<MatApiAccess>();
+        // MAT_FRAME_ANCESTORS: who may show the app in a frame (Mattiverse); nothing without it.
+        builder.Services.AddMatFrameAncestors();
+
+        // The bindings (2.0): what the app consumes and provides, kept in its data folder; the Connections area and its forms.
+        builder.Services.AddDataProtection();
+        builder.Services.AddAntiforgery();
+        builder.Services.AddSingleton<MatBindingStore>();
+        builder.Services.AddSingleton<MatBindings>();
+        builder.Services.AddScoped<MatConnections>();
+
+        // 2.4.0: the people: what MatIdentity said about each (MatAccess) and the reader of people.scim (MatPeople).
+        builder.Services.AddSingleton<MatAccess>();
+        builder.Services.AddHttpClient(MatPeople.HttpClientName);
+        builder.Services.AddSingleton<MatPeople>();
 
         // Per caller address: a consumer that polls every few seconds is fine, a flood is not.
         builder.Services.AddRateLimiter(limiter =>
@@ -78,10 +93,12 @@ public static class MatPlatformEndpoints
         found |= Register<IMatPlatformConfiguration>();
         found |= Register<IMatPlatformActions>();
         found |= Register<IMatPlatformHealth>();
+        found |= Register<IMatPlatformWidgets>();
+        found |= Register<IMatPlatformQuotas>();
 
         return found
             ? services
-            : throw new InvalidOperationException($"{typeof(TApp).Name} implements none of IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth.");
+            : throw new InvalidOperationException($"{typeof(TApp).Name} implements none of IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth, IMatPlatformWidgets, IMatPlatformQuotas.");
 
         bool Register<TInterface>()
             where TInterface : class
@@ -213,6 +230,39 @@ public static class MatPlatformEndpoints
                 ? Errors(id, call.T("Diese Aktion gibt es nicht.", "There is no such action."), StatusCodes.Status404NotFound)
                 : Results.Json(result, json, statusCode: result.Ok ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
         });
+
+        // 2.4.0: what a person uses of the quotas; only for the key or a machine, never a person's token (one person's usage is not another's business).
+        api.MapGet("/quotas/{subject}", async (string subject, HttpContext http, MatPlatformOptions options, MatAccess access, CancellationToken ct) =>
+        {
+            var call = Call(http, options);
+            if (!MatApiAccess.IsMachine(http))
+            {
+                return Errors(string.Empty, call.T("Nur mit dem Schlüssel oder dem Token einer Maschine.", "Only with the key or the token of a machine."), StatusCodes.Status403Forbidden);
+            }
+
+            var quotas = options.Definition(call.Language, new MatAuthInfo(false, null)).Quotas ?? [];
+            var usage = quotas.Count > 0 && http.RequestServices.GetService<IMatPlatformQuotas>() is { } source
+                ? await source.GetUsageAsync(subject, call, ct)
+                : null;
+            if (usage is null)
+            {
+                return Errors(subject, call.T("Diese Person kennt die App nicht.", "The app does not know this person."), StatusCodes.Status404NotFound);
+            }
+
+            var person = await access.GetAsync(subject, ct);
+            var values = new Dictionary<string, MatQuotaReportValue>(StringComparer.Ordinal);
+            foreach (var quota in quotas)
+            {
+                var own = usage.TryGetValue(quota.Key, out var used) ? used : null;
+                var isFixed = person is { Decided: true } && person.Quotas.ContainsKey(quota.Key);
+                values[quota.Key] = new MatQuotaReportValue(own?.Used ?? 0, isFixed ? person!.Quotas[quota.Key] : own?.Limit, isFixed, quota.Period);
+            }
+
+            return Results.Json(new MatQuotaReport(subject, values), json);
+        });
+
+        // 2.0: the bindings for a broker, GET /api/connections, the rows of the list widgets and the form of the Connections area.
+        MatConnectionEndpoints.Map(app, api);
 
         return api;
     }

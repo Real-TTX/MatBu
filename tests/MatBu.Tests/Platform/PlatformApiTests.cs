@@ -61,7 +61,11 @@ public sealed class PlatformApiTests(MatBuFactory site) : IClassFixture<MatBuFac
 
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var root = doc.RootElement;
-        Assert.Equal(1, root.GetProperty("contract").GetInt32());
+        Assert.Equal(2, root.GetProperty("contract").GetInt32());
+        // Contract 2: MatBu uses the sign-in of MatIdentity and the mail of MatSMTP, both optional (the Connections area lists them).
+        var consumes = root.GetProperty("consumes").EnumerateArray().ToDictionary(item => item.GetProperty("capability").GetString()!, item => item.GetProperty("optional").GetBoolean());
+        Assert.True(consumes["identity.oidc"]);
+        Assert.True(consumes["mail.smtp"]);
         var app = root.GetProperty("app");
         Assert.Equal("matbu", app.GetProperty("id").GetString());
         Assert.Equal("MatBu", app.GetProperty("name").GetString());

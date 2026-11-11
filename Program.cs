@@ -91,7 +91,13 @@ builder.Services.AddScoped(Biz.ForRequest);
 // The Mat platform contract (MatDesign docs/PLATFORM.md): /api, /api/health, /api/state, /api/configure, /api/actions with MAT_API_KEY,
 // and the optional sign-in through MatIdentity (MATIDENTITY_*). The package MatPlatform (a copy in MatPlatform/) serves the endpoints;
 // MatBuPlatform describes MatBu and supplies the values.
-var platform = builder.AddMatPlatform<MatBuPlatform>(o => MatBuPlatform.Describe(o, smtp));
+// The Connections area (Einstellungen → Verbindungen, <mat-connections />) keeps what an administrator entered by hand in /data/matplatform; only
+// administrators see and change it (MatBu's own session, through Biz).
+var platform = builder.AddMatPlatform<MatBuPlatform>(o => MatBuPlatform.Describe(o, smtp), options =>
+{
+    options.DataDirectory = dataPath;
+    options.ConnectionsAccess = http => Task.FromResult(http.RequestServices.GetRequiredService<Biz>().IsAdmin);
+});
 var authentication = builder.Services.AddAuthentication();
 if (platform.IdentityEnabled)
 {

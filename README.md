@@ -127,7 +127,8 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - `Pages/` – Razor Pages; sie lesen und ändern nichts selbst, sondern rufen den Business-Layer auf.
 - `Logic/` – der Business-Layer als statische Klassen (`BackupObjectLogic`, `UserLogic`, …) mit dem Kontext `Biz` (Store, angemeldeter Benutzer, Dienste). Jede Methode prüft die Berechtigung selbst (`RequireEditor`, `RequireAdmin`); Seiten und API teilen sich dieselben Regeln. Rollen: Administrator (alles), Operator (Jobs, Objects, Instanzen, Tags), Benutzer (nur lesen).
 - `Api/` – die Minimal-APIs (eigene API, Gateway zwischen Primary und Secondary, Monitoring).
-- `Controls/` und `Pages/Shared/_Toolbar`, `_Pager`, `_ActionBar`, `_Tabs`, `_Icons` – die gemeinsamen UI-Bausteine (Toolbar über jeder Liste, Seitenwahl direkt darunter, Aktionen links unten von positiv nach negativ, Tabs, Icons).
+- Die Oberfläche ist aus **MatUi** gebaut, dem Toolkit von MatDesign (eine Kopie unter `wwwroot/matui`; `scripts/update-matui.ps1` holt eine neuere aus MatDesign): Menü, Kopfzeile, Dialoge, Formulare, Tabellen, Icons, Hell/Dunkel. Was nur MatBu braucht, steht in `wwwroot/css/matbu.css` und `wwwroot/js/matbu.js`.
+- `Controls/` und `Pages/Shared/_Toolbar`, `_Pager`, `_ActionBar`, `_Tabs`, `_Flash`, `_FormErrors` – die gemeinsamen UI-Bausteine mit Codebasis (Toolbar mit Suche, Filter- und Sortier-Dialog über jeder Liste, Seitenwahl direkt darunter, Aktionen links unten von positiv nach negativ, Formular-Buttons Speichern · Zurück · Löschen, Tabs, Meldungen).
 - `Services/` – die Backup- und Transfer-Engine, `Data/` – SQLite (jede Tabelle mit `CreateDate`, `CreateUserId`, `UpdateDate`, `UpdateUserId`).
 - Logo in Detailstufen unter `wwwroot/img/logo/` (Mark, Logo hell/dunkel, Mono) sowie `wwwroot/favicon.svg` und `wwwroot/img/icon-maskable.svg`; die PNG-Icons rendert `tools/icons.js`.
 
@@ -235,7 +236,7 @@ Der Endpunkt antwortet mit `200 Healthy`, wenn alle Objects erreichbar sind, kei
 
 ## Plattform-API
 
-MatBu erfüllt den Plattform-Vertrag der Mat-Apps (MatDesign `docs/PLATFORM.md`, Paket MatPlatform 1.4.0 als Kopie in `MatPlatform/`). Mattiverse und andere Apps können MatBu darüber anzeigen, überwachen, einrichten und bedienen, ohne MatBu zu kennen.
+MatBu erfüllt den Plattform-Vertrag der Mat-Apps (MatDesign `docs/PLATFORM.md`, Vertrag 2, Paket MatPlatform 2.4.0 als Kopie in `MatPlatform/`). Mattiverse und andere Apps können MatBu darüber anzeigen, überwachen, einrichten und bedienen, ohne MatBu zu kennen. MatBu nutzt optional die Anmeldung über MatIdentity (`identity.oidc`) und die Mail über MatSMTP (`mail.smtp`); **Einstellungen → Verbindungen** zeigt beides, wie es eingerichtet ist (durch die Variablen eines Brokers wie Mattiverse oder von Hand) und nimmt Werte von Hand an (gespeichert in `/data/matplatform`, nur für Administratoren).
 
 | Endpunkt | Zweck | Zugang |
 | --- | --- | --- |
@@ -269,6 +270,7 @@ Ist `MATIDENTITY_AUTHORITY` gesetzt, leitet die Anmeldeseite direkt zu MatIdenti
 | `MATSMTP_PASSWORD` | leer | Passwort dieses Benutzers (Secret) |
 | `MATSMTP_FROM` | leer | Absender aller E-Mails von MatBu, z. B. `matbu@example.com`; leer = der eigene Absender |
 | `MATSMTP_TLS` | `none` | `none`, `starttls` oder `tls` (TLS ab dem ersten Byte); im Docker-Netz genügt `none` |
+| `MAT_FRAME_ANCESTORS` | leer (aus) | Ursprünge, die MatBu in einem Frame zeigen dürfen (z. B. `https://mattiverse.example.com`); Mattiverse setzt es für sein Fenster |
 
 Keine dieser Variablen ist erforderlich. Secondaries und der Worker-Container brauchen sie nicht.
 
