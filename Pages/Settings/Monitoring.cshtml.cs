@@ -7,7 +7,6 @@ namespace MatBu.Pages.Settings;
 public class MonitoringModel : AppPageModel
 {
     public string Token { get; private set; } = "";
-    public string? Message { get; private set; }
 
     public ActionBarModel Actions => new(
     [
@@ -20,6 +19,6 @@ public class MonitoringModel : AppPageModel
     public void OnPostRegenerate()
     {
         Token = SettingsLogic.RegenerateMonitoringToken(Biz);
-        Message = "Das Monitoring-Token wurde neu erzeugt. Alte Aufrufe sind sofort ungültig.";
+        TempData["Message"] = "Das Monitoring-Token wurde neu erzeugt. Alte Aufrufe sind sofort ungültig.";
     }
 }

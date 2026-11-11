@@ -41,6 +41,7 @@ public class EditModel : AppPageModel
     public IActionResult OnPost()
     {
         if (!TryRun(() => UserLogic.Save(Biz, Id, UserName, Role, Password))) return Page();
+        TempData["Message"] = "Benutzer gespeichert.";
         return RedirectToPage("/Users/Index");
     }
 
@@ -48,6 +49,7 @@ public class EditModel : AppPageModel
     {
         if (Id is null) return RedirectToPage("/Users/Index");
         if (!TryRun(() => UserLogic.Delete(Biz, Id.Value))) return Page();
+        TempData["Message"] = "Benutzer gelöscht.";
         return RedirectToPage("/Users/Index");
     }
 }

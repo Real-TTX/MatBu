@@ -8,7 +8,6 @@ namespace MatBu.Pages.Settings;
 public sealed class TransferModel : AppPageModel
 {
     [BindProperty] public TransferSettings Input { get; set; } = new();
-    public string? Message { get; private set; }
 
     public ActionBarModel Actions => new(
     [
@@ -23,7 +22,7 @@ public sealed class TransferModel : AppPageModel
     {
         if (TryRun(() => Input = SettingsLogic.SaveTransfer(Biz, Input)))
         {
-            Message = "Transfer-Einstellungen gespeichert. Neue Transfers und Prüfungen verwenden ab sofort diese Werte.";
+            TempData["Message"] = "Transfer-Einstellungen gespeichert. Neue Transfers und Prüfungen verwenden ab sofort diese Werte.";
         }
     }
 
@@ -32,7 +31,7 @@ public sealed class TransferModel : AppPageModel
         ModelState.Clear();
         if (TryRun(() => Input = SettingsLogic.ResetTransfer(Biz)))
         {
-            Message = "Auf Standardwerte zurückgesetzt.";
+            TempData["Message"] = "Auf Standardwerte zurückgesetzt.";
         }
     }
 }

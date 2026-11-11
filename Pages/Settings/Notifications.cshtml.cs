@@ -9,8 +9,6 @@ public sealed class NotificationsModel : AppPageModel
 {
     [BindProperty] public NotificationSettings Input { get; set; } = new();
     public bool HasStoredPassword { get; private set; }
-    public string? Message { get; private set; }
-    public bool MessageIsError { get; private set; }
     public IReadOnlyList<NotificationDeliveryRow> Deliveries { get; private set; } = [];
 
     /// <summary>True when the mail goes through MatSMTP: the server fields are shown disabled and nothing is saved for them.</summary>
@@ -53,7 +51,10 @@ public sealed class NotificationsModel : AppPageModel
         Deliveries = SettingsLogic.Deliveries(Biz);
     }
 
-    /// <summary>Shows the result; after a save the stored values (the password never comes back), after an error the form as it was sent.</summary>
+    /// <summary>
+    /// Shows the result (the layout shows it: a toast for success, an alert for an error); after a save the stored values (the password never
+    /// comes back), after an error the form as it was sent.
+    /// </summary>
     private void Show(string? message, bool error, bool reload)
     {
         var sent = Input;
@@ -69,7 +70,9 @@ public sealed class NotificationsModel : AppPageModel
             ModelState.Clear();
         }
 
-        Message = message;
-        MessageIsError = error;
+        if (!string.IsNullOrEmpty(message))
+        {
+            TempData[error ? "Error" : "Message"] = message;
+        }
     }
 }

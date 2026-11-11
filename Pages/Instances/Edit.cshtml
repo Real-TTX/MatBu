@@ -1,39 +1,53 @@
 @page
 @model MatBu.Pages.Instances.EditModel
-@{ ViewData["Title"] = Model.Id is null ? "Secondary erstellen" : Model.IsPrimary ? "Primary bearbeiten" : "Secondary bearbeiten"; }
+@{
+    ViewData["Title"] = Model.Id is null ? "Secondary erstellen" : Model.IsPrimary ? "Primary bearbeiten" : "Secondary bearbeiten";
+    ViewData["Sub"] = Model.IsPrimary
+        ? "Die lokale Installation, auf der MatBu läuft."
+        : "Eine Secondary verbindet sich ausgehend mit dieser Primary und braucht keinen eingehenden Port.";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Instanzen", Url.Page("/Instances/Index")) };
+}
 
-<div class="page-heading"><div><p class="eyebrow">Gateway</p><h1>@ViewData["Title"]</h1></div></div>
-<form method="post" class="panel form">
+<form method="post" class="mat-form" novalidate>
     <input type="hidden" asp-for="Id" />
-    <div asp-validation-summary="ModelOnly" class="validation-summary"></div>
-    <div class="form-grid">
-        <div class="field" style="grid-column:1/-1">
-            <label asp-for="Input.Name">Name</label>
-            <input asp-for="Input.Name" required placeholder="Standort B" />
-            <span asp-validation-for="Input.Name" class="field-error"></span>
+    <partial name="_FormErrors" />
+
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="server" /><h2 class="mat-card__title">Instanz</h2></div>
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.Name")">
+                    <label class="mat-label" asp-for="Input.Name">Name <span class="mat-req" aria-hidden="true">*</span></label>
+                    <input class="mat-input" asp-for="Input.Name" required placeholder="Standort B" data-msg-required="Bitte einen Namen eingeben." />
+                    <span class="mat-error" asp-validation-for="Input.Name"></span>
+                </div>
+                <div class="mat-field">
+                    <label class="mat-label" for="instance-role">Rolle</label>
+                    <input class="mat-input" id="instance-role" value="@(Model.IsPrimary ? "Primary · lokale Installation" : "Secondary · ausgehende Verbindung")" readonly />
+                    @if (Model.IsPrimary)
+                    {
+                        <span class="mat-hint">Die lokale Primary wird von MatBu verwaltet. Ihre Rolle kann nicht geändert werden.</span>
+                    }
+                </div>
+
+                @if (!Model.IsPrimary)
+                {
+                    <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.Endpoint")">
+                        <label class="mat-label" asp-for="Input.Endpoint">Von der Secondary erreichbare Primary-Adresse <span class="mat-req" aria-hidden="true">*</span></label>
+                        <input class="mat-input mat-mono" asp-for="Input.Endpoint" type="url" placeholder="https://backup.example.de" required autocapitalize="none" spellcheck="false" data-msg-required="Bitte die Adresse der Primary eingeben." data-msg-type="Bitte eine Adresse wie https://backup.example.de eingeben." />
+                        <span class="mat-hint">Im Internet die öffentliche HTTPS-Adresse der Primary verwenden. Die Secondary benötigt keinen eingehenden Port.</span>
+                        <span class="mat-error" asp-validation-for="Input.Endpoint"></span>
+                    </div>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check">
+                            <input asp-for="Input.Enabled" />
+                            <span class="mat-check__text"><strong>Aktiviert</strong><small class="mat-muted">Eine deaktivierte Secondary kann sich nicht bei der Primary anmelden.</small></span>
+                        </label>
+                    </div>
+                }
+            </div>
         </div>
-        @if (Model.IsPrimary)
-        {
-            <div class="field" style="grid-column:1/-1">
-                <label>Rolle</label>
-                <input value="Primary · lokale Installation" readonly />
-                <small>Die lokale Primary wird von MatBu verwaltet. Ihre Rolle kann nicht geändert werden.</small>
-            </div>
-        }
-        else
-        {
-            <div class="field" style="grid-column:1/-1">
-                <label>Rolle</label>
-                <input value="Secondary · ausgehende Verbindung" readonly />
-            </div>
-            <div class="field" style="grid-column:1/-1">
-                <label asp-for="Input.Endpoint">Von der Secondary erreichbare Primary-Adresse</label>
-                <input asp-for="Input.Endpoint" type="url" placeholder="https://backup.example.de" required />
-                <span asp-validation-for="Input.Endpoint" class="field-error"></span>
-                <small>Im Internet die öffentliche HTTPS-Adresse der Primary verwenden. Die Secondary benötigt keinen eingehenden Port.</small>
-            </div>
-            <div class="field"><label><input asp-for="Input.Enabled" /> Aktiviert</label></div>
-        }
-    </div>
+    </section>
+
     <partial name="_ActionBar" model="Model.Actions" />
 </form>

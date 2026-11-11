@@ -8,7 +8,6 @@ namespace MatBu.Pages.Settings;
 public sealed class GeneralModel : AppPageModel
 {
     [BindProperty] public GeneralSettings Input { get; set; } = new();
-    public string? Message { get; private set; }
     public IReadOnlyList<TimeZoneChoice> TimeZones { get; private set; } = [];
     public TimeZoneState InForce { get; private set; } = new("", "");
 
@@ -24,7 +23,7 @@ public sealed class GeneralModel : AppPageModel
     {
         if (TryRun(() => Input = SettingsLogic.SaveGeneral(Biz, Input)))
         {
-            Message = "Zeitzone gespeichert. Der Zeitplan verwendet ab sofort diese Zeitzone.";
+            TempData["Message"] = "Zeitzone gespeichert. Der Zeitplan verwendet ab sofort diese Zeitzone.";
         }
 
         LoadView();
