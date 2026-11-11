@@ -14,10 +14,7 @@
         <section class="mat-card mat-col-12 mat-col-lg-6">
             <div class="mat-card__head"><icon name="layers" /><h2 class="mat-card__title">Cache &amp; Backpressure</h2><span class="mat-tag mat-ms-auto">Sekundär</span></div>
             <div class="mat-card__body mat-stack">
-                <div class="mat-setting">
-                    <label class="mat-setting__text" for="Input_SparseCacheEnabled"><strong>Sparse-Cache</strong><small>Bereits übertragene Cache-Bereiche werden per Hole-Punch freigegeben, und der Archiv-Aufbau wird gedrosselt, damit der Cache nicht schneller wächst als übertragen wird.</small></label>
-                    <label class="mat-switch mat-switch--bare"><input asp-for="Input.SparseCacheEnabled" /><span class="mat-switch__track"></span><span class="mat-sr-only">Sparse-Cache</span></label>
-                </div>
+                <label class="mat-check"><input asp-for="Input.SparseCacheEnabled" /><span class="mat-check__text"><strong>Sparse-Cache</strong><small class="mat-muted">Bereits übertragene Cache-Bereiche werden per Hole-Punch freigegeben, und der Archiv-Aufbau wird gedrosselt, damit der Cache nicht schneller wächst als übertragen wird.</small></span></label>
                 <div class="mat-form__grid">
                     <div class="mat-field @Ui.Invalid(ViewData, "Input.BacklogHighMiB")">
                         <label class="mat-label" asp-for="Input.BacklogHighMiB">Backpressure-Stopp (MiB)</label>
@@ -81,10 +78,7 @@
         <section class="mat-card mat-col-12 mat-col-lg-6">
             <div class="mat-card__head"><icon name="network" /><h2 class="mat-card__title">SMB-Streaming</h2><span class="mat-tag mat-ms-auto">Ziel</span></div>
             <div class="mat-card__body">
-                <div class="mat-setting">
-                    <label class="mat-setting__text" for="Input_SmbStreamingEnabled"><strong>Direkt auf die Freigabe schreiben</strong><small>Große Archive gehen per SMBLibrary direkt (offset-adressiert) auf die SMB-Freigabe, ohne sie vorher vollständig lokal zwischenzuspeichern. Ausgeschaltet nutzt MatBu den alten Weg über den smbclient-Cache.</small></label>
-                    <label class="mat-switch mat-switch--bare"><input asp-for="Input.SmbStreamingEnabled" /><span class="mat-switch__track"></span><span class="mat-sr-only">SMB-Streaming</span></label>
-                </div>
+                <label class="mat-check"><input asp-for="Input.SmbStreamingEnabled" /><span class="mat-check__text"><strong>Direkt auf die Freigabe schreiben</strong><small class="mat-muted">Große Archive gehen per SMBLibrary direkt (offset-adressiert) auf die SMB-Freigabe, ohne sie vorher vollständig lokal zwischenzuspeichern. Ausgeschaltet nutzt MatBu den alten Weg über den smbclient-Cache.</small></span></label>
             </div>
         </section>
     </div>

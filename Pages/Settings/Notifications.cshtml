@@ -12,25 +12,16 @@
 
     <section class="mat-card">
         <div class="mat-card__head"><icon name="bell" /><h2 class="mat-card__title">Wann benachrichtigen?</h2></div>
-        <div class="mat-card__body">
-            <div class="mat-setting">
-                <label class="mat-setting__text" for="Input_NotifyOnFailure"><strong>Fehlgeschlagene Jobs</strong><small>Nach dem endgültigen Fehler eines Backup- oder Restore-Jobs.</small></label>
-                <label class="mat-switch mat-switch--bare"><input asp-for="Input.NotifyOnFailure" /><span class="mat-switch__track"></span><span class="mat-sr-only">Fehlgeschlagene Jobs</span></label>
-            </div>
-            <div class="mat-setting">
-                <label class="mat-setting__text" for="Input_NotifyOnSuccess"><strong>Erfolgreiche Jobs</strong><small>Nach einem erfolgreich abgeschlossenen Backup oder Restore.</small></label>
-                <label class="mat-switch mat-switch--bare"><input asp-for="Input.NotifyOnSuccess" /><span class="mat-switch__track"></span><span class="mat-sr-only">Erfolgreiche Jobs</span></label>
-            </div>
+        <div class="mat-card__body mat-stack mat-stack--sm">
+            <label class="mat-check"><input asp-for="Input.NotifyOnFailure" /><span class="mat-check__text"><strong>Fehlgeschlagene Jobs</strong><small class="mat-muted">Nach dem endgültigen Fehler eines Backup- oder Restore-Jobs.</small></span></label>
+            <label class="mat-check"><input asp-for="Input.NotifyOnSuccess" /><span class="mat-check__text"><strong>Erfolgreiche Jobs</strong><small class="mat-muted">Nach einem erfolgreich abgeschlossenen Backup oder Restore.</small></span></label>
         </div>
     </section>
 
     <section class="mat-card">
         <div class="mat-card__head"><icon name="link" /><h2 class="mat-card__title">Webhook</h2></div>
         <div class="mat-card__body mat-stack">
-            <div class="mat-setting">
-                <label class="mat-setting__text" for="Input_WebhookEnabled"><strong>Webhook aktiv</strong><small>MatBu sendet JSON mit Status, Job, Route, Größen und Fehlermeldung.</small></label>
-                <label class="mat-switch mat-switch--bare"><input asp-for="Input.WebhookEnabled" /><span class="mat-switch__track"></span><span class="mat-sr-only">Webhook aktiv</span></label>
-            </div>
+            <label class="mat-check"><input asp-for="Input.WebhookEnabled" /><span class="mat-check__text"><strong>Webhook aktiv</strong><small class="mat-muted">MatBu sendet JSON mit Status, Job, Route, Größen und Fehlermeldung.</small></span></label>
             <div class="mat-form__grid">
                 <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.WebhookUrl")">
                     <label class="mat-label" asp-for="Input.WebhookUrl">Webhook-URL</label>
@@ -47,10 +38,7 @@
     <section class="mat-card">
         <div class="mat-card__head"><icon name="mail" /><h2 class="mat-card__title">E-Mail / SMTP</h2></div>
         <div class="mat-card__body mat-stack">
-            <div class="mat-setting">
-                <label class="mat-setting__text" for="Input_EmailEnabled"><strong>E-Mail aktiv</strong><small>Benachrichtigungen gehen per E-Mail an die Empfänger unten.</small></label>
-                <label class="mat-switch mat-switch--bare"><input asp-for="Input.EmailEnabled" /><span class="mat-switch__track"></span><span class="mat-sr-only">E-Mail aktiv</span></label>
-            </div>
+            <label class="mat-check"><input asp-for="Input.EmailEnabled" /><span class="mat-check__text"><strong>E-Mail aktiv</strong><small class="mat-muted">Benachrichtigungen gehen per E-Mail an die Empfänger unten.</small></span></label>
             @if (Model.SmtpFixed)
             {
                 <div class="mat-alert mat-alert--info"><icon name="server" /><div class="mat-alert__body" id="smtp-fixed">@Model.SmtpFixedText</div></div>
