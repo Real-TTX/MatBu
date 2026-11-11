@@ -49,19 +49,4 @@ public class IndexModel : AppPageModel
         var status = Enum.TryParse<InstanceStatus>(StatusFilter, out var parsedStatus) ? parsedStatus : (InstanceStatus?)null;
         List = PagedList<InstanceRow>.Create(InstanceLogic.List(Biz, Search, role, status, Sort), PageNumber);
     }
-
-    public IActionResult OnPostDelete(long id)
-    {
-        try
-        {
-            InstanceLogic.Delete(Biz, id);
-            TempData["Message"] = "Instanz gelöscht.";
-        }
-        catch (BizException exception)
-        {
-            TempData["Error"] = exception.Message;
-        }
-
-        return RedirectToPage();
-    }
 }

@@ -51,12 +51,6 @@
                             <td class="mat-table__cell-actions">
                                 <div class="mat-table__actions">
                                     <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Users/Edit" asp-route-id="@item.Id" aria-label="@item.UserName bearbeiten" data-tip="Bearbeiten"><icon name="edit" /></a>
-                                    @if (item.Id != Model.CurrentUser?.Id)
-                                    {
-                                        <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id">
-                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@item.UserName löschen" data-tip="Löschen" data-confirm="Benutzer „@item.UserName“ wirklich löschen?" data-confirm-ok="Löschen" data-confirm-danger><icon name="trash" /></button>
-                                        </form>
-                                    }
                                 </div>
                             </td>
                         </tr>

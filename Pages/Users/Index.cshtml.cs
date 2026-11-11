@@ -44,19 +44,4 @@ public class IndexModel : AppPageModel
         var role = Enum.TryParse<UserRole>(RoleFilter, out var parsed) ? parsed : (UserRole?)null;
         List = PagedList<UserRow>.Create(UserLogic.List(Biz, Search, role, Sort), PageNumber);
     }
-
-    public IActionResult OnPostDelete(long id)
-    {
-        try
-        {
-            UserLogic.Delete(Biz, id);
-            TempData["Message"] = "Benutzer gelöscht.";
-        }
-        catch (BizException exception)
-        {
-            TempData["Error"] = exception.Message;
-        }
-
-        return RedirectToPage();
-    }
 }

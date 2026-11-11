@@ -1,4 +1,4 @@
-@* The areas of the settings as link tabs (shared tabs control): the same bar on each of the four pages. *@
+@* The areas of the settings as link tabs (shared tabs control): the same bar on each page of the settings. *@
 @model string
 @{
     var tabs = new MatBu.Controls.TabsModel
@@ -12,6 +12,7 @@
             new MatBu.Controls.TabItem("transfer", "Transfer & Speicher", "sliders") { Url = Url.Page("/Settings/Transfer") },
             new MatBu.Controls.TabItem("notifications", "Benachrichtigungen", "bell") { Url = Url.Page("/Settings/Notifications") },
             new MatBu.Controls.TabItem("monitoring", "Monitoring API", "activity") { Url = Url.Page("/Settings/Monitoring") },
+            new MatBu.Controls.TabItem("connections", "Verbindungen", "plug") { Url = Url.Page("/Settings/Connections") },
         ],
     };
 }

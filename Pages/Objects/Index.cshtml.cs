@@ -45,19 +45,4 @@ public class IndexModel : AppPageModel
         var kind = Enum.TryParse<ObjectKind>(KindFilter, out var parsed) ? parsed : (ObjectKind?)null;
         List = PagedList<BackupObjectRow>.Create(BackupObjectLogic.List(Biz, Search, kind, Sort), PageNumber);
     }
-
-    public IActionResult OnPostDelete(long id)
-    {
-        try
-        {
-            BackupObjectLogic.Delete(Biz, id);
-            TempData["Message"] = "Object gelöscht.";
-        }
-        catch (BizException exception)
-        {
-            TempData["Error"] = exception.Message;
-        }
-
-        return RedirectToPage();
-    }
 }

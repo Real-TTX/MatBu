@@ -92,9 +92,6 @@
                                 <td class="mat-table__cell-actions">
                                     <div class="mat-table__actions">
                                         <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten und testen" data-tip="Bearbeiten"><icon name="edit" /></a>
-                                        <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id">
-                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@item.Name löschen" data-tip="Löschen" data-confirm="Object „@item.Name“ wirklich löschen?" data-confirm-ok="Löschen" data-confirm-danger><icon name="trash" /></button>
-                                        </form>
                                     </div>
                                 </td>
                             }

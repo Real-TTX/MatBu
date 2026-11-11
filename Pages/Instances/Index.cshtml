@@ -88,12 +88,6 @@
                                             <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Instances/Setup" asp-route-id="@item.Id" aria-label="@item.Name einrichten: Setup und Compose" data-tip="Setup &amp; Compose"><icon name="terminal" /></a>
                                         }
                                         <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Instances/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten" data-tip="Bearbeiten"><icon name="edit" /></a>
-                                        @if (item.Id != InstanceLogic.PrimaryId)
-                                        {
-                                            <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id">
-                                                <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@item.Name löschen" data-tip="Löschen" data-confirm="Instanz „@item.Name“ wirklich löschen?" data-confirm-ok="Löschen" data-confirm-danger><icon name="trash" /></button>
-                                            </form>
-                                        }
                                     </div>
                                 </td>
                             }

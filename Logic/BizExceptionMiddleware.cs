@@ -45,9 +45,12 @@ public sealed class BizExceptionMiddleware(RequestDelegate next)
 
     private static string ForbiddenPage(string message) =>
         $"""
-        <!DOCTYPE html><html lang="de"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <title>Keine Berechtigung · MatBu</title><link rel="stylesheet" href="/styles.css" /></head>
-        <body><div class="login-page"><div class="login-card"><p class="eyebrow">MatBu</p><h1>Keine Berechtigung</h1>
-        <p class="login-copy">{System.Net.WebUtility.HtmlEncode(message)}</p><a class="button primary" href="/">Zum Dashboard</a></div></div></body></html>
+        <!DOCTYPE html><html lang="de" data-app="matbu" data-density="compact"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#0b7f8a" /><title>Keine Berechtigung · MatBu</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+        <script src="/matui/matui.boot.js"></script><link rel="stylesheet" href="/matui/matui.css" /></head>
+        <body><main class="mat-auth" id="main"><div class="mat-auth__card"><div class="mat-auth__brand">
+        <span class="mat-logo mat-logo--lg" role="img" aria-label="MatBu"><img src="/img/logo/matbu-mark.svg" alt="" /></span><h1>Keine Berechtigung</h1>
+        <p class="mat-muted">{System.Net.WebUtility.HtmlEncode(message)}</p></div>
+        <a class="mat-btn mat-btn--primary mat-btn--block" href="/">Zum Dashboard</a></div></main></body></html>
         """;
 }
