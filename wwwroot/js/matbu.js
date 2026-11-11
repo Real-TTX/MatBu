@@ -14,5 +14,13 @@
   const firstError = document.querySelector('.mat-tabpanel .mat-field.is-invalid, .mat-tabpanel .input-validation-error, .mat-tabpanel .mat-error:not(:empty)');
   if (firstError) showPanelOf(firstError);
 
-  document.addEventListener('invalid', event => showPanelOf(event.target), true);
+  // The check sends 'invalid' for every wrong field, in the order of the form, and then focuses the first: only its panel is opened, so the
+  // focus lands on a field that is shown.
+  let opened = false;
+  document.addEventListener('invalid', event => {
+    if (opened) return;
+    opened = true;
+    setTimeout(() => { opened = false; });
+    showPanelOf(event.target);
+  }, true);
 })();

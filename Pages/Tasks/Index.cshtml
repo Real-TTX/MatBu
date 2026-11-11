@@ -2,78 +2,148 @@
 @model MatBu.Pages.Tasks.IndexModel
 @{
     ViewData["Title"] = "Jobs";
+    ViewData["Sub"] = "Backup-Wege, Zeitpläne, Versionen und Aufbewahrung verwalten.";
 }
-
-<div class="page-heading">
-    <div><p class="eyebrow">Backup-Planung</p><h1>Jobs</h1><p>Backup-Wege, Zeitpläne, Versionen und Retention verwalten.</p></div>
-</div>
 
 <partial name="_JobTabs" />
 
-@if (TempData["TaskError"] is string taskError) { <div class="test-result error">@taskError</div> }
-@if (TempData["TaskSuccess"] is string taskSuccess) { <div class="test-result success">@taskSuccess</div> }
+<div class="mat-list">
+    <partial name="_Toolbar" model="Model.Toolbar" />
 
-<partial name="_Toolbar" model="Model.Toolbar" />
-
-<div class="panel compact-list-panel">
-    <table class="data-table compact-table task-table">
-        <colgroup><col style="width:23%" /><col style="width:33%" /><col style="width:30%" /><col style="width:14%" /></colgroup>
-        <thead><tr><th>Job &amp; Plan</th><th>Backup-Weg</th><th>Zustand &amp; Speicher</th><th class="action-cell">Aktionen</th></tr></thead>
-        <tbody>
-        @foreach (var row in Model.List.Items)
+    @if (Model.List.Items.Count == 0)
+    {
+        if (Model.Filtered)
         {
-            var task = row.Task;
-            <tr>
-                <td>
-                    <div class="cell-stack">
-                        <strong class="cell-primary">@task.Name</strong>
-                        @if (row.Labels.Count > 0)
-                        {
-                            <div class="job-tags">@foreach (var label in row.Labels) { <span class="job-tag" style="--tag-color:@label.Color">@label.Name</span> }</div>
-                        }
-                        <small class="cell-meta">@row.MethodSummary · @row.ScheduleText · Aufbewahrung @task.Retention</small>
-                    </div>
-                </td>
-                <td>
-                    <div class="cell-stack">
-                        <div class="route-compact"><span>@row.SourceName</span><icon name="arrow-right" /><span>@row.TargetName</span></div>
-                        <small class="cell-meta">@row.SourceInstanceName → @row.TargetInstanceName</small>
-                    </div>
-                </td>
-                <td>
-                    <div class="cell-stack">
-                        <div class="cell-status" title="@(task.LastRun is null ? "Noch kein Lauf" : $"Letzter Lauf {task.LastRun.Value.ToLocalTime():dd.MM.yy HH:mm}")"><span class="status @(task.State == "Fehler" ? "offline" : task.State is "Geplant" or "Wartet auf Wiederholung" ? "warning" : "")">@task.State</span><span class="cell-meta">@(row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</span></div>
-                        <small class="cell-meta">@(task.NextRetryDate is not null ? $"Nächster Retry {task.NextRetryDate.Value.ToLocalTime():dd.MM.yy HH:mm:ss}" : task.Enabled && task.NextRunDate is not null ? $"Nächster Lauf {task.NextRunDate.Value.ToLocalTime():dd.MM.yy HH:mm}" : "Keine automatische Ausführung")</small>
-                        <small class="cell-meta" title="Aktuelle Backupgröße und belegter Speicher inklusive Versionen">@(row.Storage.HasBackup ? $"Aktuell {FormatBytes(row.Storage.CurrentBytes)} · mit Versionen {FormatBytes(row.Storage.TotalWithVersionsBytes)}" : "Noch keine Backupgröße")</small>
-                    </div>
-                </td>
-                <td class="action-cell">
-                    <div class="row-actions">
-                        @if (Model.CanEdit)
-                        {
-                            <form method="post" asp-page-handler="Run" asp-all-route-data="Model.RowRoute(task.Id)"><button class="icon-action primary" type="submit" title="Jetzt ausführen" aria-label="@task.Name jetzt ausführen"><icon name="play" /></button></form>
-                        }
-                        @if (row.HasExplorer)
-                        {
-                            <a class="icon-action" asp-page="/Restore/Explorer" asp-route-taskId="@task.Id" title="Datei-Explorer" aria-label="Datei-Explorer für @task.Name öffnen"><icon name="folder" /></a>
-                        }
-                        @if (Model.CanEdit)
-                        {
-                            <a class="icon-action" asp-page="/Tasks/Edit" asp-route-id="@task.Id" title="Bearbeiten" aria-label="@task.Name bearbeiten"><icon name="edit" /></a>
-                            <form class="destructive-action" method="post" asp-page-handler="Delete" asp-all-route-data="Model.RowRoute(task.Id)" onsubmit="return confirm('Job wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@task.Name löschen"><icon name="trash" /></button></form>
-                        }
-                    </div>
-                </td>
-            </tr>
+            <div class="mat-empty">
+                <span class="mat-empty__icon">@Ui.Icon("search")</span>
+                <div class="mat-empty__title">Keine Jobs gefunden</div>
+                <p>Ändere die Suche oder die Filter, oder setze sie zurück.</p>
+                <a class="mat-btn mat-btn--secondary" href="@Model.Toolbar.Action">@Ui.Icon("refresh")<span>Filter zurücksetzen</span></a>
+            </div>
         }
-        @if (Model.List.Items.Count == 0) { <tr><td colspan="4"><div class="empty">Keine Jobs für diesen Filter gefunden.</div></td></tr> }
-        </tbody>
-    </table>
+        else
+        {
+            <div class="mat-empty @(Model.CanEdit ? "mat-empty--first" : null)">
+                <span class="mat-empty__icon">@Ui.Icon("list-checks")</span>
+                <div class="mat-empty__title">Noch keine Jobs</div>
+                <p>Ein Job sichert ein Quell-Object nach Zeitplan in ein Ziel.</p>
+                @if (Model.CanEdit)
+                {
+                    <a class="mat-btn mat-btn--primary" asp-page="/Tasks/Edit">@Ui.Icon("plus")<span>Job erstellen</span></a>
+                }
+            </div>
+        }
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Jobs</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Job</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Backup-Weg</th>
+                        <th scope="col">Zeitplan</th>
+                        <th scope="col" class="mat-num mat-hide-sm">Speicher</th>
+                        <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in Model.List.Items)
+                    {
+                        var task = row.Task;
+                        <tr>
+                            <td data-label="Job" class="mat-table__primary">
+                                <div class="mat-table__name">
+                                    <span>
+                                        @if (Model.CanEdit)
+                                        {
+                                            <a asp-page="/Tasks/Edit" asp-route-id="@task.Id">@task.Name</a>
+                                        }
+                                        else
+                                        {
+                                            @task.Name
+                                        }
+                                        <small>@row.MethodSummary · Aufbewahrung @task.Retention</small>
+                                    </span>
+                                </div>
+                                @if (row.Labels.Count > 0)
+                                {
+                                    <div class="mat-row mat-gap-1 mat-mt-1">
+                                        @foreach (var label in row.Labels)
+                                        {
+                                            <span class="mat-tag" data-colour="@label.Color">@label.Name</span>
+                                        }
+                                    </div>
+                                }
+                            </td>
+                            <td data-label="Status">
+                                <span class="mat-pill @StateTone(task.State)" title="@(task.LastRun is null ? "Noch kein Lauf" : $"Letzter Lauf {task.LastRun.Value.ToLocalTime():dd.MM.yy HH:mm}")">@task.State</span>
+                                <small class="mat-muted mat-d-block mat-mt-1">@(row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</small>
+                            </td>
+                            <td data-label="Backup-Weg">
+                                <span><span class="mat-nowrap">@row.SourceName</span> @Ui.Icon("arrow-right") <span class="mat-nowrap">@row.TargetName</span></span>
+                                <small class="mat-muted mat-d-block">@row.SourceInstanceName → @row.TargetInstanceName</small>
+                            </td>
+                            <td data-label="Zeitplan">
+                                <span>@row.ScheduleText</span>
+                                <small class="mat-muted mat-d-block mat-nowrap">@(task.NextRetryDate is not null ? $"Nächster Retry {task.NextRetryDate.Value.ToLocalTime():dd.MM.yy HH:mm:ss}" : task.Enabled && task.NextRunDate is not null ? $"Nächster Lauf {task.NextRunDate.Value.ToLocalTime():dd.MM.yy HH:mm}" : "Keine automatische Ausführung")</small>
+                            </td>
+                            <td data-label="Speicher" class="mat-num mat-hide-sm" title="Aktuelle Backupgröße und belegter Speicher inklusive Versionen">
+                                @if (row.Storage.HasBackup)
+                                {
+                                    <span class="mat-mono">@FormatBytes(row.Storage.CurrentBytes)</span>
+                                    <small class="mat-muted mat-d-block mat-nowrap">mit Versionen <span class="mat-mono">@FormatBytes(row.Storage.TotalWithVersionsBytes)</span></small>
+                                }
+                                else
+                                {
+                                    <span class="mat-muted" aria-hidden="true">–</span><span class="mat-sr-only">Noch keine Backupgröße</span>
+                                }
+                            </td>
+                            <td class="mat-table__cell-actions">
+                                <div class="mat-table__actions">
+                                    @if (Model.CanEdit)
+                                    {
+                                        <form method="post" asp-page-handler="Run" asp-all-route-data="Model.RowRoute(task.Id)">
+                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@task.Name jetzt ausführen" data-tip="Jetzt ausführen">@Ui.Icon("play")</button>
+                                        </form>
+                                    }
+                                    @if (row.HasExplorer)
+                                    {
+                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Restore/Explorer" asp-route-taskId="@task.Id" aria-label="Datei-Explorer für @task.Name öffnen" data-tip="Dateien">@Ui.Icon("folder")</a>
+                                    }
+                                    @if (Model.CanEdit)
+                                    {
+                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Tasks/Edit" asp-route-id="@task.Id" aria-label="@task.Name bearbeiten" data-tip="Bearbeiten">@Ui.Icon("edit")</a>
+                                        <form method="post" asp-page-handler="Delete" asp-all-route-data="Model.RowRoute(task.Id)">
+                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@task.Name löschen" data-tip="Löschen" data-confirm="Job „@task.Name“ wirklich löschen?" data-confirm-title="Job löschen" data-confirm-ok="Löschen" data-confirm-danger>@Ui.Icon("trash")</button>
+                                        </form>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_Pager" model="Model.Pager" />
+    <partial name="_ActionBar" model="Model.Actions" />
 </div>
-<partial name="_Pager" model="Model.Pager" />
-<partial name="_ActionBar" model="Model.Actions" />
 
 @functions {
+    /// <summary>The tone of the pill of a job's state: an error is red, waiting is amber, a run is busy, ready and saved are green.</summary>
+    private static string StateTone(string state) => state switch
+    {
+        "Fehler" => "mat-pill--error",
+        "Geplant" or "Wartet auf Wiederholung" => "mat-pill--warn",
+        "Läuft" => "mat-pill--info mat-pill--busy",
+        "Bereit" or "Gesichert" => "mat-pill--ok",
+        _ => "",
+    };
+
     private static string FormatBytes(long bytes) => bytes switch
     {
         >= 1024L * 1024 * 1024 * 1024 => $"{bytes / 1024d / 1024d / 1024d / 1024d:0.##} TiB",

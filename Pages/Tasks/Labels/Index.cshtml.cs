@@ -14,6 +14,8 @@ public class IndexModel : AppPageModel
 
     public ToolbarModel Toolbar => new()
     {
+        Id = "tags",
+        Info = List.TotalItems == 1 ? "1 Tag" : $"{List.TotalItems} Tags",
         Action = Url.Page("/Tasks/Labels/Index")!,
         Label = "Tags",
         Search = Search,
@@ -26,7 +28,10 @@ public class IndexModel : AppPageModel
     [
         CanEdit ? ActionItem.Create("Tag erstellen", Url.Page("/Tasks/Labels/Edit")!) : null,
         ActionItem.Back(Url.Page("/Tasks/Index")!, "Zurück zu Jobs"),
-    ]);
+    ])
+    {
+        UnderList = true,
+    };
 
     public void OnGet() => List = PagedList<JobLabelRow>.Create(JobLabelLogic.List(Biz, Search), PageNumber);
 
@@ -36,11 +41,11 @@ public class IndexModel : AppPageModel
         {
             var name = JobLabelLogic.Get(Biz, id)?.Label.Name;
             JobLabelLogic.Delete(Biz, id);
-            TempData["LabelSuccess"] = $"Tag „{name}“ wurde gelöscht.";
+            TempData["Message"] = $"Tag „{name}“ wurde gelöscht.";
         }
         catch (BizException exception)
         {
-            TempData["LabelError"] = exception.Message;
+            TempData["Error"] = exception.Message;
         }
 
         return RedirectToPage();

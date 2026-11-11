@@ -7,3 +7,7 @@
 
 /* A message after a redirect (_Flash) stands above the content of the page. */
 .matbu-flash { margin-bottom: var(--mat-space-4, 16px); }
+
+/* ---- Jobs (Pages/Tasks) ---- */
+/* The days of a weekly schedule: toggle buttons of one width, so the row reads as a week. */
+.matbu-weekdays > .mat-btn { min-width: 3.25rem; }
