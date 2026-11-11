@@ -40,6 +40,7 @@ public class EditModel : AppPageModel
     public IActionResult OnPost()
     {
         if (!Save()) return Page();
+        TempData["Message"] = "Object gespeichert.";
         return RedirectToPage("/Objects/Index");
     }
 
@@ -47,7 +48,8 @@ public class EditModel : AppPageModel
     {
         if (!Save()) return Page();
         var result = await BackupObjectLogic.TestAsync(Biz, Id!.Value, cancellationToken);
-        if (result is not null) TempData["Message"] = $"{result.Message} ({result.DurationMs} ms)";
+        // A passed test is a toast that goes by itself, a failed one an alert that stays (the layout shows both, _Flash).
+        if (result is not null) TempData[result.Success ? "Message" : "Error"] = $"{result.Message} ({result.DurationMs} ms)";
         return RedirectToPage("/Objects/Edit", new { id = Id });
     }
 
@@ -60,6 +62,7 @@ public class EditModel : AppPageModel
             return Page();
         }
 
+        TempData["Message"] = "Object gelöscht.";
         return RedirectToPage("/Objects/Index");
     }
 

@@ -17,13 +17,15 @@ public class IndexModel : AppPageModel
 
     public ToolbarModel Toolbar => new()
     {
+        Id = "objects",
+        Info = List.TotalItems == 1 ? "1 Object" : $"{List.TotalItems} Objects",
         Action = Url.Page("/Objects/Index")!,
         Label = "Objects",
         Search = Search,
         SearchPlaceholder = "Objects oder Pfade durchsuchen …",
         Filters =
         [
-            new ToolbarFilter("KindFilter", "Alle Typen", Enum.GetValues<ObjectKind>().Select(kind => new ToolbarOption(kind.ToString(), BackupObjectLogic.KindLabel(kind))).ToList(), KindFilter),
+            new ToolbarFilter("KindFilter", "Alle Typen", Enum.GetValues<ObjectKind>().Select(kind => new ToolbarOption(kind.ToString(), BackupObjectLogic.KindLabel(kind))).ToList(), KindFilter) { Label = "Typ" },
         ],
         SortOptions = [new("name", "Name"), new("updated", "Zuletzt geändert")],
         Sort = Sort,
@@ -36,7 +38,7 @@ public class IndexModel : AppPageModel
         ["Sort"] = Sort,
     });
 
-    public ActionBarModel Actions => new([CanEdit ? ActionItem.Create("Object erstellen", Url.Page("/Objects/Edit")!) : null]);
+    public ActionBarModel Actions => new([CanEdit ? ActionItem.Create("Object erstellen", Url.Page("/Objects/Edit")!) : null]) { UnderList = true };
 
     public void OnGet()
     {
@@ -49,10 +51,11 @@ public class IndexModel : AppPageModel
         try
         {
             BackupObjectLogic.Delete(Biz, id);
+            TempData["Message"] = "Object gelöscht.";
         }
         catch (BizException exception)
         {
-            TempData["ObjectError"] = exception.Message;
+            TempData["Error"] = exception.Message;
         }
 
         return RedirectToPage();

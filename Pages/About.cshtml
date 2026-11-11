@@ -1,42 +1,62 @@
 @page
 @model MatBu.Pages.AboutModel
 @using MatBu.Logic
-@{ ViewData["Title"] = "Über MatBu"; }
+@inject Toolkit Toolkit
+@{
+    ViewData["Title"] = "Über MatBu";
+    ViewData["Sub"] = "Version, Kanal und Aufbau dieser Installation.";
+    var release = Model.Info.Channel == "release";
+}
 
-<div class="page-heading">
-    <div><p class="eyebrow">System</p><h1>Über MatBu</h1><p>Backup &amp; Sync für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox.</p></div>
-</div>
+<section class="mat-card">
+    <div class="mat-card__body">
+        <div class="mat-row mat-flex-nowrap mat-items-start">
+            @Ui.Logo("xl")
+            <div class="mat-stack mat-stack--sm mat-flex-fill">
+                <h2 class="mat-card__title">@Ui.App.Name <span class="mat-muted">· @Ui.App.Tagline</span></h2>
+                <p>Backup &amp; Sync für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox. MatBu sichert Quellen auf Ziele – lokal oder über Secondary-Instanzen, die sich ausgehend mit ihrer Primary verbinden – als Full-, inkrementelle, differentielle oder Reverse-Incremental-Backups mit SHA-256-Prüfung.</p>
+                <div class="mat-row"><span class="mat-pill @(release ? "mat-pill--ok" : "mat-pill--warn")">@SystemLogic.ChannelLabel(Model.Info.Channel)</span><span class="mat-mono mat-muted">@Model.Info.Version</span></div>
+            </div>
+        </div>
+    </div>
+</section>
 
-<div class="about-grid">
-    <section class="panel about-brand">
-        <img class="about-logo about-logo-light" src="~/img/logo/matbu-logo.svg" alt="MatBu – Backup &amp; Sync" width="270" height="96" />
-        <img class="about-logo about-logo-dark" src="~/img/logo/matbu-logo-dark.svg" alt="MatBu – Backup &amp; Sync" width="270" height="96" />
-        <p>MatBu sichert Quellen auf Ziele – lokal oder über Secondary-Instanzen, die sich ausgehend mit ihrer Primary verbinden – als Full-, inkrementelle, differentielle oder Reverse-Incremental-Backups mit SHA-256-Prüfung.</p>
-        <span class="status @(Model.Info.Channel == "release" ? "" : "warning")">@SystemLogic.ChannelLabel(Model.Info.Channel)</span>
+<div class="mat-cols">
+    <section class="mat-card mat-col-12 mat-col-lg-6">
+        <div class="mat-card__head"><icon name="info" /><h2 class="mat-card__title">Diese Installation</h2></div>
+        <div class="mat-card__body">
+            <dl class="mat-kv">
+                <dt>Version</dt><dd class="mat-mono">@Model.Info.Version</dd>
+                <dt>Kanal</dt><dd>@SystemLogic.ChannelLabel(Model.Info.Channel)</dd>
+                <dt>Build-Datum</dt><dd class="mat-mono">@(Model.Info.BuildDate?.ToString("dd.MM.yyyy") ?? "unbekannt")</dd>
+                <dt>Rolle</dt><dd>@Model.Info.Role@(Model.Info.TransferWorker ? " · Worker-Container" : "")</dd>
+                @if (Model.Info.DataPath is not null)
+                {
+                    <dt>Datenordner</dt><dd class="mat-mono">@Model.Info.DataPath</dd>
+                }
+            </dl>
+        </div>
     </section>
 
-    <section class="panel about-facts">
-        <h2>Diese Installation</h2>
-        <dl>
-            <dt>Version</dt><dd><code>@Model.Info.Version</code></dd>
-            <dt>Kanal</dt><dd>@SystemLogic.ChannelLabel(Model.Info.Channel)</dd>
-            <dt>Build-Datum</dt><dd>@(Model.Info.BuildDate?.ToString("dd.MM.yyyy") ?? "unbekannt")</dd>
-            <dt>Rolle</dt><dd>@Model.Info.Role@(Model.Info.TransferWorker ? " · Worker-Container" : "")</dd>
-            <dt>Laufzeit</dt><dd>@Model.Info.Runtime</dd>
-            <dt>Plattform-Vertrag</dt><dd>MatPlatform @Model.Info.PlatformVersion · <a href="/api">/api</a></dd>
-            @if (Model.Info.DataPath is not null)
-            {
-                <dt>Datenordner</dt><dd><code>@Model.Info.DataPath</code></dd>
-            }
+    <section class="mat-card mat-col-12 mat-col-lg-6">
+        <div class="mat-card__head"><icon name="layers" /><h2 class="mat-card__title">Aufgebaut auf</h2></div>
+        <div class="mat-card__body">
+            <dl class="mat-kv">
+                <dt>Laufzeit</dt><dd class="mat-mono">@Model.Info.Runtime</dd>
+                <dt>MatPlatform</dt><dd><span class="mat-mono">@Model.Info.PlatformVersion</span> · <a href="/api">/api</a></dd>
+                <dt>MatUi</dt><dd class="mat-mono">@Toolkit.MatUiVersion</dd>
+            </dl>
+        </div>
+    </section>
+</div>
+
+<section class="mat-card">
+    <div class="mat-card__head"><icon name="link" /><h2 class="mat-card__title">Weiterführend</h2></div>
+    <div class="mat-card__body">
+        <dl class="mat-kv">
+            <dt>Quellcode und Dokumentation</dt><dd><a href="https://github.com/Real-TTX/MatBu" rel="noopener" target="_blank">github.com/Real-TTX/MatBu</a></dd>
+            <dt>Zustand</dt><dd><a href="/api/health"><code>/api/health</code></a></dd>
+            <dt>Beschreibung für Sprachmodelle</dt><dd><a href="/llms.txt"><code>/llms.txt</code></a></dd>
         </dl>
-    </section>
-
-    <section class="panel about-links">
-        <h2>Weiterführend</h2>
-        <ul>
-            <li><a href="https://github.com/Real-TTX/MatBu" rel="noopener" target="_blank"><icon name="external" />Quellcode und Dokumentation</a></li>
-            <li><a href="/api/health"><icon name="activity" />Zustand (<code>/api/health</code>)</a></li>
-            <li><a href="/llms.txt"><icon name="info" />Beschreibung für Sprachmodelle (<code>/llms.txt</code>)</a></li>
-        </ul>
-    </section>
-</div>
+    </div>
+</section>

@@ -18,13 +18,15 @@ public class IndexModel : AppPageModel
 
     public ToolbarModel Toolbar => new()
     {
+        Id = "instances",
+        Info = List.TotalItems == 1 ? "1 Instanz" : $"{List.TotalItems} Instanzen",
         Action = Url.Page("/Instances/Index")!,
         Label = "Instanzen",
         Search = Search,
         SearchPlaceholder = "Instanzen oder Endpoints durchsuchen …",
         Filters =
         [
-            new ToolbarFilter("RoleFilter", "Alle Rollen", [new("Primary", "Primary"), new("Secondary", "Secondary")], RoleFilter),
+            new ToolbarFilter("RoleFilter", "Alle Rollen", [new("Primary", "Primary"), new("Secondary", "Secondary")], RoleFilter) { Label = "Rolle" },
             new ToolbarFilter("StatusFilter", "Alle Status", Enum.GetValues<InstanceStatus>().Select(status => new ToolbarOption(status.ToString(), InstanceLogic.StatusLabel(status))).ToList(), StatusFilter),
         ],
         SortOptions = [new("name", "Name"), new("updated", "Zuletzt geändert")],
@@ -39,7 +41,7 @@ public class IndexModel : AppPageModel
         ["Sort"] = Sort,
     });
 
-    public ActionBarModel Actions => new([CanEdit ? ActionItem.Create("Secondary erstellen", Url.Page("/Instances/Edit")!) : null]);
+    public ActionBarModel Actions => new([CanEdit ? ActionItem.Create("Secondary erstellen", Url.Page("/Instances/Edit")!) : null]) { UnderList = true };
 
     public void OnGet()
     {
@@ -53,10 +55,11 @@ public class IndexModel : AppPageModel
         try
         {
             InstanceLogic.Delete(Biz, id);
+            TempData["Message"] = "Instanz gelöscht.";
         }
         catch (BizException exception)
         {
-            TempData["InstanceError"] = exception.Message;
+            TempData["Error"] = exception.Message;
         }
 
         return RedirectToPage();

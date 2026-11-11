@@ -1,47 +1,110 @@
 @page
 @model MatBu.Pages.Objects.IndexModel
 @using MatBu.Logic
-@{ ViewData["Title"] = "Objects"; }
+@{
+    ViewData["Title"] = "Objects";
+    ViewData["Sub"] = "Quellen, Ziele, Docker-Volumes und Netzwerkpfade verwalten.";
+    var filtered = !string.IsNullOrWhiteSpace(Model.Search) || Model.Toolbar.ActiveFilters > 0;
+}
 
-<div class="page-heading">
-    <div><p class="eyebrow">Infrastruktur</p><h1>Objects</h1><p>Quellen, Ziele, Docker-Volumes und Netzwerkpfade verwalten.</p></div>
-</div>
+<div class="mat-list">
+    <partial name="_Toolbar" model="Model.Toolbar" />
 
-@if (TempData["ObjectError"] is string objectError) { <div class="test-result error">@objectError</div> }
-
-<partial name="_Toolbar" model="Model.Toolbar" />
-
-<div class="panel compact-list-panel">
-    <table class="data-table compact-table objects-table">
-        <colgroup><col style="width:27%" /><col style="width:42%" /><col style="width:20%" /><col style="width:11%" /></colgroup>
-        <thead><tr><th>Object</th><th>Speicherort &amp; Instanz</th><th>Zustand &amp; Test</th><th class="action-cell">Aktionen</th></tr></thead>
-        <tbody>
-        @foreach (var row in Model.List.Items)
+    @if (Model.List.Items.Count == 0)
+    {
+        if (filtered)
         {
-            var item = row.Object;
-            <tr>
-                <td><div class="cell-stack"><strong class="cell-primary">@item.Name</strong><small class="cell-meta">@BackupObjectLogic.KindLabel(item.Kind) · @BackupObjectLogic.DirectionLabel(item.Direction)</small></div></td>
-                <td><div class="cell-stack"><strong class="cell-primary location-meta" title="@item.Location">@item.Location</strong><small class="cell-meta">@row.InstanceLabel</small></div></td>
-                <td>
-                    <div class="cell-stack">
-                        <div class="cell-status"><span class="status @(item.Status == ObjectStatus.Healthy ? "" : item.Status == ObjectStatus.Offline ? "offline" : "warning")">@(item.Status == ObjectStatus.Healthy ? "Erreichbar" : item.LastTestDate is null ? "Ungetestet" : item.Status.ToString())</span></div>
-                        <small class="cell-meta" title="@item.LastTestMessage">@(item.LastTestDate is null ? "Noch nicht getestet" : $"Test {item.LastTestDate.Value.ToLocalTime():dd.MM.yy HH:mm}")@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? "" : $" · {item.LastTestMessage}")</small>
-                    </div>
-                </td>
-                <td class="action-cell">
-                    @if (Model.CanEdit)
-                    {
-                        <div class="row-actions">
-                            <a class="icon-action" asp-page="/Objects/Edit" asp-route-id="@item.Id" title="Bearbeiten und Verbindung testen" aria-label="@item.Name bearbeiten"><icon name="edit" /></a>
-                            <form class="destructive-action" method="post" asp-page-handler="Delete" asp-route-id="@item.Id" onsubmit="return confirm('Object wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@item.Name löschen"><icon name="trash" /></button></form>
-                        </div>
-                    }
-                </td>
-            </tr>
+            <div class="mat-empty">
+                <span class="mat-empty__icon"><icon name="search" /></span>
+                <div class="mat-empty__title">Keine Objects gefunden</div>
+                <p>Ändere die Suche oder den Filter, oder setze beides zurück.</p>
+                <a class="mat-btn mat-btn--secondary" href="@Url.Page("/Objects/Index")"><icon name="refresh" /><span>Zurücksetzen</span></a>
+            </div>
         }
-        @if (Model.List.Items.Count == 0) { <tr><td colspan="4"><div class="empty">Keine Objects für diesen Filter gefunden.</div></td></tr> }
-        </tbody>
-    </table>
+        else
+        {
+            <div class="mat-empty @(Model.CanEdit ? "mat-empty--first" : null)">
+                <span class="mat-empty__icon"><icon name="database" /></span>
+                <div class="mat-empty__title">Noch keine Objects</div>
+                <p>Ein Object ist eine Quelle oder ein Ziel: ein Ordner, eine SMB-Freigabe, ein Docker-Volume oder Proxmox.</p>
+                @if (Model.CanEdit)
+                {
+                    <a class="mat-btn mat-btn--primary" href="@Url.Page("/Objects/Edit")"><icon name="plus" /><span>Object erstellen</span></a>
+                }
+            </div>
+        }
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Objects</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Object</th>
+                        <th scope="col">Typ</th>
+                        <th scope="col">Richtung</th>
+                        <th scope="col">Adresse</th>
+                        <th scope="col" class="mat-hide-sm">Instanz</th>
+                        <th scope="col">Zustand</th>
+                        <th scope="col" class="mat-hide-sm">Letzter Test</th>
+                        @if (Model.CanEdit)
+                        {
+                            <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in Model.List.Items)
+                    {
+                        var item = row.Object;
+                        var (tone, state) = item.Status == ObjectStatus.Healthy ? ("mat-pill--ok", "Erreichbar")
+                            : item.LastTestDate is null ? ("mat-pill--plain", "Ungetestet")
+                            : item.Status == ObjectStatus.Offline ? ("mat-pill--error", "Offline")
+                            : ("mat-pill--warn", "Warnung");
+                        <tr>
+                            <td class="mat-table__primary" data-label="Object">
+                                <div class="mat-table__name matbu-name">
+                                    <span>
+                                        @if (Model.CanEdit)
+                                        {
+                                            <a asp-page="/Objects/Edit" asp-route-id="@item.Id">@item.Name</a>
+                                        }
+                                        else
+                                        {
+                                            @item.Name
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(item.Detail))
+                                        {
+                                            <small>@item.Detail</small>
+                                        }
+                                    </span>
+                                </div>
+                            </td>
+                            <td data-label="Typ">@BackupObjectLogic.KindLabel(item.Kind)</td>
+                            <td data-label="Richtung">@BackupObjectLogic.DirectionLabel(item.Direction)</td>
+                            <td data-label="Adresse" class="mat-mono mat-text-break">@item.Location</td>
+                            <td data-label="Instanz" class="mat-hide-sm">@row.InstanceLabel</td>
+                            <td data-label="Zustand"><span class="mat-pill @tone" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@state</span></td>
+                            <td data-label="Letzter Test" class="mat-hide-sm mat-mono mat-nowrap" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@(item.LastTestDate?.ToLocalTime().ToString("dd.MM.yy HH:mm") ?? "–")</td>
+                            @if (Model.CanEdit)
+                            {
+                                <td class="mat-table__cell-actions">
+                                    <div class="mat-table__actions">
+                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten und testen" data-tip="Bearbeiten"><icon name="edit" /></a>
+                                        <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id">
+                                            <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@item.Name löschen" data-tip="Löschen" data-confirm="Object „@item.Name“ wirklich löschen?" data-confirm-ok="Löschen" data-confirm-danger><icon name="trash" /></button>
+                                        </form>
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_Pager" model="Model.Pager" />
+    <partial name="_ActionBar" model="Model.Actions" />
 </div>
-<partial name="_Pager" model="Model.Pager" />
-<partial name="_ActionBar" model="Model.Actions" />

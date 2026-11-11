@@ -1,34 +1,47 @@
 @page
 @model MatBu.Pages.Users.EditModel
 @using MatBu.Logic
-@{ ViewData["Title"] = Model.Id is null ? "Benutzer erstellen" : "Benutzer bearbeiten"; }
+@{
+    ViewData["Title"] = Model.Id is null ? "Benutzer erstellen" : "Benutzer bearbeiten";
+    ViewData["Sub"] = "Rolle und lokale Anmeldung verwalten.";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Benutzer", Url.Page("/Users/Index")) };
+}
 
-<div class="page-heading"><div><p class="eyebrow">Administration</p><h1>@ViewData["Title"]</h1><p>Rolle und lokale Anmeldung verwalten.</p></div></div>
+<form method="post" class="mat-form" novalidate>
+    <partial name="_FormErrors" />
 
-<form method="post" class="panel form">
-    <div asp-validation-summary="ModelOnly" class="validation-summary"></div>
-    <div class="form-grid">
-        <div class="field">
-            <label asp-for="UserName">Benutzername</label>
-            <input asp-for="UserName" autocomplete="username" autocapitalize="none" spellcheck="false" required />
-            <span asp-validation-for="UserName" class="field-error"></span>
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="user" /><h2 class="mat-card__title">Benutzer</h2>@if (Model.LinkedWithIdentity) { <span class="mat-pill mat-pill--info mat-ms-auto">Mit MatIdentity verbunden</span> }</div>
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "UserName")">
+                    <label class="mat-label" asp-for="UserName">Benutzername <span class="mat-req" aria-hidden="true">*</span></label>
+                    <input class="mat-input" asp-for="UserName" autocomplete="username" autocapitalize="none" spellcheck="false" required data-msg-required="Bitte einen Benutzernamen eingeben." />
+                    <span class="mat-error" asp-validation-for="UserName"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Role")">
+                    <label class="mat-label" asp-for="Role">Rolle</label>
+                    <select class="mat-select" asp-for="Role">
+                        @foreach (var role in Enum.GetValues<UserRole>())
+                        {
+                            <option value="@role">@UserLogic.RoleLabel(role)</option>
+                        }
+                    </select>
+                    <span class="mat-hint">Administratoren verwalten alles, Operatoren Jobs, Objects und Instanzen, Benutzer sehen nur.@(Model.LinkedWithIdentity ? " Liefert MatIdentity eine Rolle, gilt sie bei der nächsten Anmeldung." : "")</span>
+                    <span class="mat-error" asp-validation-for="Role"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Password")">
+                    <label class="mat-label" asp-for="Password">Passwort</label>
+                    <div class="mat-input-icon mat-input-icon--end">
+                        <input class="mat-input" asp-for="Password" type="password" autocomplete="new-password" />
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm mat-input-icon__btn" data-password-toggle="Password" aria-pressed="false" aria-label="Passwort zeigen" data-tip="Zeigen oder verbergen"><icon name="eye" class="mat-toggle-on" /><icon name="eye-off" class="mat-toggle-off" /></button>
+                    </div>
+                    <span class="mat-hint">@(Model.Id is null ? "Für neue Benutzer erforderlich." : "Leer lassen, um das Passwort nicht zu ändern.")</span>
+                    <span class="mat-error" asp-validation-for="Password"></span>
+                </div>
+            </div>
         </div>
-        <div class="field">
-            <label asp-for="Role">Rolle</label>
-            <select asp-for="Role">
-                @foreach (var role in Enum.GetValues<UserRole>())
-                {
-                    <option value="@role">@UserLogic.RoleLabel(role)</option>
-                }
-            </select>
-            <small>Administratoren verwalten alles, Operatoren Jobs, Objects und Instanzen, Benutzer sehen nur.@(Model.LinkedWithIdentity ? " Liefert MatIdentity eine Rolle, gilt sie bei der nächsten Anmeldung." : "")</small>
-            <span asp-validation-for="Role" class="field-error"></span>
-        </div>
-        <div class="field">
-            <label asp-for="Password">Passwort</label>
-            <input asp-for="Password" type="password" autocomplete="new-password" placeholder="@(Model.Id is null ? "erforderlich" : "leer = unverändert")" />
-            <span asp-validation-for="Password" class="field-error"></span>
-        </div>
-    </div>
+    </section>
+
     <partial name="_ActionBar" model="Model.Actions" />
 </form>

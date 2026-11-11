@@ -1,49 +1,109 @@
 @page
 @model MatBu.Pages.Instances.IndexModel
 @using MatBu.Logic
-@{ ViewData["Title"] = "Instanzen"; }
+@{
+    ViewData["Title"] = "Instanzen";
+    ViewData["Sub"] = "Die Primary und die Secondaries, die sich ausgehend mit ihr verbinden (firewallfreundlich, ohne eingehenden Port).";
+    var filtered = !string.IsNullOrWhiteSpace(Model.Search) || Model.Toolbar.ActiveFilters > 0;
+}
 
-<div class="page-heading">
-    <div><p class="eyebrow">Gateway</p><h1>Instanzen</h1><p>Primary und firewallfreundlich verbundene Secondary-Instanzen verwalten.</p></div>
-</div>
+<div class="mat-list">
+    <partial name="_Toolbar" model="Model.Toolbar" />
 
-@if (TempData["InstanceError"] is string instanceError) { <div class="test-result error">@instanceError</div> }
-
-<partial name="_Toolbar" model="Model.Toolbar" />
-
-<div class="panel compact-list-panel">
-    <table class="data-table compact-table instances-table">
-        <colgroup><col style="width:25%" /><col style="width:43%" /><col style="width:20%" /><col style="width:12%" /></colgroup>
-        <thead><tr><th>Instanz</th><th>Verbindung &amp; Kontakt</th><th>Zustand</th><th class="action-cell">Aktionen</th></tr></thead>
-        <tbody>
-        @foreach (var row in Model.List.Items)
-        {
-            var item = row.Instance;
-            <tr>
-                <td><div class="cell-stack"><strong class="cell-primary">@item.Name</strong><small class="cell-meta">@item.Role · @(item.Enabled ? "aktiviert" : "deaktiviert")</small></div></td>
-                <td><div class="cell-stack"><strong class="cell-primary" title="@item.Endpoint">@(string.IsNullOrWhiteSpace(item.Endpoint) ? "Lokale Instanz" : item.Endpoint)</strong><small class="cell-meta" title="@item.LastMessage">@(item.LastSeenDate is null ? (row.IsLocalPrimary ? "Direkt auf diesem Host" : "Noch kein Kontakt") : $"Kontakt {item.LastSeenDate.Value.ToLocalTime():dd.MM.yy HH:mm:ss}")@(string.IsNullOrWhiteSpace(item.LastMessage) ? "" : $" · {item.LastMessage}")</small></div></td>
-                <td><div class="cell-stack"><div class="cell-status"><span class="status @(!row.EffectivelyOnline ? item.Status == InstanceStatus.Offline ? "offline" : "warning" : "")">@(row.EffectivelyOnline ? "Online" : InstanceLogic.StatusLabel(item.Status))</span></div><small class="cell-meta">@(item.Role == InstanceRole.Secondary ? "Verbindung von Secondary → Primary" : "Primary Installation")</small></div></td>
-                <td class="action-cell">
-                    @if (Model.CanEdit)
+    @if (Model.List.Items.Count == 0)
+    {
+        <div class="mat-empty">
+            <span class="mat-empty__icon"><icon name="search" /></span>
+            <div class="mat-empty__title">@(filtered ? "Keine Instanzen gefunden" : "Keine Instanzen")</div>
+            <p>Ändere die Suche oder die Filter, oder setze sie zurück.</p>
+            <a class="mat-btn mat-btn--secondary" href="@Url.Page("/Instances/Index")"><icon name="refresh" /><span>Zurücksetzen</span></a>
+        </div>
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Instanzen</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Instanz</th>
+                        <th scope="col">Rolle</th>
+                        <th scope="col">Verbindung</th>
+                        <th scope="col">Zustand</th>
+                        <th scope="col" class="mat-hide-sm">Letzter Kontakt</th>
+                        @if (Model.CanEdit)
+                        {
+                            <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in Model.List.Items)
                     {
-                        <div class="row-actions">
-                            @if (item.Role == InstanceRole.Secondary)
+                        var item = row.Instance;
+                        var (tone, state) = row.EffectivelyOnline ? ("mat-pill--ok", "Online")
+                            : item.Status == InstanceStatus.Offline ? ("mat-pill--error", InstanceLogic.StatusLabel(item.Status))
+                            : ("mat-pill--warn", InstanceLogic.StatusLabel(item.Status));
+                        var contact = item.LastSeenDate is null
+                            ? (row.IsLocalPrimary ? "Direkt auf diesem Host" : "Noch kein Kontakt")
+                            : item.LastSeenDate.Value.ToLocalTime().ToString("dd.MM.yy HH:mm:ss");
+                        <tr>
+                            <td class="mat-table__primary" data-label="Instanz">
+                                <div class="mat-table__name">
+                                    <span>
+                                        @if (Model.CanEdit)
+                                        {
+                                            <a asp-page="/Instances/Edit" asp-route-id="@item.Id">@item.Name</a>
+                                        }
+                                        else
+                                        {
+                                            @item.Name
+                                        }
+                                        <small>@(item.Role == InstanceRole.Secondary ? "Verbindet sich ausgehend mit der Primary" : "Primary-Installation")</small>
+                                    </span>
+                                </div>
+                            </td>
+                            <td data-label="Rolle">@item.Role</td>
+                            <td data-label="Verbindung" class="@(string.IsNullOrWhiteSpace(item.Endpoint) ? null : "mat-mono mat-text-break")">@(string.IsNullOrWhiteSpace(item.Endpoint) ? "Lokale Instanz" : item.Endpoint)</td>
+                            <td data-label="Zustand">
+                                <span class="mat-pill @tone">@state</span>
+                                @if (!item.Enabled)
+                                {
+                                    <span class="mat-pill mat-pill--plain">Deaktiviert</span>
+                                }
+                            </td>
+                            <td data-label="Letzter Kontakt" class="mat-hide-sm" title="@(string.IsNullOrWhiteSpace(item.LastMessage) ? null : item.LastMessage)">
+                                <span class="@(item.LastSeenDate is null ? "mat-muted" : "mat-mono mat-nowrap")">@contact</span>
+                                @if (!string.IsNullOrWhiteSpace(item.LastMessage))
+                                {
+                                    <small class="mat-d-block mat-muted">@item.LastMessage</small>
+                                }
+                            </td>
+                            @if (Model.CanEdit)
                             {
-                                <a class="icon-action" asp-page="/Instances/Setup" asp-route-id="@item.Id" title="Setup und Compose" aria-label="@item.Name einrichten"><icon name="terminal" /></a>
+                                <td class="mat-table__cell-actions">
+                                    <div class="mat-table__actions">
+                                        @if (item.Role == InstanceRole.Secondary)
+                                        {
+                                            <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Instances/Setup" asp-route-id="@item.Id" aria-label="@item.Name einrichten: Setup und Compose" data-tip="Setup &amp; Compose"><icon name="terminal" /></a>
+                                        }
+                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Instances/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten" data-tip="Bearbeiten"><icon name="edit" /></a>
+                                        @if (item.Id != InstanceLogic.PrimaryId)
+                                        {
+                                            <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id">
+                                                <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@item.Name löschen" data-tip="Löschen" data-confirm="Instanz „@item.Name“ wirklich löschen?" data-confirm-ok="Löschen" data-confirm-danger><icon name="trash" /></button>
+                                            </form>
+                                        }
+                                    </div>
+                                </td>
                             }
-                            <a class="icon-action" asp-page="/Instances/Edit" asp-route-id="@item.Id" title="Bearbeiten" aria-label="@item.Name bearbeiten"><icon name="edit" /></a>
-                            @if (item.Id != InstanceLogic.PrimaryId)
-                            {
-                                <form class="destructive-action" method="post" asp-page-handler="Delete" asp-route-id="@item.Id" onsubmit="return confirm('Instanz wirklich löschen?')"><button class="icon-action danger" type="submit" title="Löschen" aria-label="@item.Name löschen"><icon name="trash" /></button></form>
-                            }
-                        </div>
+                        </tr>
                     }
-                </td>
-            </tr>
-        }
-        @if (Model.List.Items.Count == 0) { <tr><td colspan="4"><div class="empty">Keine Instanzen für diesen Filter gefunden.</div></td></tr> }
-        </tbody>
-    </table>
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_Pager" model="Model.Pager" />
+    <partial name="_ActionBar" model="Model.Actions" />
 </div>
-<partial name="_Pager" model="Model.Pager" />
-<partial name="_ActionBar" model="Model.Actions" />

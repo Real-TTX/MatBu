@@ -1,27 +1,38 @@
 @page
 @model MatBu.Pages.Settings.GeneralModel
-@{ ViewData["Title"] = "Einstellungen"; }
+@{
+    ViewData["Title"] = "Einstellungen";
+    ViewData["Sub"] = "Die Werte liegen im Datenvolumen (/data/general-settings.json) und gelten für alle MatBu-Container dieses Volumes.";
+}
 
-<div class="page-heading">
-    <div><p class="eyebrow">Administration</p><h1>Einstellungen</h1><p>Werte liegen im Datenvolumen (<code>/data/general-settings.json</code>) und gelten für alle MatBu-Container dieses Volumes.</p></div>
-</div>
 <partial name="_SettingsTabs" model="@("general")" />
 
-@if (Model.Message is not null) { <div class="notice-success">@Model.Message</div> }
+<form method="post" asp-page-handler="Save" class="mat-form" novalidate>
+    <partial name="_FormErrors" />
 
-<form method="post" asp-page-handler="Save" class="panel form settings-card">
-    <div asp-validation-summary="ModelOnly" class="validation-summary"></div>
-    <div class="panel-heading"><div><span class="route-label">Zeitplan</span><h2>Zeitzone</h2></div></div>
-    <div class="field">
-        <label asp-for="Input.TimeZoneId">Zeitzone für den Backup-Zeitplan</label>
-        <select asp-for="Input.TimeZoneId">
-            @foreach (var zone in Model.TimeZones)
-            {
-                <option value="@zone.Id">@zone.Label</option>
-            }
-        </select>
-        <span asp-validation-for="Input.TimeZoneId" class="field-error"></span>
-    </div>
-    <p class="settings-help">Aktuell aktiv: <strong>@Model.InForce.ZoneId</strong> · lokale Zeit jetzt: <strong>@Model.InForce.LocalTime</strong>. Tägliche und wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert. Die Variable <code>MATBU_TIME_ZONE</code> dient nur noch als Startwert.</p>
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="clock" /><h2 class="mat-card__title">Zeitzone</h2></div>
+        <div class="mat-card__body mat-stack">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.TimeZoneId")">
+                    <label class="mat-label" asp-for="Input.TimeZoneId">Zeitzone für den Backup-Zeitplan</label>
+                    <select class="mat-select" asp-for="Input.TimeZoneId">
+                        @foreach (var zone in Model.TimeZones)
+                        {
+                            <option value="@zone.Id">@zone.Label</option>
+                        }
+                    </select>
+                    <span class="mat-hint">Tägliche und wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert.</span>
+                    <span class="mat-error" asp-validation-for="Input.TimeZoneId"></span>
+                </div>
+            </div>
+            <dl class="mat-kv">
+                <dt>Aktuell aktiv</dt><dd class="mat-mono">@Model.InForce.ZoneId</dd>
+                <dt>Lokale Zeit jetzt</dt><dd class="mat-mono">@Model.InForce.LocalTime</dd>
+            </dl>
+            <p class="mat-hint">Die Variable <code>MATBU_TIME_ZONE</code> dient nur noch als Startwert.</p>
+        </div>
+    </section>
+
     <partial name="_ActionBar" model="Model.Actions" />
 </form>

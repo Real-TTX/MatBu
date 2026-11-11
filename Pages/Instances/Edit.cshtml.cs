@@ -42,6 +42,7 @@ public class EditModel : AppPageModel
         var created = Id is null;
         long savedId = 0;
         if (!TryRun(() => savedId = InstanceLogic.Save(Biz, Id, Input.Name, Input.Endpoint, Input.Enabled))) return Page();
+        TempData["Message"] = created ? "Secondary erstellt. Jetzt das Compose auf dem entfernten Host einspielen." : "Instanz gespeichert.";
         return created ? RedirectToPage("/Instances/Setup", new { id = savedId }) : RedirectToPage("/Instances/Index");
     }
 
@@ -49,6 +50,7 @@ public class EditModel : AppPageModel
     {
         if (Id is null) return RedirectToPage("/Instances/Index");
         if (!TryRun(() => InstanceLogic.Delete(Biz, Id.Value))) return Page();
+        TempData["Message"] = "Instanz gelöscht.";
         return RedirectToPage("/Instances/Index");
     }
 }

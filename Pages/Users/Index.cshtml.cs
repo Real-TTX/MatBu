@@ -16,13 +16,15 @@ public class IndexModel : AppPageModel
 
     public ToolbarModel Toolbar => new()
     {
+        Id = "users",
+        Info = $"{List.TotalItems} Benutzer",
         Action = Url.Page("/Users/Index")!,
         Label = "Benutzer",
         Search = Search,
         SearchPlaceholder = "Benutzer durchsuchen …",
         Filters =
         [
-            new ToolbarFilter("RoleFilter", "Alle Rollen", Enum.GetValues<UserRole>().Select(role => new ToolbarOption(role.ToString(), UserLogic.RoleLabel(role))).ToList(), RoleFilter),
+            new ToolbarFilter("RoleFilter", "Alle Rollen", Enum.GetValues<UserRole>().Select(role => new ToolbarOption(role.ToString(), UserLogic.RoleLabel(role))).ToList(), RoleFilter) { Label = "Rolle" },
         ],
         SortOptions = [new("name", "Name"), new("updated", "Zuletzt geändert")],
         Sort = Sort,
@@ -35,7 +37,7 @@ public class IndexModel : AppPageModel
         ["Sort"] = Sort,
     });
 
-    public ActionBarModel Actions => new([ActionItem.Create("Benutzer erstellen", Url.Page("/Users/Edit")!)]);
+    public ActionBarModel Actions => new([ActionItem.Create("Benutzer erstellen", Url.Page("/Users/Edit")!)]) { UnderList = true };
 
     public void OnGet()
     {
@@ -48,10 +50,11 @@ public class IndexModel : AppPageModel
         try
         {
             UserLogic.Delete(Biz, id);
+            TempData["Message"] = "Benutzer gelöscht.";
         }
         catch (BizException exception)
         {
-            TempData["UserError"] = exception.Message;
+            TempData["Error"] = exception.Message;
         }
 
         return RedirectToPage();
