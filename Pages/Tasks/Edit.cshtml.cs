@@ -35,7 +35,7 @@ public class EditModel : AppPageModel
     public IReadOnlyList<string> RetentionChoices => BackupTaskLogic.RetentionChoices;
     public bool CanManageConsistency => Biz.IsAdmin;
 
-    /// <summary>The areas of the form; a panel with a validation error opens by itself (ui.js).</summary>
+    /// <summary>The areas of the form; a panel with a validation error opens by itself (js/matbu.js).</summary>
     public TabsModel Tabs { get; } = new()
     {
         Id = "task-tabs",

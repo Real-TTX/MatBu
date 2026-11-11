@@ -39,8 +39,13 @@ public class IndexModel : AppPageModel
         return route;
     }
 
+    /// <summary>A search or a filter is in effect: an empty list then says "nothing found" instead of offering the first job.</summary>
+    public bool Filtered => !string.IsNullOrWhiteSpace(Search) || !string.IsNullOrEmpty(StatusFilter) || LabelId is not null;
+
     public ToolbarModel Toolbar => new()
     {
+        Id = "jobs",
+        Info = List.TotalItems == 1 ? "1 Job" : $"{List.TotalItems} Jobs",
         Action = Url.Page("/Tasks/Index")!,
         Label = "Jobs",
         Search = Search,
@@ -64,7 +69,10 @@ public class IndexModel : AppPageModel
     [
         CanEdit ? ActionItem.Create("Job erstellen", Url.Page("/Tasks/Edit")!) : null,
         CanEdit ? new ActionItem("Tags verwalten", "tag", ActionKind.Default) { Url = Url.Page("/Tasks/Labels/Index") } : null,
-    ]);
+    ])
+    {
+        UnderList = true,
+    };
 
     public void OnGet()
     {
@@ -78,13 +86,13 @@ public class IndexModel : AppPageModel
         switch (BackupTaskLogic.RunNow(Biz, id))
         {
             case RunNowResult.Planned:
-                TempData["TaskSuccess"] = $"Job „{name}“ wurde zur sofortigen Ausführung eingeplant.";
+                TempData["Message"] = $"Job „{name}“ wurde zur sofortigen Ausführung eingeplant.";
                 break;
             case RunNowResult.AlreadyPlanned:
-                TempData["TaskError"] = $"Job „{name}“ ist bereits zur Ausführung eingeplant.";
+                TempData["Error"] = $"Job „{name}“ ist bereits zur Ausführung eingeplant.";
                 break;
             default:
-                TempData["TaskError"] = "Den Job gibt es nicht mehr.";
+                TempData["Error"] = "Den Job gibt es nicht mehr.";
                 break;
         }
 
@@ -96,7 +104,7 @@ public class IndexModel : AppPageModel
         var name = BackupTaskLogic.Get(Biz, id)?.Name;
         if (BackupTaskLogic.Delete(Biz, id))
         {
-            TempData["TaskSuccess"] = $"Job „{name}“ wurde gelöscht.";
+            TempData["Message"] = $"Job „{name}“ wurde gelöscht.";
         }
 
         return RedirectToPage("/Tasks/Index", RouteQuery);

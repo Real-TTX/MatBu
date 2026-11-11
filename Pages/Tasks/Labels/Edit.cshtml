@@ -1,37 +1,40 @@
 @page
 @model MatBu.Pages.Tasks.Labels.EditModel
-@{ ViewData["Title"] = Model.Id is null ? "Tag erstellen" : "Tag bearbeiten"; }
+@{
+    ViewData["Title"] = Model.Id is null ? "Tag erstellen" : "Tag bearbeiten";
+    ViewData["Sub"] = "Ein Tag ordnet Jobs einem Kunden oder Bereich zu; seine Farbe ist ein Punkt vor dem Namen.";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Jobs", "/Tasks"), ("Tags", "/Tasks/Labels") };
+    ViewData["Width"] = "narrow";
+}
 
-<div class="page-heading"><div><p class="eyebrow">Organisation</p><h1>@ViewData["Title"]</h1></div></div>
-<form method="post" class="panel form">
-    <div asp-validation-summary="ModelOnly" class="validation-summary"></div>
-    <div class="form-grid">
-        <div class="field">
-            <label asp-for="Name">Name</label>
-            <input asp-for="Name" required maxlength="80" placeholder="z. B. Kunde Müller" />
-            <span asp-validation-for="Name" class="field-error"></span>
-        </div>
-        <div class="field">
-            <label asp-for="Color">Farbe</label>
-            <input asp-for="Color" type="color" />
-            <span asp-validation-for="Color" class="field-error"></span>
+<form method="post" class="mat-form" novalidate>
+    <partial name="_FormErrors" />
+
+    <div class="mat-card">
+        <div class="mat-card__head">@Ui.Icon("tag")<h2 class="mat-card__title">Tag</h2></div>
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Name")">
+                    <label class="mat-label" asp-for="Name">Name <span class="mat-req" aria-hidden="true">*</span></label>
+                    <input class="mat-input" asp-for="Name" required maxlength="@MatBu.Logic.JobLabelLogic.MaxNameLength" placeholder="z. B. Kunde Müller" autocomplete="off" data-msg-required="Bitte gib dem Tag einen Namen." />
+                    <span class="mat-error" asp-validation-for="Name" aria-live="polite"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Color")">
+                    <label class="mat-label" asp-for="Color">Farbe</label>
+                    <div class="mat-picker" data-picker="colour" data-placeholder="Farbe wählen">
+                        <input class="mat-picker__input" asp-for="Color" />
+                    </div>
+                    <span class="mat-error" asp-validation-for="Color" aria-live="polite"></span>
+                </div>
+                <div class="mat-field mat-field--full">
+                    <span class="mat-label">Vorschau</span>
+                    <div><span class="mat-tag" data-colour="@Model.Color" data-tag-preview>@(string.IsNullOrWhiteSpace(Model.Name) ? "Tag" : Model.Name)</span></div>
+                </div>
+            </div>
         </div>
     </div>
-    <div class="tag-preview"><span>Vorschau</span><strong class="job-tag" data-tag-preview style="--tag-color:@Model.Color">@Model.Name</strong></div>
+
     <partial name="_ActionBar" model="Model.Actions" />
 </form>
 
-@section Scripts {
-<script>
-(() => {
-    for (const form of document.querySelectorAll('form')) {
-        const name = form.querySelector('[name="Name"]');
-        const color = form.querySelector('[name="Color"]');
-        const preview = form.querySelector('[data-tag-preview]');
-        if (!name || !color || !preview) continue;
-        const update = () => { preview.textContent = name.value || 'Tag'; preview.style.setProperty('--tag-color', color.value); };
-        name.addEventListener('input', update); color.addEventListener('input', update); update();
-    }
-})();
-</script>
-}
+@section Scripts { <script src="~/js/tag-form.js" asp-append-version="true"></script> }

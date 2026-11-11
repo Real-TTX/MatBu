@@ -8,6 +8,7 @@
 /* A message after a redirect (_Flash) stands above the content of the page. */
 .matbu-flash { margin-bottom: var(--mat-space-4, 16px); }
 
+<<<<<<< HEAD
 /* ---- Runs: dashboard, history, run, protocol, restore explorer ---- */
 /* Several lines in one cell or value (a name with its route, a size with its rate). */
 .matbu-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -53,3 +54,8 @@
 .matbu-versions .mat-listgroup { max-height: 28rem; overflow-y: auto; }
 .matbu-versions .mat-listgroup__item, .matbu-versions__none { padding-inline: var(--mat-card-pad, var(--mat-space-6)); }
 .matbu-versions__none { padding-block: var(--mat-space-4); }
+=======
+/* ---- Jobs (Pages/Tasks) ---- */
+/* The days of a weekly schedule: toggle buttons of one width, so the row reads as a week. */
+.matbu-weekdays > .mat-btn { min-width: 3.25rem; }
+>>>>>>> worktree-agent-ac10b9854daed4bd8
