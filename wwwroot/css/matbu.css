@@ -4,3 +4,6 @@
 
 /* The connection banner of the layout (connection.js) stands above the heading of the page. */
 .matbu-connection { margin-bottom: var(--mat-space-4, 16px); }
+
+/* A message after a redirect (_Flash) stands above the content of the page. */
+.matbu-flash { margin-bottom: var(--mat-space-4, 16px); }

@@ -25,6 +25,14 @@ public static partial class Ui
     public static IHtmlContent Logo(string size = "md") =>
         new HtmlString($"<span class=\"mat-logo mat-logo--{size}\" role=\"img\" aria-label=\"{App.Name}\"><img src=\"/img/logo/matbu-mark.svg\" alt=\"\" /></span>");
 
+    /// <summary>
+    /// <c>is-invalid</c> when the form has an error for the field <paramref name="key"/> (the server's answer to a post), for its
+    /// <c>mat-field</c>: <c>class="mat-field @Ui.Invalid(ViewData, "Input.Name")"</c>. The message itself is the <c>mat-error</c> span with
+    /// <c>asp-validation-for</c>.
+    /// </summary>
+    public static string Invalid(Microsoft.AspNetCore.Mvc.ViewFeatures.ViewDataDictionary viewData, string key) =>
+        viewData.ModelState.TryGetValue(key, out var entry) && entry.Errors.Count > 0 ? "is-invalid" : string.Empty;
+
     /// <summary>The first letters of a name, for an avatar.</summary>
     public static string Initials(string name)
     {
