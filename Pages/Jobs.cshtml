@@ -73,7 +73,7 @@
                         <td data-label="Status" data-job-state>
                             <div class="matbu-progress">
                                 <div class="matbu-progress__head">
-                                    <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@job.State</span>
+                                    <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@RunUi.StateLabel(job.State)</span>
                                     <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
                                     <small class="matbu-phase @(showPhase && job.Phase.Contains("pausiert") ? "is-paused" : null)" data-job-phase hidden="@(!showPhase)">@(showPhase ? job.Phase : "")</small>
                                 </div>

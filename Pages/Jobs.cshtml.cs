@@ -88,7 +88,7 @@ public class JobsModel : AppPageModel
     {
         var filters = new List<ToolbarFilter>
         {
-            new("StatusFilter", "Alle Status", TransferJobLogic.States.Select(state => new ToolbarOption(state, state)).ToList(), SelectedState),
+            new("StatusFilter", "Alle Status", TransferJobLogic.States.Select(state => new ToolbarOption(state, RunUi.StateLabel(state))).ToList(), SelectedState),
         };
 
         // Without tags the tag filter has nothing to offer.

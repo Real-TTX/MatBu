@@ -16,6 +16,9 @@
   // Runs in these states do not change any more; a failed run ("Fehler") may still be resumed by its job.
   const FINAL = new Set(['Completed', 'Abgebrochen', 'Cancelled']);
   const ACTIVE = new Set(['Running', 'Queued']);
+  // The words of the states, as Controls/RunUi.cs StateLabel says them.
+  const STATE_LABELS = { Queued: 'Wartet', Running: 'Läuft', Completed: 'Erfolgreich', Failed: 'Fehler', Cancelled: 'Abgebrochen', Expired: 'Abgelaufen' };
+  const stateLabel = state => STATE_LABELS[state] || state;
 
   // The same numbers and words as Logic/RunFormat.cs, so a value does not change its look when the script takes it over.
   const number = (value, digits) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
@@ -99,7 +102,7 @@
 
     const state = row.querySelector('[data-job-pill]');
     if (state) {
-      state.textContent = job.state;
+      state.textContent = stateLabel(job.state);
       state.className = `mat-pill ${statePill(job.state)}`.trim();
     }
     row.dataset.jobStatus = job.state;

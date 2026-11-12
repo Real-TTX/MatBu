@@ -12,6 +12,11 @@
   const TIMEOUT = 10000;
   const FINAL = new Set(['Completed', 'Abgebrochen', 'Cancelled']);
   const ACTIVE = new Set(['Running', 'Queued']);
+  // The words of the states, as Controls/RunUi.cs StateLabel and StepLabel say them.
+  const STATE_LABELS = { Queued: 'Wartet', Running: 'Läuft', Completed: 'Erfolgreich', Failed: 'Fehler', Cancelled: 'Abgebrochen', Expired: 'Abgelaufen' };
+  const STEP_LABELS = { Started: 'Gestartet', Resumed: 'Fortgesetzt', Queued: 'Wartet', Running: 'Läuft', Completed: 'Erledigt', Failed: 'Fehler', Cancelled: 'Abgebrochen', Warning: 'Warnung' };
+  const stateLabel = state => STATE_LABELS[state] || state;
+  const stepLabel = state => STEP_LABELS[state] || state;
 
   // The same numbers and words as Logic/RunFormat.cs, so a value does not change its look when the script takes it over.
   const number = (value, digits) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
@@ -81,7 +86,7 @@
     item.id = `step-${step.id}`;
     item.dataset.stepId = step.id;
     const heading = element('div', 'matbu-step__head');
-    heading.append(element('strong', '', step.stage || ''), element('span', `mat-pill ${stepPill(step.state)}`.trim(), step.state || ''));
+    heading.append(element('strong', '', step.stage || ''), element('span', `mat-pill ${stepPill(step.state)}`.trim(), stepLabel(step.state || '')));
     const meta = element('div', 'matbu-step__meta');
     if (step.instanceName) {
       const instance = element('span');
@@ -187,7 +192,7 @@
       state = job.state;
       root.dataset.jobStatus = job.state;
       for (const badge of all('[data-job-state]')) {
-        badge.textContent = job.state;
+        badge.textContent = stateLabel(job.state);
         badge.classList.remove(...PILL_TONES);
         badge.classList.add(...statePill(job.state).split(' ').filter(Boolean));
       }

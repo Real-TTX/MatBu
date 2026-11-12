@@ -78,7 +78,7 @@
                         <td data-label="Fortschritt" data-job-state>
                             <div class="matbu-progress">
                                 <div class="matbu-progress__head">
-                                    <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@job.State</span>
+                                    <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@RunUi.StateLabel(job.State)</span>
                                     <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
                                     <small class="matbu-phase" data-job-phase hidden="@string.IsNullOrWhiteSpace(job.Phase)">@job.Phase</small>
                                 </div>
@@ -199,7 +199,7 @@
                             <a class="mat-listgroup__item" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="@job.TaskName, Ausführung @job.Id öffnen">
                                 @Ui.Icon(isRestore ? "restore" : "archive")
                                 <span class="mat-listgroup__text"><strong>@job.TaskName</strong><small>#@job.Id · @(isRestore ? "Restore" : "Backup") · @job.SourceInstanceName → @job.TargetInstanceName · @job.UpdateDate.ToLocalTime().ToString("dd.MM. HH:mm")</small></span>
-                                <span class="mat-pill @RunUi.StatePill(job.State)">@job.State</span>
+                                <span class="mat-pill @RunUi.StatePill(job.State)">@RunUi.StateLabel(job.State)</span>
                             </a>
                         </li>
                     }

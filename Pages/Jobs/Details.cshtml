@@ -40,7 +40,7 @@
                 <div class="mat-card__head">
                     @Ui.Icon("activity")
                     <h2 class="mat-card__title" id="live-title">Fortschritt</h2>
-                    <span class="mat-pill @RunUi.StatePill(job.State) mat-ms-auto" data-job-state>@job.State</span>
+                    <span class="mat-pill @RunUi.StatePill(job.State) mat-ms-auto" data-job-state>@RunUi.StateLabel(job.State)</span>
                 </div>
                 <div class="mat-card__body mat-stack">
                     <div class="mat-row mat-row--between">
@@ -154,7 +154,7 @@
                 {
                     <li id="step-@step.Id" class="@RunUi.StepTimeline(step.State)" data-step-id="@step.Id">
                         <span class="mat-timeline__time">@step.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</span>
-                        <div class="matbu-step__head"><strong>@step.Stage</strong><span class="mat-pill @RunUi.StepPill(step.State)">@step.State</span></div>
+                        <div class="matbu-step__head"><strong>@step.Stage</strong><span class="mat-pill @RunUi.StepPill(step.State)">@RunUi.StepLabel(step.State)</span></div>
                         <p class="matbu-message">@step.Message</p>
                         <div class="matbu-step__meta">
                             @if (!string.IsNullOrWhiteSpace(step.InstanceName)) { <span>@Ui.Icon("server")@step.InstanceName</span> }

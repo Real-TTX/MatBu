@@ -3,10 +3,36 @@ namespace MatBu.Controls;
 /// <summary>
 /// How the pages of the runs (dashboard, history, run, protocol) show a state in MatUi: the tone of its pill, of its point on a timeline and of
 /// a progress bar. The live scripts (jobs-live.js, job-detail-live.js) map the states the same way, so a badge does not change its look when a
-/// script takes it over. The words stay the state itself (COLOR-04: the colour only supports them).
+/// script takes it over. The words are German (StateLabel, StepLabel; COLOR-04: the colour only supports them).
 /// </summary>
 public static class RunUi
 {
+    /// <summary>The word of a run's state for a person; the stored states are partly English (Queued, Running, Completed, Cancelled) and partly German.</summary>
+    public static string StateLabel(string state) => state switch
+    {
+        "Queued" => "Wartet",
+        "Running" => "Läuft",
+        "Completed" => "Erfolgreich",
+        "Failed" => "Fehler",
+        "Cancelled" => "Abgebrochen",
+        "Expired" => "Abgelaufen",
+        _ => state,
+    };
+
+    /// <summary>The word of a step's state for a person.</summary>
+    public static string StepLabel(string state) => state switch
+    {
+        "Started" => "Gestartet",
+        "Resumed" => "Fortgesetzt",
+        "Queued" => "Wartet",
+        "Running" => "Läuft",
+        "Completed" => "Erledigt",
+        "Failed" => "Fehler",
+        "Cancelled" => "Abgebrochen",
+        "Warning" => "Warnung",
+        _ => state,
+    };
+
     /// <summary>The pill of a run's state: <c>class="mat-pill @RunUi.StatePill(state)"</c>.</summary>
     public static string StatePill(string state) => state switch
     {

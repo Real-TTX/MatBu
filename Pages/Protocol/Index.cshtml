@@ -77,7 +77,7 @@
                                 }
                             </div>
                         </td>
-                        <td data-label="Status"><span class="mat-pill @RunUi.StepPill(step.State)">@step.State</span></td>
+                        <td data-label="Status"><span class="mat-pill @RunUi.StepPill(step.State)">@RunUi.StepLabel(step.State)</span></td>
                         <td class="mat-table__cell-actions">
                             <div class="mat-table__actions">
                                 @if (entry.Run is not null)

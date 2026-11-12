@@ -36,7 +36,7 @@ public class IndexModel : AppPageModel
         Filters =
         [
             new ToolbarFilter("StageFilter", "Alle Schritte", Stages.Select(stage => new ToolbarOption(stage, stage)).ToList(), SelectedStage),
-            new ToolbarFilter("StateFilter", "Alle Status", States.Select(state => new ToolbarOption(state, state)).ToList(), SelectedState),
+            new ToolbarFilter("StateFilter", "Alle Status", States.Select(state => new ToolbarOption(state, RunUi.StepLabel(state))).ToList(), SelectedState),
         ],
         SortOptions = [new("newest", "Neueste zuerst"), new("oldest", "Älteste zuerst")],
         Sort = Sort ?? "newest",
