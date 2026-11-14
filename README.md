@@ -1,40 +1,44 @@
 # MatBu
 
-MatBu (Matthix + Backup) ist die Basis für einen robusten Backup- und Sync-Server mit Master-/Slave-Verbindungen über HTTPS.
+MatBu (Matthix + Backup) ist die Basis für einen robusten Backup- und Sync-Server mit Primary-/Secondary-Verbindungen über HTTPS.
 
 Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Gateway-Transfers, lokalen Zielkopien sowie vor einem Restore erneut geprüft wird. Beschädigte oder unvollständige Transfers werden verworfen und über den vorhandenen Checkpoint-/Retry-Pfad neu übertragen.
 
 ## Screenshots
 
-Alle Bilder zeigen eine Demo-Installation mit erfundenen Quellen, Zielen und Jobs.
+Alle Bilder zeigen eine Demo-Installation mit erfundenen Quellen, Zielen und Jobs: eine Primary, eine Secondary „Filiale Nord“ und ein NAS. Die Oberfläche ist aus MatUi gebaut, dem Toolkit von MatDesign.
 
 ![Dashboard mit laufender Übertragung, Aktivität der letzten 7 Tage, Systemstatus und letzten Ausführungen](docs/images/dashboard.png)
 
-*Dashboard: Kennzahlen (laufend, erfolgreich, fehlgeschlagen, erreichbare Objects), aktive Ausführungen mit Live-Geschwindigkeit, Ausführungsaktivität der letzten 7 Tage, Systemstatus der Instanzen sowie letzte Ausführungen und Jobs mit Datei-Explorer.*
+*Dashboard: Kennzahlen (laufend, Backups und Fehler der letzten 24 Stunden, erreichbare Objects), aktive Ausführungen mit Live-Geschwindigkeit, Ausführungsaktivität der letzten 7 Tage, Systemstatus der Instanzen und Objects mit Warnung sowie letzte Ausführungen und Jobs mit Datei-Explorer.*
 
 ![Job-Liste mit Tags, Backup-Weg, Zustand und nächstem Lauf](docs/images/jobs.png)
 
-*Jobs: Methode, Tags und Zeitplan je Job, Backup-Weg Quelle → Ziel über die Instanzen, gesicherte Version, nächster Lauf und belegter Speicher; Aktionen zum sofortigen Start, Datei-Explorer, Bearbeiten und Löschen.*
+*Jobs: Methode, Tags und Zeitplan je Job, Backup-Weg Quelle → Ziel über die Instanzen, gesicherte Version, nächster Lauf und belegter Speicher; darüber Suche, Filter und Sortierung. Je Zeile: sofort starten, Datei-Explorer, bearbeiten (gelöscht wird auf der Bearbeitungsseite).*
 
 ![Historie mit laufender Ausführung und abgeschlossenen Backups](docs/images/jobs-list.png)
 
-*Historie: jede Ausführung mit Weg und tatsächlichem Ziel, Live-Fortschritt, Geschwindigkeit und Phase, Datenmenge und Effizienz (wiederverwendete Daten bei inkrementellen Verfahren); filterbar nach Zustand und Tag.*
+*Historie: jede Ausführung mit Weg und tatsächlichem Ziel, Live-Fortschritt, Geschwindigkeit und Phase, Datenmenge und Effizienz (wiederverwendete Daten bei inkrementellen Verfahren); filterbar nach Zustand und Tag, laufende Ausführungen lassen sich hier abbrechen, fehlgeschlagene erneut starten.*
 
 ![Detailseite einer laufenden Ausführung mit Echtzeit-Fortschritt](docs/images/job-detail.png)
 
-*Detailseite einer laufenden Ausführung: Quelle und Ziel, Gesamtfortschritt mit Ø-Geschwindigkeit und Restzeit, die Pipeline-Stufen (Lesen & Komprimieren, Schreiben) und „Ausführung abbrechen“; darunter Kennzahlen und das Ablaufprotokoll.*
+*Detailseite einer laufenden Ausführung: Gesamtfortschritt mit Ø-Geschwindigkeit und Restzeit, die drei Pipeline-Stufen (Lesen und Komprimieren, Überträgt, Schreibt Ziel), Weg und Ziel, Kennzahlen und „Ausführung abbrechen“; das Ablaufprotokoll hat einen eigenen Tab.*
 
 ![Datei-Explorer einer Backup-Version mit Auswahl für den Restore](docs/images/restore.png)
 
-*Datei-Explorer und Restore: Backupversionen als Zeitachse, Details der gewählten Version, Dateien durchsuchen und herunterladen; ausgewählte Dateien und Ordner werden in einen neuen Unterordner eines Ziel-Objects wiederhergestellt.*
+*Datei-Explorer und Restore: die Backupversionen eines Jobs, Details der gewählten Version, Ordner und Dateien durchsuchen, auswählen und herunterladen; ausgewählte Dateien und Ordner werden in einen neuen Unterordner eines Ziel-Objects wiederhergestellt.*
 
-![Formular „Job bearbeiten“](docs/images/job-edit.png)
+![Formular „Job bearbeiten“ mit dem Tab Datenweg](docs/images/job-edit.png)
 
-*Job bearbeiten: Name und Tags, Datenweg mit Ordnerauswahl, Backup-Methode und Kompression, Anwendungskonsistenz, Zeitplan (Intervall, täglich, Wochentage) sowie Aufbewahrung und Wiederholung.*
+*Job bearbeiten in fünf Tabs: Allgemein (Name, Tags), Datenweg (Quelle, Ziel, Ordnerauswahl, hier zu sehen), Verfahren (Backup-Methode, Kompression, Anwendungskonsistenz), Zeitplan (Intervall, täglich, Wochentage) sowie Aufbewahrung und Wiederholung. Darunter Speichern und Zurück, rechts Löschen.*
 
 ![Objects mit Speicherort, Instanz und Testergebnis](docs/images/objects.png)
 
-*Objects: Quellen und Ziele mit Typ, Speicherort, zuständiger Instanz und dem Ergebnis des letzten Erreichbarkeitstests.*
+*Objects: Quellen und Ziele mit Typ, Richtung, Adresse, zuständiger Instanz, Zustand und Zeitpunkt des letzten Erreichbarkeitstests.*
+
+<img src="docs/images/mobile.png" width="320" alt="Historie auf dem Handy: Ausführungen als Karten mit Status, Fortschritt und Zeitpunkt" />
+
+*Auf dem Handy: Tabellen werden zu Karten, das Menü liegt hinter dem Menü-Symbol. MatBu lässt sich als App installieren (PWA).*
 
 ## Starten
 
@@ -97,7 +101,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 
 - Dashboard mit Aktivitätsübersicht und Systemstatus
 - getrennte Bereiche für Tasks, Objects und Benutzer
-- responsive Tabellen-/Toolbar-Grundlayout
+- Oberfläche aus MatUi (MatDesign): Menü, Toolbar mit Suche, Filter und Sortierung über jeder Liste, Tabellen, die auf dem Handy zu Karten werden, Dialoge, Hell/Dunkel/System
 - SQLite-Persistenz im Volume (`/data/matbu.db`) mit Tabellen für Objects, Tasks, Users und Sessions
 - ASP.NET-Core-API für Summary, Tasks, Objects, Benutzer und Login-Startpunkt
 - lokale Anmeldung mit PBKDF2-Passwort-Hashing und 12-Stunden-Session-Cookie im persistenten Store
@@ -108,8 +112,9 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - nativer SMB-Upload über `smbclient` mit temporärer Auth-Datei im Worker
 - 30-Sekunden-SMB-Timeouts und atomare `.partial`-Archivierung
 - Dockerfile und Dev-/Release-Compose auf Port 9293
-- serverseitige Razor Pages fuer Dashboard, Tasks, Objects, Benutzer und Jobs
-- CI-Farbe `#0b7f8a` mit System/Hell/Dunkel-Darstellung
+- serverseitige Razor Pages für Dashboard, Jobs, Historie, Objects, Instanzen, Protokoll, Benutzer und Einstellungen
+- Akzentfarbe `#0b7f8a` aus der MatDesign-Registry
+- alle Zeiten in der Zeitzone aus **Einstellungen → Allgemein**, auch im Container (der selbst auf UTC läuft) und in den Live-Ansichten
 - Monitoring-Health-Endpunkt mit persistentem Admin-Token
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
 - Proxmox VE als Quelle mit API-Token, VM-/CT-Auswahl und `vzdump`-Snapshots
@@ -120,7 +125,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Grazile Job-Abbrüche: laufende Ausführungen können abgebrochen werden (Zustand „Abgebrochen", kein Retry, Cleanup, Secondary-Abbruchsignal)
 - parallele Quellgrößen-Ermittlung, damit %/ETA verfügbar sind, ohne den Transferstart zu blockieren
 - installierbar als PWA (Manifest, Service Worker, iOS-/Android-Icons, Safe Areas); ohne Verbindung zeigt MatBu eine Offline-Seite bzw. ein Banner und lädt die Ansicht nach der Wiederverbindung neu, damit keine veralteten Backup-Zustände stehen bleiben
-- **Über MatBu** (Klick auf die Version unten links, auf dem Handy das Info-Symbol): Version, Kanal, Build-Datum, Rolle; `robots.txt` (nichts indexieren) und `llms.txt`
+- **Über MatBu** (Klick auf die Version unten links im Menü oder im Benutzermenü): Version, Kanal, Build-Datum, Rolle; `robots.txt` (nichts indexieren) und `llms.txt`
 
 ## Aufbau
 
@@ -221,7 +226,7 @@ Die zugehörigen `MATBU_*`-Variablen (`MATBU_TRANSFER_BACKLOG_HIGH_MIB`, `MATBU_
 
 ### Allgemeine Einstellungen (UI)
 
-Die Zeitzone für den Backup-Zeitplan wird unter **Einstellungen → Allgemein** (Admin) gewählt und im Datenvolumen (`/data/general-settings.json`) gespeichert. Tägliche/wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert. Die Variable `MATBU_TIME_ZONE` dient nur noch als Startwert.
+Die Zeitzone für den Backup-Zeitplan wird unter **Einstellungen → Allgemein** (Admin) gewählt und im Datenvolumen (`/data/general-settings.json`) gespeichert. Tägliche/wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert, und die Oberfläche zeigt alle Zeiten in ihr an (Standard `Europe/Berlin`), unabhängig von der Zeitzone des Containers. Die Variable `MATBU_TIME_ZONE` dient nur noch als Startwert.
 
 ## Monitoring-API
 
@@ -255,7 +260,7 @@ Die Plattform-Endpunkte liegen neben MatBus eigener API; deren Pfade (`/api/task
 
 ### Anmeldung über MatIdentity
 
-Ist `MATIDENTITY_AUTHORITY` gesetzt, leitet die Anmeldeseite direkt zu MatIdentity weiter (OpenID Connect, Authorization Code mit PKCE). Der lokale Zugang bleibt unter `/Login?local=1` erreichbar, z. B. wenn MatIdentity nicht erreichbar ist (dann zeigt die Anmeldeseite das lokale Formular mit einem Hinweis). Die Person wird über `sub` ihrem lokalen Benutzer zugeordnet; bei der ersten Anmeldung entsteht ein neuer Benutzer. Gibt es schon einen noch nicht verknüpften Benutzer, dessen Benutzername die E-Mail-Adresse ist, wird er **nicht** allein über die Adresse verknüpft (jeder kann einen Benutzer mit beliebigem Namen anlegen; sonst könnte jemand die Adresse eines anderen vorab belegen und ihn bei dessen erster Anmeldung in sein eigenes Konto holen). Stattdessen landet die Person auf `/Login?local=1&link=1` und meldet sich dort einmal mit dem Passwort dieses Benutzers an; erst dann bekommt er den `sub` (und die Rolle aus MatIdentity), und das Log vermerkt „linked with MatIdentity“. Meldet sich dort ein anderer Benutzer an, wird nichts verknüpft. Die offene Verknüpfung liegt höchstens 10 Minuten in einem geschützten Cookie und lässt sich mit „Abbrechen“ verwerfen. Die Verknüpfung geschieht nur über die Anmeldeseite, nicht über `/api/auth/login`. Liefert MatIdentity die Rolle (`admin`, `operator`, `user`), folgt MatBu ihr bei jeder Anmeldung; sonst gilt die Rolle aus der Benutzerverwaltung (neue Benutzer: `user`). Die Abmeldung beendet auch die Sitzung bei MatIdentity. Umgekehrt beendet MatIdentity die MatBu-Sitzung, wenn sich die Person dort abmeldet oder ein Administrator ihre Sitzungen beendet (Back-Channel-Logout, MatPlatform 1.4.0): MatIdentity schickt ein signiertes Logout-Token an `POST /signout-backchannel`, MatBu löscht die Sitzung mit dieser `sid` (ohne `sid` alle Sitzungen des Benutzers), und die nächste Anfrage ist abgemeldet. In MatIdentity sind als Adressen `/signin-oidc` (Anmeldung), `/signout-callback-oidc` (Abmeldung) und `/signout-backchannel` (Back-Channel-Logout) einzutragen. Ohne `MATIDENTITY_AUTHORITY` verhält sich MatBu wie bisher.
+Ist `MATIDENTITY_AUTHORITY` gesetzt, leitet die Anmeldeseite direkt zu MatIdentity weiter (OpenID Connect, Authorization Code mit PKCE). Der lokale Zugang bleibt unter `/Login?local=1` erreichbar, z. B. wenn MatIdentity nicht erreichbar ist (dann zeigt die Anmeldeseite das lokale Formular mit einem Hinweis). Die Person wird über `sub` ihrem lokalen Benutzer zugeordnet; bei der ersten Anmeldung entsteht ein neuer Benutzer. Gibt es schon einen noch nicht verknüpften Benutzer, dessen Benutzername die E-Mail-Adresse ist, wird er **nicht** allein über die Adresse verknüpft (jeder kann einen Benutzer mit beliebigem Namen anlegen; sonst könnte jemand die Adresse eines anderen vorab belegen und ihn bei dessen erster Anmeldung in sein eigenes Konto holen). Stattdessen landet die Person auf `/Login?local=1&link=1` und meldet sich dort einmal mit dem Passwort dieses Benutzers an; erst dann bekommt er den `sub` (und die Rolle aus MatIdentity), und das Log vermerkt „linked with MatIdentity“. Meldet sich dort ein anderer Benutzer an, wird nichts verknüpft. Die offene Verknüpfung liegt höchstens 10 Minuten in einem geschützten Cookie und lässt sich mit „Abbrechen“ verwerfen. Die Verknüpfung geschieht nur über die Anmeldeseite, nicht über `/api/auth/login`. Liefert MatIdentity die Rolle (`admin`, `operator`, `user`), folgt MatBu ihr bei jeder Anmeldung; sonst gilt die Rolle aus der Benutzerverwaltung (neue Benutzer: `user`). Die Abmeldung beendet auch die Sitzung bei MatIdentity. Umgekehrt beendet MatIdentity die MatBu-Sitzung, wenn sich die Person dort abmeldet oder ein Administrator ihre Sitzungen beendet (Back-Channel-Logout, seit MatPlatform 1.4.0): MatIdentity schickt ein signiertes Logout-Token an `POST /signout-backchannel`, MatBu löscht die Sitzung mit dieser `sid` (ohne `sid` alle Sitzungen des Benutzers), und die nächste Anfrage ist abgemeldet. In MatIdentity sind als Adressen `/signin-oidc` (Anmeldung), `/signout-callback-oidc` (Abmeldung) und `/signout-backchannel` (Back-Channel-Logout) einzutragen. Ohne `MATIDENTITY_AUTHORITY` verhält sich MatBu wie bisher.
 
 | Variable | Standard | Wirkung |
 | --- | --- | --- |
@@ -276,7 +281,7 @@ Keine dieser Variablen ist erforderlich. Secondaries und der Worker-Container br
 
 ## Benachrichtigungen
 
-Unter **Einstellungen → Benachrichtigungen** (Zahnrad unten links im Menü) können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
+Unter **Einstellungen → Benachrichtigungen** (im Menü unter **Verwaltung**) können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
 
 **Mail über MatSMTP.** Installiert Mattiverse MatSMTP, setzt es die `MATSMTP_*`-Variablen (siehe Tabelle oben). Dann gehen alle E-Mails von MatBu (Job-Benachrichtigungen und Test-E-Mail) über MatSMTP, mit dessen Server, Port, Verschlüsselung, Relay-Benutzer und dem Absender `MATSMTP_FROM`. Auf der Seite **Benachrichtigungen** stehen die SMTP-Felder (Host, Port, Benutzer, Passwort, Absender, TLS) dann ausgegraut mit einem Satz, wohin die E-Mails gehen; das Passwort wird nie angezeigt. In `/api/configure` sind diese Felder `fixed: true`, eine Änderung beantwortet `PUT /api/configure` mit `400`. E-Mail an/aus, Empfänger und Ereignisse bleiben einstellbar. Die eigenen SMTP-Einstellungen bleiben gespeichert und gelten wieder, sobald die Variablen fehlen; ohne sie verhält sich MatBu wie bisher.
 
