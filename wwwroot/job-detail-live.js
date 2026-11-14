@@ -29,9 +29,16 @@
     return `${Math.max(0, value)} B`;
   };
   const formatSpeed = value => !value || value <= 0 ? '—' : value >= 1024 * 1024 ? `${number(value / 1024 / 1024, 1)} MB/s` : `${number(value / 1024, 1)} KB/s`;
-  const pad = value => String(value).padStart(2, '0');
-  const formatTime = value => { const date = new Date(value); return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`; };
-  const formatDateTime = value => { const date = new Date(value); return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ${formatTime(value)}`; };
+  // A time in the zone of the settings (data-time-zone of the page), the zone the server writes its times in, not the browser's.
+  const timeParts = (() => {
+    const options = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' };
+    let format;
+    try { format = new Intl.DateTimeFormat('de-DE', { ...options, timeZone: document.documentElement.dataset.timeZone || undefined }); }
+    catch { format = new Intl.DateTimeFormat('de-DE', options); }
+    return value => Object.fromEntries(format.formatToParts(new Date(value)).map(part => [part.type, part.value]));
+  })();
+  const formatTime = value => { const p = timeParts(value); return `${p.hour}:${p.minute}:${p.second}`; };
+  const formatDateTime = value => { const p = timeParts(value); return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}:${p.second}`; };
   const formatDuration = seconds => {
     if (!isFinite(seconds) || seconds <= 0) return '—';
     seconds = Math.ceil(seconds);

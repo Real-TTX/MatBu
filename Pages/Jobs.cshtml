@@ -91,7 +91,7 @@
                         <td data-label="Zeitpunkt">
                             <div class="matbu-lines">
                                 <span class="mat-mono mat-text-nowrap" data-job-updated>@RunFormat.Timestamp(job.UpdateDate)</span>
-                                <small class="mat-muted mat-text-nowrap">Start @job.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm")</small>
+                                <small class="mat-muted mat-text-nowrap">Start @job.CreateDate.InAppZone().ToString("dd.MM.yy HH:mm")</small>
                             </div>
                         </td>
                         <td class="mat-table__cell-actions">

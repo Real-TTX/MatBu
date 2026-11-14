@@ -114,6 +114,9 @@ authentication.AddMatIdentitySignIn<MatBuIdentityUsers>(platform, options =>
 
 var app = builder.Build();
 
+// Every time on a page is shown in the zone of Settings → Allgemein (the zone of the schedule), not in the zone of the container.
+AppTime.Use(app.Services.GetRequiredService<GeneralSettingsStore>().ResolveTimeZone);
+
 // A developer machine (the image of docker-compose.local.yml, or Development) has the test account of every Mat app; release and nightly
 // images never do.
 if (app.Environment.IsDevelopment() || MatBuVersion.Channel == "local")

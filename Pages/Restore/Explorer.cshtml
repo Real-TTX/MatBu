@@ -33,7 +33,7 @@
                                 <a class="mat-listgroup__item @(current ? "is-active" : null)" asp-page="/Restore/Explorer" asp-route-id="@item.Id" asp-route-taskId="@explorer.Task.Id" aria-current="@(current ? "true" : null)">
                                     @Ui.Icon("archive")
                                     <span class="mat-listgroup__text">
-                                        <strong>@item.CreateDate.ToLocalTime().ToString("dd.MM.yyyy · HH:mm:ss")</strong>
+                                        <strong>@item.CreateDate.InAppZone().ToString("dd.MM.yyyy · HH:mm:ss")</strong>
                                         <small>#@item.Id · @item.TargetInstanceName · @RunFormat.Bytes(item.SizeBytes)</small>
                                     </span>
                                 </a>
@@ -62,7 +62,7 @@
             <section class="mat-card" aria-labelledby="version-title">
                 <div class="mat-card__head">
                     @Ui.Icon("archive")
-                    <h2 class="mat-card__title" id="version-title">Version vom @version.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</h2>
+                    <h2 class="mat-card__title" id="version-title">Version vom @version.CreateDate.InAppZone().ToString("dd.MM.yyyy HH:mm:ss")</h2>
                 </div>
                 <div class="mat-card__body">
                     <dl class="mat-kv">
@@ -179,7 +179,7 @@
                                                 </td>
                                                 <td data-label="Typ" class="mat-hide-sm">@(entry.IsDirectory ? "Dateiordner" : "Datei")</td>
                                                 <td data-label="Größe" class="mat-num mat-mono">@(entry.IsDirectory ? "—" : RunFormat.Bytes(entry.Size))</td>
-                                                <td data-label="Geändert" class="mat-hide-sm mat-mono">@(entry.ModifiedDate?.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss") ?? "—")</td>
+                                                <td data-label="Geändert" class="mat-hide-sm mat-mono">@(entry.ModifiedDate?.InAppZone().ToString("dd.MM.yyyy HH:mm:ss") ?? "—")</td>
                                                 <td class="mat-table__cell-actions">
                                                     <div class="mat-table__actions">
                                                         @if (!entry.IsDirectory)

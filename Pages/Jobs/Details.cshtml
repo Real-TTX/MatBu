@@ -153,7 +153,7 @@
                 @foreach (var step in run.Steps)
                 {
                     <li id="step-@step.Id" class="@RunUi.StepTimeline(step.State)" data-step-id="@step.Id">
-                        <span class="mat-timeline__time">@step.CreateDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</span>
+                        <span class="mat-timeline__time">@step.CreateDate.InAppZone().ToString("dd.MM.yyyy HH:mm:ss")</span>
                         <div class="matbu-step__head"><strong>@step.Stage</strong><span class="mat-pill @RunUi.StepPill(step.State)">@RunUi.StepLabel(step.State)</span></div>
                         <p class="matbu-message">@step.Message</p>
                         <div class="matbu-step__meta">

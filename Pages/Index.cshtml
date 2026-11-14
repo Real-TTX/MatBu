@@ -156,18 +156,20 @@
             <ul class="mat-listgroup mat-listgroup--flush">
                 @foreach (var item in overview.Instances)
                 {
+                    var (instanceTone, instanceState) = StatusUi.Instance(item.Instance, item.Online);
                     <li class="mat-listgroup__item">
                         @Ui.Icon("server")
-                        <span class="mat-listgroup__text"><strong>@item.Instance.Name</strong><small>@item.Instance.Role · @(item.Instance.LastSeenDate?.ToLocalTime().ToString("dd.MM. HH:mm:ss") ?? "lokal")</small></span>
-                        <span class="mat-pill @(item.Online ? "mat-pill--ok" : "mat-pill--error")">@(item.Online ? "Online" : item.Instance.Status.ToString())</span>
+                        <span class="mat-listgroup__text"><strong>@item.Instance.Name</strong><small>@item.Instance.Role · @(item.Instance.LastSeenDate?.InAppZone().ToString("dd.MM. HH:mm:ss") ?? "lokal")</small></span>
+                        <span class="mat-pill @instanceTone">@instanceState</span>
                     </li>
                 }
                 @foreach (var item in overview.ObjectsNeedingAttention)
                 {
+                    var (objectTone, objectState) = StatusUi.Object(item);
                     <li class="mat-listgroup__item">
                         @Ui.Icon("database")
                         <span class="mat-listgroup__text"><strong>@item.Name</strong><small>@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? item.Detail : item.LastTestMessage)</small></span>
-                        <span class="mat-pill mat-pill--warn">@item.Status</span>
+                        <span class="mat-pill @objectTone">@objectState</span>
                     </li>
                 }
             </ul>
@@ -198,7 +200,7 @@
                         <li>
                             <a class="mat-listgroup__item" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="@job.TaskName, Ausführung @job.Id öffnen">
                                 @Ui.Icon(isRestore ? "restore" : "archive")
-                                <span class="mat-listgroup__text"><strong>@job.TaskName</strong><small>#@job.Id · @(isRestore ? "Restore" : "Backup") · @job.SourceInstanceName → @job.TargetInstanceName · @job.UpdateDate.ToLocalTime().ToString("dd.MM. HH:mm")</small></span>
+                                <span class="mat-listgroup__text"><strong>@job.TaskName</strong><small>#@job.Id · @(isRestore ? "Restore" : "Backup") · @job.SourceInstanceName → @job.TargetInstanceName · @job.UpdateDate.InAppZone().ToString("dd.MM. HH:mm")</small></span>
                                 <span class="mat-pill @RunUi.StatePill(job.State)">@RunUi.StateLabel(job.State)</span>
                             </a>
                         </li>

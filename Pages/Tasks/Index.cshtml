@@ -1,5 +1,6 @@
 @page
 @model MatBu.Pages.Tasks.IndexModel
+@using MatBu.Logic
 @{
     ViewData["Title"] = "Jobs";
     ViewData["Sub"] = "Backup-Wege, Zeitpläne, Versionen und Aufbewahrung verwalten.";
@@ -79,7 +80,7 @@
                                 }
                             </td>
                             <td data-label="Status">
-                                <span class="mat-pill @StateTone(task.State)" title="@(task.LastRun is null ? "Noch kein Lauf" : $"Letzter Lauf {task.LastRun.Value.ToLocalTime():dd.MM.yy HH:mm}")">@task.State</span>
+                                <span class="mat-pill @StateTone(task.State)" title="@(task.LastRun is null ? "Noch kein Lauf" : $"Letzter Lauf {task.LastRun.Value.InAppZone():dd.MM.yy HH:mm}")">@task.State</span>
                                 <small class="mat-muted mat-d-block mat-mt-1">@(row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</small>
                             </td>
                             <td data-label="Backup-Weg">
@@ -88,7 +89,7 @@
                             </td>
                             <td data-label="Zeitplan">
                                 <span>@row.ScheduleText</span>
-                                <small class="mat-muted mat-d-block mat-nowrap">@(task.NextRetryDate is not null ? $"Nächster Retry {task.NextRetryDate.Value.ToLocalTime():dd.MM.yy HH:mm:ss}" : task.Enabled && task.NextRunDate is not null ? $"Nächster Lauf {task.NextRunDate.Value.ToLocalTime():dd.MM.yy HH:mm}" : "Keine automatische Ausführung")</small>
+                                <small class="mat-muted mat-d-block mat-nowrap">@(task.NextRetryDate is not null ? $"Nächster Retry {task.NextRetryDate.Value.InAppZone():dd.MM.yy HH:mm:ss}" : task.Enabled && task.NextRunDate is not null ? $"Nächster Lauf {task.NextRunDate.Value.InAppZone():dd.MM.yy HH:mm}" : "Keine automatische Ausführung")</small>
                             </td>
                             <td data-label="Speicher" class="mat-num mat-hide-sm" title="Aktuelle Backupgröße und belegter Speicher inklusive Versionen">
                                 @if (row.Storage.HasBackup)

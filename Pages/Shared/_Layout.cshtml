@@ -43,7 +43,7 @@
 <html lang="de" data-app="@Ui.App.Id" data-density="compact"
       data-dlg-ok="OK" data-dlg-cancel="Abbrechen" data-dlg-close="Schließen" data-dlg-confirm="Bestätigen" data-dlg-notice="Hinweis" data-dlg-input="Eingabe"
       data-msg-required="Bitte ausfüllen." data-msg-type="Bitte einen gültigen Wert eingeben." data-msg-pattern="Das Format passt nicht." data-msg-range="Der Wert liegt außerhalb des erlaubten Bereichs."
-      data-copied="Kopiert">
+      data-copied="Kopiert" data-time-zone="@MatBu.Logic.AppTime.ZoneId">
 <partial name="_Head" model="@(title == Ui.App.Name ? Ui.App.Name : $"{title} · {Ui.App.Name}")" />
 <body>
     <a class="mat-skip" href="#main">Zum Inhalt springen</a>

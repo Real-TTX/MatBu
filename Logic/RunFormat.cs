@@ -145,9 +145,9 @@ public static class RunFormat
 
     public static string SnapshotLabel(TransferJob job) => job.SnapshotId <= 0 ? "—" : job.SnapshotId.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>"14:05:03" in the time zone of the server (the live scripts use the browser's).</summary>
-    public static string Time(DateTimeOffset value) => value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+    /// <summary>"14:05:03" in the time zone of the settings (AppTime; the live scripts use the same).</summary>
+    public static string Time(DateTimeOffset value) => value.InAppZone().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
 
-    /// <summary>"09.11.26 14:05:03" in the time zone of the server (the live scripts use the browser's).</summary>
-    public static string Timestamp(DateTimeOffset value) => value.ToLocalTime().ToString("dd.MM.yy HH:mm:ss", CultureInfo.InvariantCulture);
+    /// <summary>"09.11.26 14:05:03" in the time zone of the settings (AppTime; the live scripts use the same).</summary>
+    public static string Timestamp(DateTimeOffset value) => value.InAppZone().ToString("dd.MM.yy HH:mm:ss", CultureInfo.InvariantCulture);
 }

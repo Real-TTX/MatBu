@@ -1,5 +1,6 @@
 @page
 @model MatBu.Pages.Settings.NotificationsModel
+@using MatBu.Logic
 @{
     ViewData["Title"] = "Einstellungen";
     ViewData["Sub"] = "Webhook- und E-Mail-Benachrichtigungen für erfolgreiche und fehlgeschlagene Backup- und Restore-Jobs.";
@@ -129,7 +130,7 @@
                                 }
                             </td>
                             <td data-label="Versuch" class="mat-num mat-mono">@item.Attempt</td>
-                            <td data-label="Zeit" class="mat-hide-sm mat-mono mat-nowrap">@item.UpdateDate.ToLocalTime().ToString("dd.MM.yy HH:mm:ss")</td>
+                            <td data-label="Zeit" class="mat-hide-sm mat-mono mat-nowrap">@item.UpdateDate.InAppZone().ToString("dd.MM.yy HH:mm:ss")</td>
                         </tr>
                     }
                 </tbody>

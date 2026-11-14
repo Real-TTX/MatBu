@@ -101,8 +101,8 @@ public static class DashboardLogic
 
     private static IReadOnlyList<DashboardActivityDay> Activity(IReadOnlyList<TransferJob> runs, DateTimeOffset now)
     {
-        var byDay = runs.ToLookup(item => DateOnly.FromDateTime(item.UpdateDate.ToLocalTime().Date));
-        var today = DateOnly.FromDateTime(now.ToLocalTime().Date);
+        var byDay = runs.ToLookup(item => DateOnly.FromDateTime(item.UpdateDate.InAppZone().Date));
+        var today = DateOnly.FromDateTime(now.InAppZone().Date);
         var days = new List<DashboardActivityDay>();
         for (var offset = 6; offset >= 0; offset--)
         {

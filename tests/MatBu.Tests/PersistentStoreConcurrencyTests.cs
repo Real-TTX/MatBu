@@ -146,6 +146,12 @@ public sealed class PersistentStoreConcurrencyTests
             Assert.Equal(1_000, job.ReadSpeedBytesPerSecond);
             Assert.Equal(800, job.SpeedBytesPerSecond);
             Assert.Equal(600, job.WriteSpeedBytesPerSecond);
+
+            // Progress is contact: a Secondary busy with a long command does not poll, and must not look disconnected meanwhile.
+            var secondary = store.Read().Instances.Single(item => item.Id == 2);
+            Assert.Equal(InstanceStatus.Online, secondary.Status);
+            Assert.NotNull(secondary.LastSeenDate);
+            Assert.True(DateTimeOffset.UtcNow - secondary.LastSeenDate!.Value < TimeSpan.FromMinutes(1));
         }
         finally
         {

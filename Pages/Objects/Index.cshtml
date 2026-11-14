@@ -58,10 +58,7 @@
                     @foreach (var row in Model.List.Items)
                     {
                         var item = row.Object;
-                        var (tone, state) = item.Status == ObjectStatus.Healthy ? ("mat-pill--ok", "Erreichbar")
-                            : item.LastTestDate is null ? ("mat-pill--plain", "Ungetestet")
-                            : item.Status == ObjectStatus.Offline ? ("mat-pill--error", "Offline")
-                            : ("mat-pill--warn", "Warnung");
+                        var (tone, state) = StatusUi.Object(item);
                         <tr>
                             <td class="mat-table__primary" data-label="Object">
                                 <div class="mat-table__name matbu-name">
@@ -86,7 +83,7 @@
                             <td data-label="Adresse" class="mat-mono mat-text-break">@item.Location</td>
                             <td data-label="Instanz" class="mat-hide-sm">@row.InstanceLabel</td>
                             <td data-label="Zustand"><span class="mat-pill @tone" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@state</span></td>
-                            <td data-label="Letzter Test" class="mat-hide-sm mat-mono mat-nowrap" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@(item.LastTestDate?.ToLocalTime().ToString("dd.MM.yy HH:mm") ?? "–")</td>
+                            <td data-label="Letzter Test" class="mat-hide-sm mat-mono mat-nowrap" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@(item.LastTestDate?.InAppZone().ToString("dd.MM.yy HH:mm") ?? "–")</td>
                             @if (Model.CanEdit)
                             {
                                 <td class="mat-table__cell-actions">

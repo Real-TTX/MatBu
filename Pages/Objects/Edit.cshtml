@@ -14,10 +14,7 @@
     const string WithToken = "Proxmox,ProxmoxBackupServer";
 
     var tested = Model.Input.LastTestDate is not null;
-    var (tone, state) = !tested ? ("mat-pill--plain", "Ungetestet")
-        : Model.Input.Status == ObjectStatus.Healthy ? ("mat-pill--ok", "Erreichbar")
-        : Model.Input.Status == ObjectStatus.Offline ? ("mat-pill--error", "Offline")
-        : ("mat-pill--warn", "Warnung");
+    var (tone, state) = StatusUi.Object(Model.Input);
 }
 
 <form method="post" class="mat-form" novalidate>
@@ -135,7 +132,7 @@
             @if (tested)
             {
                 <dl class="mat-kv">
-                    <dt>Letzter Test</dt><dd class="mat-mono">@Model.Input.LastTestDate!.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</dd>
+                    <dt>Letzter Test</dt><dd class="mat-mono">@Model.Input.LastTestDate!.Value.InAppZone().ToString("dd.MM.yyyy HH:mm")</dd>
                     <dt>Ergebnis</dt><dd>@(string.IsNullOrWhiteSpace(Model.Input.LastTestMessage) ? "–" : Model.Input.LastTestMessage)</dd>
                 </dl>
             }

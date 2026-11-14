@@ -70,10 +70,7 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         {
             var currentInstance = data.Instances.FirstOrDefault(x => x.Id == instance.Id);
             if (currentInstance is null) return;
-            currentInstance.LastSeenDate = now;
-            currentInstance.Status = InstanceStatus.Online;
-            currentInstance.LastMessage = "Ausgehende Verbindung zur Primary aktiv.";
-            currentInstance.UpdateDate = now;
+            MarkContact(currentInstance, now);
 
             var staleBefore = now.AddSeconds(-30);
             // Do not resurrect a cancel-requested command via the stale-requeue sweep.
@@ -163,12 +160,19 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
 
     public bool UpdateProgress(string token, long commandId, SecondaryCommandProgress progress)
     {
-        if (FindInstance(token) is null) return false;
+        var instance = FindInstance(token);
+        if (instance is null) return false;
         var changed = false;
         store.Update(data =>
         {
             var command = data.SecondaryCommands.FirstOrDefault(x => x.Id == commandId);
             if (command is null) return;
+            // While a Secondary runs a long command it reports progress instead of polling for the next one: that is contact too, or the
+            // dashboard would show it without connection 30 seconds into every long transfer. At most every 10 seconds, like a heartbeat.
+            var now = DateTimeOffset.UtcNow;
+            var currentInstance = data.Instances.FirstOrDefault(x => x.Id == instance.Id);
+            if (currentInstance is not null && (currentInstance.LastSeenDate is null || now - currentInstance.LastSeenDate.Value >= TimeSpan.FromSeconds(10)))
+                MarkContact(currentInstance, now);
             command.BytesTransferred = progress.BytesTransferred;
             command.TotalBytes = progress.TotalBytes;
             command.SpeedBytesPerSecond = progress.SpeedBytesPerSecond;
@@ -193,5 +197,14 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
             changed = true;
         });
         return changed;
+    }
+
+    /// <summary>The Secondary is in contact with the Primary (a poll for commands, or progress of the command it runs).</summary>
+    private static void MarkContact(MatBuInstance instance, DateTimeOffset now)
+    {
+        instance.LastSeenDate = now;
+        instance.Status = InstanceStatus.Online;
+        instance.LastMessage = "Ausgehende Verbindung zur Primary aktiv.";
+        instance.UpdateDate = now;
     }
 }

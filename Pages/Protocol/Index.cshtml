@@ -48,7 +48,7 @@
                     <tr>
                         <td data-label="Zeitpunkt">
                             <div class="matbu-lines">
-                                <span class="mat-mono mat-text-nowrap">@step.CreateDate.ToLocalTime().ToString("dd.MM.yy HH:mm:ss")</span>
+                                <span class="mat-mono mat-text-nowrap">@step.CreateDate.InAppZone().ToString("dd.MM.yy HH:mm:ss")</span>
                                 <small class="mat-muted">Schritt @step.Sequence</small>
                             </div>
                         </td>

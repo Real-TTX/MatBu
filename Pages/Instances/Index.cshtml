@@ -41,12 +41,10 @@
                     @foreach (var row in Model.List.Items)
                     {
                         var item = row.Instance;
-                        var (tone, state) = row.EffectivelyOnline ? ("mat-pill--ok", "Online")
-                            : item.Status == InstanceStatus.Offline ? ("mat-pill--error", InstanceLogic.StatusLabel(item.Status))
-                            : ("mat-pill--warn", InstanceLogic.StatusLabel(item.Status));
+                        var (tone, state) = StatusUi.Instance(item, row.EffectivelyOnline);
                         var contact = item.LastSeenDate is null
                             ? (row.IsLocalPrimary ? "Direkt auf diesem Host" : "Noch kein Kontakt")
-                            : item.LastSeenDate.Value.ToLocalTime().ToString("dd.MM.yy HH:mm:ss");
+                            : item.LastSeenDate.Value.InAppZone().ToString("dd.MM.yy HH:mm:ss");
                         <tr>
                             <td class="mat-table__primary" data-label="Instanz">
                                 <div class="mat-table__name">
