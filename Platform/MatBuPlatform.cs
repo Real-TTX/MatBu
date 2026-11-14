@@ -101,6 +101,11 @@ public sealed class MatBuPlatform(
         o.Role("admin", T("Administrator", "Administrator"));
         o.Role("operator", T("Operator", "Operator"));
         o.Role("user", T("Benutzer (nur lesen)", "User (read only)"));
+
+        // Contract 2: what MatBu uses of the engines. Both are optional (MatBu works without them); the Connections area (Einstellungen → Verbindungen)
+        // lists them, and a broker such as Mattiverse binds them through their variables (MATIDENTITY_*, MATSMTP_*).
+        o.Consumes(MatCapabilities.IdentityOidc, optional: true);
+        o.Consumes(MatCapabilities.MailSmtp, optional: true);
     }
 
     public Task<IReadOnlyList<MatHealthCheck>> CheckHealthAsync(MatPlatformCall call, CancellationToken ct)

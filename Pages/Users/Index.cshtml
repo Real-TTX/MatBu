@@ -1,0 +1,65 @@
+@page
+@model MatBu.Pages.Users.IndexModel
+@using MatBu.Logic
+@{
+    ViewData["Title"] = "Benutzer";
+    ViewData["Sub"] = "Lokale Konten, Rollen und aktive Sitzungen verwalten.";
+    var filtered = !string.IsNullOrWhiteSpace(Model.Search) || Model.Toolbar.ActiveFilters > 0;
+}
+
+<div class="mat-list">
+    <partial name="_Toolbar" model="Model.Toolbar" />
+
+    @if (Model.List.Items.Count == 0)
+    {
+        <div class="mat-empty">
+            <span class="mat-empty__icon"><icon name="search" /></span>
+            <div class="mat-empty__title">@(filtered ? "Keine Benutzer gefunden" : "Keine Benutzer")</div>
+            <p>Ändere die Suche oder den Filter, oder setze beides zurück.</p>
+            <a class="mat-btn mat-btn--secondary" href="@Url.Page("/Users/Index")"><icon name="refresh" /><span>Zurücksetzen</span></a>
+        </div>
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Benutzer</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Benutzer</th>
+                        <th scope="col">Rolle</th>
+                        <th scope="col">Anmeldung</th>
+                        <th scope="col">Sitzung</th>
+                        <th scope="col" class="mat-hide-sm">Angelegt</th>
+                        <th scope="col" class="mat-hide-sm">Geändert</th>
+                        <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in Model.List.Items)
+                    {
+                        var item = row.User;
+                        <tr>
+                            <td class="mat-table__primary" data-label="Benutzer">
+                                <div class="mat-table__name"><span><a asp-page="/Users/Edit" asp-route-id="@item.Id">@item.UserName</a><small class="mat-mono">ID @item.Id</small></span></div>
+                            </td>
+                            <td data-label="Rolle"><span class="mat-tag">@UserLogic.RoleLabel(item.Role)</span></td>
+                            <td data-label="Anmeldung">@(item.ExternalSubject is null ? "Lokales Konto" : "Mit MatIdentity verbunden")</td>
+                            <td data-label="Sitzung"><span class="mat-pill @(row.HasActiveSession ? "mat-pill--ok" : "mat-pill--plain")">@(row.HasActiveSession ? "Angemeldet" : "Keine aktive Sitzung")</span></td>
+                            <td data-label="Angelegt" class="mat-hide-sm mat-mono mat-nowrap">@item.CreateDate.InAppZone().ToString("dd.MM.yyyy")</td>
+                            <td data-label="Geändert" class="mat-hide-sm mat-mono mat-nowrap">@item.UpdateDate.InAppZone().ToString("dd.MM.yy HH:mm")</td>
+                            <td class="mat-table__cell-actions">
+                                <div class="mat-table__actions">
+                                    <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Users/Edit" asp-route-id="@item.Id" aria-label="@item.UserName bearbeiten" data-tip="Bearbeiten"><icon name="edit" /></a>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_Pager" model="Model.Pager" />
+    <partial name="_ActionBar" model="Model.Actions" />
+</div>

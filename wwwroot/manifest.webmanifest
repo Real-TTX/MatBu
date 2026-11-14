@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "MatBu Backup & Sync",
+  "short_name": "MatBu",
+  "description": "Backup- und Synchronisationsserver für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox – mit Secondary-Instanzen hinter der Firewall.",
+  "lang": "de",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#f6f9f8",
+  "theme_color": "#0b7f8a",
+  "categories": ["utilities", "productivity"],
+  "icons": [
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/img/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/img/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Jobs", "url": "/Tasks", "icons": [{ "src": "/img/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Historie", "url": "/Jobs", "icons": [{ "src": "/img/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Objects", "url": "/Objects", "icons": [{ "src": "/img/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

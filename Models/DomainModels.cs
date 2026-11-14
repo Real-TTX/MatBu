@@ -64,18 +64,15 @@ public sealed class MatBuInstance : AuditedEntity
     public string LastMessage { get; set; } = "";
 }
 
-public sealed class SmbCredential
+public sealed class SmbCredential : AuditedEntity
 {
-    public long Id { get; set; }
     public long ObjectId { get; set; }
     public string Username { get; set; } = "";
     public string ProtectedPassword { get; set; } = "";
-    public DateTimeOffset UpdateDate { get; set; }
 }
 
-public sealed class TransferJob
+public sealed class TransferJob : AuditedEntity
 {
-    public long Id { get; set; }
     public long TaskId { get; set; }
     public string TaskToken { get; set; } = "";
     public string TaskName { get; set; } = "";
@@ -121,8 +118,6 @@ public sealed class TransferJob
     public bool RetentionExpired { get; set; }
     public string Error { get; set; } = "";
     public bool CancelRequested { get; set; }
-    public DateTimeOffset CreateDate { get; set; }
-    public DateTimeOffset UpdateDate { get; set; }
 }
 
 public sealed class JobStep : AuditedEntity

@@ -1,71 +1,140 @@
 @page
 @model MatBu.Pages.Settings.NotificationsModel
-@{ ViewData["Title"] = "Benachrichtigungen"; }
-
-<div class="page-heading">
-    <div><h1>Benachrichtigungen</h1></div>
-    <div class="button-row"><a class="button" asp-page="/Settings/Monitoring">Monitoring API</a></div>
-</div>
-
-@if (Model.Message is not null)
-{
-    <div class="@(Model.MessageIsError ? "login-error" : "notice-success")">@Model.Message</div>
+@using MatBu.Logic
+@{
+    ViewData["Title"] = "Einstellungen";
+    ViewData["Sub"] = "Webhook- und E-Mail-Benachrichtigungen für erfolgreiche und fehlgeschlagene Backup- und Restore-Jobs.";
 }
 
-<form method="post" class="notification-form">
-    <div class="settings-grid">
-        <section class="panel form settings-card">
-            <div class="panel-heading"><div><span class="route-label">Kanal</span><h2>Webhook</h2></div><label class="toggle-label"><input asp-for="Input.WebhookEnabled" /> Aktiv</label></div>
-            <div class="field"><label asp-for="Input.WebhookUrl">Webhook-URL</label><input asp-for="Input.WebhookUrl" type="url" placeholder="https://monitoring.example/hooks/matbu" /></div>
-            <p class="settings-help">MatBu sendet JSON mit Status, Job, Route, Größen und Fehlermeldung.</p>
-            <div class="form-actions"><button class="button" type="submit" asp-page-handler="TestWebhook">Webhook testen</button></div>
-        </section>
+<partial name="_SettingsTabs" model="@("notifications")" />
 
-        <section class="panel form settings-card">
-            <div class="panel-heading"><div><span class="route-label">Kanal</span><h2>E-Mail / SMTP</h2></div><label class="toggle-label"><input asp-for="Input.EmailEnabled" /> Aktiv</label></div>
-            @if (Model.SmtpFixed)
-            {
-                <p class="settings-help" id="smtp-fixed">@Model.SmtpFixedText</p>
-            }
-            <div class="form-grid">
-                <div class="field"><label asp-for="Input.SmtpHost">SMTP-Host</label><input asp-for="Input.SmtpHost" disabled="@Model.SmtpFixed" placeholder="smtp.example.de" /></div>
-                <div class="field"><label asp-for="Input.SmtpPort">Port</label><input asp-for="Input.SmtpPort" disabled="@Model.SmtpFixed" type="number" min="1" max="65535" /></div>
-                <div class="field"><label asp-for="Input.SmtpUsername">Benutzername</label><input asp-for="Input.SmtpUsername" disabled="@Model.SmtpFixed" autocomplete="username" /></div>
-                <div class="field"><label asp-for="Input.SmtpPassword">Passwort</label><input asp-for="Input.SmtpPassword" disabled="@Model.SmtpFixed" type="password" autocomplete="new-password" placeholder="@(Model.SmtpFixed ? "von Mattiverse festgelegt" : Model.HasStoredPassword ? "gespeichert · leer = behalten" : "SMTP-Passwort")" /></div>
-                <div class="field"><label asp-for="Input.MailFrom">Absender</label><input asp-for="Input.MailFrom" disabled="@Model.SmtpFixed" type="email" placeholder="matbu@example.de" /></div>
-                <div class="field"><label asp-for="Input.MailRecipients">Empfänger</label><input asp-for="Input.MailRecipients" placeholder="admin@example.de; monitoring@example.de" /></div>
-            </div>
-            <label class="toggle-label inline-toggle"><input asp-for="Input.SmtpUseSsl" disabled="@Model.SmtpFixed" /> TLS/SSL verwenden</label>
-            <div class="form-actions"><button class="button" type="submit" asp-page-handler="TestEmail">E-Mail testen</button></div>
-        </section>
-    </div>
+<form method="post" asp-page-handler="Save" class="mat-form" novalidate>
+    <partial name="_FormErrors" />
 
-    <section class="panel form notification-events">
-        <div class="panel-heading"><div><span class="route-label">Ereignisse</span><h2>Wann benachrichtigen?</h2></div></div>
-        <div class="event-options">
-            <label class="event-option"><input asp-for="Input.NotifyOnFailure" /><span><strong>Fehlgeschlagene Jobs</strong><small>Nach dem endgültigen Fehler eines Backup- oder Restore-Jobs.</small></span></label>
-            <label class="event-option"><input asp-for="Input.NotifyOnSuccess" /><span><strong>Erfolgreiche Jobs</strong><small>Nach erfolgreich abgeschlossenem Backup oder Restore.</small></span></label>
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="bell" /><h2 class="mat-card__title">Wann benachrichtigen?</h2></div>
+        <div class="mat-card__body mat-stack mat-stack--sm">
+            <label class="mat-check"><input asp-for="Input.NotifyOnFailure" /><span class="mat-check__text"><strong>Fehlgeschlagene Jobs</strong><small class="mat-muted">Nach dem endgültigen Fehler eines Backup- oder Restore-Jobs.</small></span></label>
+            <label class="mat-check"><input asp-for="Input.NotifyOnSuccess" /><span class="mat-check__text"><strong>Erfolgreiche Jobs</strong><small class="mat-muted">Nach einem erfolgreich abgeschlossenen Backup oder Restore.</small></span></label>
         </div>
     </section>
 
-    <div class="form-actions notification-save"><button class="button primary" type="submit" asp-page-handler="Save">Speichern</button><a class="button" asp-page="/Users">Zurück</a></div>
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="link" /><h2 class="mat-card__title">Webhook</h2></div>
+        <div class="mat-card__body mat-stack">
+            <label class="mat-check"><input asp-for="Input.WebhookEnabled" /><span class="mat-check__text"><strong>Webhook aktiv</strong><small class="mat-muted">MatBu sendet JSON mit Status, Job, Route, Größen und Fehlermeldung.</small></span></label>
+            <div class="mat-form__grid">
+                <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.WebhookUrl")">
+                    <label class="mat-label" asp-for="Input.WebhookUrl">Webhook-URL</label>
+                    <input class="mat-input mat-mono" asp-for="Input.WebhookUrl" type="url" placeholder="https://monitoring.example/hooks/matbu" autocapitalize="none" spellcheck="false" data-msg-type="Bitte eine Adresse wie https://monitoring.example/hooks/matbu eingeben." />
+                    <span class="mat-error" asp-validation-for="Input.WebhookUrl"></span>
+                </div>
+            </div>
+        </div>
+        <div class="mat-card__foot">
+            <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="TestWebhook"><icon name="activity" /><span>Webhook testen</span></button>
+        </div>
+    </section>
+
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="mail" /><h2 class="mat-card__title">E-Mail / SMTP</h2></div>
+        <div class="mat-card__body mat-stack">
+            <label class="mat-check"><input asp-for="Input.EmailEnabled" /><span class="mat-check__text"><strong>E-Mail aktiv</strong><small class="mat-muted">Benachrichtigungen gehen per E-Mail an die Empfänger unten.</small></span></label>
+            @if (Model.SmtpFixed)
+            {
+                <div class="mat-alert mat-alert--info"><icon name="server" /><div class="mat-alert__body" id="smtp-fixed">@Model.SmtpFixedText</div></div>
+            }
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.SmtpHost")">
+                    <label class="mat-label" asp-for="Input.SmtpHost">SMTP-Host</label>
+                    <input class="mat-input" asp-for="Input.SmtpHost" disabled="@Model.SmtpFixed" placeholder="smtp.example.de" autocapitalize="none" spellcheck="false" />
+                    <span class="mat-error" asp-validation-for="Input.SmtpHost"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.SmtpPort")">
+                    <label class="mat-label" asp-for="Input.SmtpPort">Port</label>
+                    <input class="mat-input mat-mono" asp-for="Input.SmtpPort" disabled="@Model.SmtpFixed" type="number" min="1" max="65535" inputmode="numeric" />
+                    <span class="mat-error" asp-validation-for="Input.SmtpPort"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.SmtpUsername")">
+                    <label class="mat-label" asp-for="Input.SmtpUsername">Benutzername</label>
+                    <input class="mat-input" asp-for="Input.SmtpUsername" disabled="@Model.SmtpFixed" autocomplete="username" autocapitalize="none" spellcheck="false" />
+                    <span class="mat-error" asp-validation-for="Input.SmtpUsername"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.SmtpPassword")">
+                    <label class="mat-label" asp-for="Input.SmtpPassword">Passwort</label>
+                    <input class="mat-input" asp-for="Input.SmtpPassword" disabled="@Model.SmtpFixed" type="password" autocomplete="new-password" placeholder="@(Model.SmtpFixed ? "von Mattiverse festgelegt" : Model.HasStoredPassword ? "gespeichert · leer = behalten" : "SMTP-Passwort")" />
+                    <span class="mat-error" asp-validation-for="Input.SmtpPassword"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.MailFrom")">
+                    <label class="mat-label" asp-for="Input.MailFrom">Absender</label>
+                    <input class="mat-input" asp-for="Input.MailFrom" disabled="@Model.SmtpFixed" type="email" placeholder="matbu@example.de" autocomplete="off" />
+                    <span class="mat-error" asp-validation-for="Input.MailFrom"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.MailRecipients")">
+                    <label class="mat-label" asp-for="Input.MailRecipients">Empfänger</label>
+                    <input class="mat-input" asp-for="Input.MailRecipients" placeholder="admin@example.de; monitoring@example.de" autocomplete="off" />
+                    <span class="mat-hint">Mehrere Adressen mit Semikolon trennen.</span>
+                    <span class="mat-error" asp-validation-for="Input.MailRecipients"></span>
+                </div>
+                <div class="mat-field mat-field--full">
+                    <label class="mat-check"><input asp-for="Input.SmtpUseSsl" disabled="@Model.SmtpFixed" /><span>TLS/SSL verwenden</span></label>
+                </div>
+            </div>
+        </div>
+        <div class="mat-card__foot">
+            <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="TestEmail"><icon name="mail" /><span>E-Mail testen</span></button>
+        </div>
+    </section>
+
+    <partial name="_ActionBar" model="Model.Actions" />
 </form>
 
-<section class="panel compact-list-panel notification-history">
-    <div class="panel-heading"><div><span class="route-label">Protokoll</span><h2>Letzte Zustellungen</h2></div></div>
-    <table class="data-table compact-table">
-        <thead><tr><th>Job</th><th>Ereignis</th><th>Kanal</th><th>Status</th></tr></thead>
-        <tbody>
-        @foreach (var item in Model.Deliveries)
-        {
-            <tr>
-                <td><div class="cell-stack"><strong class="cell-primary">#@item.JobId · @item.JobName</strong><small class="cell-meta">@item.UpdateDate.ToLocalTime().ToString("dd.MM.yy HH:mm:ss")</small></div></td>
-                <td><div class="cell-stack"><strong class="cell-primary">@(item.Event.EndsWith("Succeeded", StringComparison.Ordinal) ? "Erfolgreich" : "Fehlgeschlagen")</strong><small class="cell-meta">Zustellung #@item.Id</small></div></td>
-                <td>@item.Channel</td>
-                <td><div class="cell-stack"><span class="status @(item.State == "Sent" ? "" : "offline")">@(item.State == "Sent" ? "Gesendet" : "Fehler")</span><small class="cell-meta" title="@item.Error">Versuch @item.Attempt@(string.IsNullOrWhiteSpace(item.Error) ? "" : $" · {item.Error}")</small></div></td>
-            </tr>
-        }
-        @if (Model.Deliveries.Count == 0) { <tr><td colspan="4"><div class="empty">Noch keine Benachrichtigungen versendet.</div></td></tr> }
-        </tbody>
-    </table>
+<section class="mat-card">
+    <div class="mat-card__head"><icon name="list" /><h2 class="mat-card__title">Letzte Zustellungen</h2></div>
+    @if (Model.Deliveries.Count == 0)
+    {
+        <div class="mat-empty">
+            <span class="mat-empty__icon"><icon name="bell" /></span>
+            <div class="mat-empty__title">Noch keine Benachrichtigungen versendet</div>
+            <p>Hier stehen die letzten 20 Zustellungen per Webhook und E-Mail.</p>
+        </div>
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Die letzten 20 Zustellungen</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Job</th>
+                        <th scope="col">Ereignis</th>
+                        <th scope="col">Kanal</th>
+                        <th scope="col">Status</th>
+                        <th scope="col" class="mat-num">Versuch</th>
+                        <th scope="col" class="mat-hide-sm">Zeit</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in Model.Deliveries)
+                    {
+                        var sent = item.State == "Sent";
+                        <tr>
+                            <td data-label="Job"><a href="/Jobs/Details?id=@item.JobId"><span class="mat-mono">#@item.JobId</span> @item.JobName</a></td>
+                            <td data-label="Ereignis">@(item.Event.EndsWith("Succeeded", StringComparison.Ordinal) ? "Erfolgreich" : "Fehlgeschlagen")</td>
+                            <td data-label="Kanal">@item.Channel</td>
+                            <td data-label="Status">
+                                <span class="mat-pill @(sent ? "mat-pill--ok" : "mat-pill--error")">@(sent ? "Gesendet" : "Fehler")</span>
+                                @if (!string.IsNullOrWhiteSpace(item.Error))
+                                {
+                                    <small class="mat-d-block mat-muted">@item.Error</small>
+                                }
+                            </td>
+                            <td data-label="Versuch" class="mat-num mat-mono">@item.Attempt</td>
+                            <td data-label="Zeit" class="mat-hide-sm mat-mono mat-nowrap">@item.UpdateDate.InAppZone().ToString("dd.MM.yy HH:mm:ss")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
 </section>

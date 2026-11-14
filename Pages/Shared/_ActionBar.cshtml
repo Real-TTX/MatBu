@@ -1,0 +1,56 @@
+@model MatBu.Controls.ActionBarModel
+@*
+    The buttons below a form (MatUi mat-btn-row, FORM-01/02: Speichern, Zurück, space, Löschen) or below a list (mat-actions, LIST-07/08: left-aligned,
+    positive to negative), whatever order the page gives them in (Controls/ActionBar.cs). Submit buttons belong to the form the bar stands in;
+    a question before acting is a MatUi dialog (data-confirm), never the browser's.
+*@
+@if (Model.Items.Count > 0)
+{
+    <div class="@(Model.UnderList ? "mat-actions" : "mat-btn-row")">
+        @foreach (var item in Model.Main)
+        {
+            @Render(item)
+        }
+        @if (Model.Dangerous.Any())
+        {
+            <span class="mat-btn-row__spacer"></span>
+            @foreach (var item in Model.Dangerous)
+            {
+                @Render(item)
+            }
+        }
+    </div>
+}
+
+@functions {
+    private static string Classes(MatBu.Controls.ActionItem item) => item.Kind switch
+    {
+        MatBu.Controls.ActionKind.Primary => "mat-btn mat-btn--primary",
+        MatBu.Controls.ActionKind.Danger => "mat-btn mat-btn--danger",
+        _ => "mat-btn mat-btn--secondary",
+    };
+
+    private static Microsoft.AspNetCore.Html.IHtmlContent Render(MatBu.Controls.ActionItem item)
+    {
+        static string Encode(string value) => System.Net.WebUtility.HtmlEncode(value);
+        var builder = new Microsoft.AspNetCore.Html.HtmlContentBuilder();
+        var confirm = item.Confirm is null ? string.Empty : $" data-confirm=\"{Encode(item.Confirm)}\" data-confirm-ok=\"{Encode(item.Label)}\"";
+        if (item.Url is not null)
+        {
+            builder.AppendHtml($"<a class=\"{Classes(item)}\" href=\"{Encode(item.Url)}\"{confirm}>");
+        }
+        else
+        {
+            builder.AppendHtml($"<button class=\"{Classes(item)}\" type=\"submit\"{confirm}");
+            if (item.FormAction is not null) builder.AppendHtml($" formaction=\"{Encode(item.FormAction)}\"");
+            if (item.NoValidate) builder.AppendHtml(" formnovalidate");
+            builder.AppendHtml(">");
+        }
+
+        builder.AppendHtml(Ui.Icon(item.Icon));
+        builder.AppendHtml("<span>");
+        builder.Append(item.Label);
+        builder.AppendHtml(item.Url is not null ? "</span></a>" : "</span></button>");
+        return builder;
+    }
+}

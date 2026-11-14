@@ -1,6 +1,12 @@
-bin/
-obj/
+**/bin/
+**/obj/
 .git/
+.github/
+.claude/
 data/
+docs/
+tests/
+tools/
 .tmp*/
 *.cookies.txt
+docker-compose*.yml

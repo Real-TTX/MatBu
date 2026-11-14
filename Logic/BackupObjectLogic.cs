@@ -1,0 +1,222 @@
+using MatBu.Models;
+using MatBu.Services;
+
+namespace MatBu.Logic;
+
+/// <summary>An object in the list with the name of the instance it runs on.</summary>
+public sealed record BackupObjectRow(BackupObject Object, string InstanceLabel);
+
+/// <summary>An object as the edit page shows it: the user name of its credential, never the password.</summary>
+public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential);
+
+/// <summary>What a person enters for an object. An empty password keeps the stored one as long as the user name stays the same.</summary>
+public sealed record BackupObjectInput(
+    string? Name,
+    ObjectKind Kind,
+    ObjectDirection Direction,
+    string? Location,
+    string? Detail,
+    long InstanceId,
+    string? UserName,
+    string? Password);
+
+/// <summary>
+/// The objects: sources and targets (SMB, local folder, Docker volume, Proxmox VE, Proxmox Backup Server, MatBu instance), each run by one
+/// MatBu instance. Everyone signed in reads them; administrators and operators create, change, test and delete them.
+/// </summary>
+public static class BackupObjectLogic
+{
+    /// <summary>The kinds that log in with a user and a secret (SMB user, Proxmox API token).</summary>
+    public static bool UsesCredentials(ObjectKind kind) => kind is ObjectKind.Smb or ObjectKind.Proxmox or ObjectKind.ProxmoxBackupServer;
+
+    public static IReadOnlyList<BackupObjectRow> List(Biz biz, string? search = null, ObjectKind? kind = null, string? sort = null)
+    {
+        biz.RequireSignedIn();
+        var data = biz.Store.ReadOverview();
+        var instances = data.Instances.ToDictionary(item => item.Id, item => $"{item.Name} ({item.Role})");
+        var objects = data.Objects.AsEnumerable();
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var text = search.Trim();
+            objects = objects.Where(item => item.Name.Contains(text, StringComparison.OrdinalIgnoreCase) || item.Location.Contains(text, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (kind is not null) objects = objects.Where(item => item.Kind == kind);
+        objects = sort == "updated"
+            ? objects.OrderByDescending(item => item.UpdateDate)
+            : objects.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase);
+        return objects.Select(item => new BackupObjectRow(item, instances.GetValueOrDefault(item.InstanceId, "Unbekannt"))).ToList();
+    }
+
+    public static BackupObjectDetail? Get(Biz biz, long id)
+    {
+        biz.RequireSignedIn();
+        var item = biz.Store.ReadOverview().Objects.FirstOrDefault(current => current.Id == id);
+        if (item is null) return null;
+        var credential = UsesCredentials(item.Kind) ? biz.Store.GetSmbCredential(id) : null;
+        return new BackupObjectDetail(item, credential?.Username, credential is not null);
+    }
+
+    /// <summary>The instances an object can run on.</summary>
+    public static IReadOnlyList<MatBuInstance> Instances(Biz biz)
+    {
+        biz.RequireSignedIn();
+        return biz.Store.ReadOverview().Instances.OrderBy(item => item.Id).ToList();
+    }
+
+    /// <summary>
+    /// Creates (<paramref name="id"/> null) or changes an object after checking it for its kind (SMB path, Proxmox and PBS addresses and tokens);
+    /// a new object counts as not tested yet. Answers the id.
+    /// </summary>
+    public static long Save(Biz biz, long? id, BackupObjectInput input)
+    {
+        biz.RequireEditor();
+        var data = biz.Store.ReadOverview();
+        var existing = id is null ? null : data.Objects.FirstOrDefault(item => item.Id == id) ?? throw new BizException("Das Object gibt es nicht mehr.");
+        var name = (input.Name ?? string.Empty).Trim();
+        var location = (input.Location ?? string.Empty).Trim();
+        var userName = string.IsNullOrWhiteSpace(input.UserName) ? null : input.UserName.Trim();
+        var direction = input.Direction;
+        if (name.Length == 0) throw new BizException("Der Name ist erforderlich.", "Input.Name");
+        if (!Enum.IsDefined(input.Kind)) throw new BizException("Der Typ ist ungültig.", "Input.Kind");
+        if (location.Length == 0) throw new BizException("Die Adresse ist erforderlich.", "Input.Location");
+        if (data.Instances.All(instance => instance.Id != input.InstanceId)) throw new BizException("Die ausgewählte Instanz existiert nicht.", "Input.InstanceId");
+
+        var stored = existing is null ? null : biz.Store.GetSmbCredential(existing.Id);
+        var keepsStoredSecret = stored is not null && string.Equals(stored.Value.Username, userName, StringComparison.OrdinalIgnoreCase);
+        switch (input.Kind)
+        {
+            case ObjectKind.Proxmox:
+                direction = ObjectDirection.Source;
+                ParseLocation(() => ProxmoxLocation.Parse(location));
+                if (userName is null) throw new BizException("Die Proxmox API Token-ID fehlt.", "SmbUsername");
+                if (string.IsNullOrEmpty(input.Password) && !keepsStoredSecret) throw new BizException("Das Proxmox API Token-Secret fehlt.", "SmbPassword");
+                break;
+            case ObjectKind.ProxmoxBackupServer:
+                direction = ObjectDirection.Target;
+                ParseLocation(() => ProxmoxBackupServerLocation.Parse(location));
+                if (userName is null) throw new BizException("Die PBS API Token-ID fehlt.", "SmbUsername");
+                if (string.IsNullOrEmpty(input.Password) && !keepsStoredSecret) throw new BizException("Das PBS API Token-Secret fehlt.", "SmbPassword");
+                break;
+            case ObjectKind.Smb:
+                if (!SmbPath.TryParse(location, out var smbLocation, out var pathError)) throw new BizException(pathError ?? "Der SMB-Pfad ist ungültig.", "Input.Location");
+                location = smbLocation!.UncPath;
+                if (userName is not null && string.IsNullOrEmpty(input.Password) && !keepsStoredSecret)
+                {
+                    throw new BizException("Für einen neuen SMB-Benutzer muss ein Passwort eingegeben werden.", "SmbPassword");
+                }
+
+                break;
+        }
+
+        var secret = !string.IsNullOrEmpty(input.Password) ? input.Password : keepsStoredSecret ? stored!.Value.Password : null;
+        var savedId = id ?? 0;
+        biz.Store.Update(current =>
+        {
+            var item = existing is null ? null : current.Objects.First(candidate => candidate.Id == existing.Id);
+            if (item is null)
+            {
+                item = new BackupObject { Id = biz.Store.NextId(current.Objects.Select(candidate => candidate.Id)), Status = ObjectStatus.Warning };
+                biz.Stamp(item, created: true);
+                current.Objects.Add(item);
+            }
+            else
+            {
+                biz.Stamp(item, created: false);
+            }
+
+            item.Name = name;
+            item.Kind = input.Kind;
+            item.Direction = direction;
+            item.Location = location;
+            item.Detail = (input.Detail ?? string.Empty).Trim();
+            item.InstanceId = input.InstanceId;
+            savedId = item.Id;
+
+            current.SmbCredentials.RemoveAll(credential => credential.ObjectId == item.Id && (!UsesCredentials(input.Kind) || userName is null));
+            if (UsesCredentials(input.Kind) && userName is not null && secret is not null)
+            {
+                biz.Store.SetSmbCredential(current, item.Id, userName, secret, biz.UserId);
+            }
+        });
+        return savedId;
+    }
+
+    /// <summary>Deletes an object and its credential; an object a job still uses stays (the job would point at nothing).</summary>
+    public static void Delete(Biz biz, long id)
+    {
+        biz.RequireEditor();
+        var data = biz.Store.ReadOverview();
+        if (data.Objects.All(item => item.Id != id)) return;
+        var usedBy = data.Tasks.Count(task => task.SourceId == id || task.TargetId == id);
+        if (usedBy > 0) throw new BizException($"Das Object wird noch von {usedBy} Job(s) verwendet und kann deshalb nicht gelöscht werden.");
+        biz.Store.Update(current =>
+        {
+            current.Objects.RemoveAll(item => item.Id == id);
+            current.SmbCredentials.RemoveAll(credential => credential.ObjectId == id);
+        });
+    }
+
+    /// <summary>Tests the object on its instance (directly, or through its Secondary) and keeps the result with the object.</summary>
+    public static async Task<GatewayObjectTestResult?> TestAsync(Biz biz, long id, CancellationToken cancellationToken)
+    {
+        biz.RequireEditor();
+        var data = biz.Store.ReadOverview();
+        var item = data.Objects.FirstOrDefault(candidate => candidate.Id == id);
+        if (item is null) return null;
+        var instance = data.Instances.FirstOrDefault(candidate => candidate.Id == item.InstanceId);
+        var credential = biz.Store.GetSmbCredential(id);
+        var result = instance switch
+        {
+            null => new GatewayObjectTestResult(false, "Die zugeordnete MatBu-Instanz wurde nicht gefunden.", 0),
+            { Role: InstanceRole.Secondary } => await biz.Service<SecondaryGatewayClient>().TestObjectAsync(instance, item, credential, cancellationToken),
+            _ => await biz.Service<ObjectConnectivityTester>().TestAsync(item, credential?.Username, credential?.Password, cancellationToken),
+        };
+
+        biz.Store.Update(current =>
+        {
+            var tested = current.Objects.FirstOrDefault(candidate => candidate.Id == id);
+            if (tested is null) return;
+            tested.Status = result.Success ? ObjectStatus.Healthy : ObjectStatus.Warning;
+            tested.LastTestDate = DateTimeOffset.UtcNow;
+            tested.LastTestMessage = result.Message;
+            biz.Stamp(tested, created: false);
+        });
+        return result;
+    }
+
+    /// <summary>"server · Freigabe · Pfad" for a valid SMB address, else null.</summary>
+    public static string? SmbSummary(ObjectKind kind, string? location) =>
+        kind == ObjectKind.Smb && SmbPath.TryParse(location ?? string.Empty, out var parsed, out _) ? parsed!.Summary : null;
+
+    public static string KindLabel(ObjectKind kind) => kind switch
+    {
+        ObjectKind.Smb => "SMB",
+        ObjectKind.LocalFolder => "Lokaler Ordner",
+        ObjectKind.DockerVolume => "Docker Volume",
+        ObjectKind.MatBuSlave => "MatBu-Instanz",
+        ObjectKind.Proxmox => "Proxmox VE",
+        ObjectKind.ProxmoxBackupServer => "Proxmox Backup Server",
+        _ => kind.ToString(),
+    };
+
+    public static string DirectionLabel(ObjectDirection direction) => direction switch
+    {
+        ObjectDirection.Source => "Quelle",
+        ObjectDirection.Target => "Ziel",
+        ObjectDirection.Both => "Quelle & Ziel",
+        _ => direction.ToString(),
+    };
+
+    private static void ParseLocation(Action parse)
+    {
+        try
+        {
+            parse();
+        }
+        catch (FormatException exception)
+        {
+            throw new BizException(exception.Message, "Input.Location");
+        }
+    }
+}

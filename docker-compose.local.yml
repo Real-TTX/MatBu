@@ -1,0 +1,18 @@
+# MatBu – Local (baut das Image aus diesem Ordner, Version local-<Datum>)
+#   docker compose -f docker-compose.local.yml up -d --build        →  http://localhost:9293   (erste Anmeldung: admin / admin)
+# Jede Änderung wird so getestet: neu bauen und den Stack neu starten (derselbe Befehl).
+name: matbu-local
+
+services:
+  web:
+    build: .
+    image: matbu:local
+    restart: unless-stopped
+    ports:
+      - "9293:9293"
+    volumes:
+      - web-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+volumes:
+  web-data:

@@ -1,20 +1,71 @@
-using MatBu.Data;
+using MatBu.Logic;
 using MatBu.Models;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace MatBu.Pages;
 
-public abstract class AppPageModel(PersistentStore store) : PageModel
+/// <summary>
+/// The base of every page behind the sign-in. Without a session the page sends the browser to the sign-in before any handler runs. Pages read
+/// and change nothing themselves: they call the business layer (<see cref="Biz"/> and the static <c>*Logic</c> classes), which checks the
+/// permissions itself.
+/// </summary>
+public abstract class AppPageModel : PageModel
 {
-    protected PersistentStore Store { get; } = store;
-    public AppUser? CurrentUser { get; private set; }
+    /// <summary>The business context of this request (the signed-in user, the store, the services).</summary>
+    protected Biz Biz => HttpContext.RequestServices.GetRequiredService<Biz>();
 
-    protected bool LoadUser()
+    public AppUser? CurrentUser => Biz.User;
+
+    public override void OnPageHandlerExecuting(PageHandlerExecutingContext context)
     {
-        var data = Store.Read();
-        var token = Request.Cookies["matbu_session"];
-        var session = data.UserSessions.FirstOrDefault(x => x.Token == token && x.ExpiresDate > DateTimeOffset.UtcNow);
-        CurrentUser = session is null ? null : data.Users.FirstOrDefault(x => x.Id == session.UserId);
-        return CurrentUser is not null;
+        if (Biz.User is null)
+        {
+            context.Result = RedirectToPage("/Login");
+        }
+    }
+
+    /// <summary>
+    /// Runs an operation of the business layer for a form: a broken rule (<see cref="BizException"/>) becomes the error of its field and the
+    /// answer is false, so the handler shows the form again. A form whose values could not even be read (a number field with text) does not
+    /// run the operation at all.
+    /// </summary>
+    protected bool TryRun(Action operation)
+    {
+        if (!ModelState.IsValid)
+        {
+            return false;
+        }
+
+        try
+        {
+            operation();
+            return true;
+        }
+        catch (BizException exception)
+        {
+            ModelState.AddModelError(exception.Field ?? string.Empty, exception.Message);
+            return false;
+        }
+    }
+
+    /// <inheritdoc cref="TryRun(Action)"/>
+    protected async Task<bool> TryRunAsync(Func<Task> operation)
+    {
+        if (!ModelState.IsValid)
+        {
+            return false;
+        }
+
+        try
+        {
+            await operation();
+            return true;
+        }
+        catch (BizException exception)
+        {
+            ModelState.AddModelError(exception.Field ?? string.Empty, exception.Message);
+            return false;
+        }
     }
 }

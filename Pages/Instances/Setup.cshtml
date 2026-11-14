@@ -1,57 +1,45 @@
 @page
 @model MatBu.Pages.Instances.SetupModel
-@{ ViewData["Title"] = $"{Model.Instance.Name} einrichten"; ViewData["UserName"] = Model.CurrentUser?.UserName; }
-
-<div class="page-heading"><div><p class="eyebrow">Secondary</p><h1>@Model.Instance.Name einrichten</h1></div></div>
-
-<div class="panel secondary-setup">
-    <div class="setup-summary">
-        <div><small>Secondary</small><strong>@Model.Instance.Name</strong></div>
-        <div><small>Verbindet sich ausgehend mit</small><code>@Model.Instance.Endpoint</code></div>
-        <div><small>Eingehender Port</small><strong>Nicht erforderlich</strong></div>
-    </div>
-
-    @if (TempData["Message"] is string message) { <div class="test-result success">@message</div> }
-    @if (!string.IsNullOrWhiteSpace(Model.Error)) { <div class="test-result error">@Model.Error</div> }
-
-    @if (!string.IsNullOrWhiteSpace(Model.Compose))
-    {
-        <div class="compose-editor">
-            <div><label for="secondary-compose">Fertiges Production-Compose</label><small>Enthält das geheime Instance-Token.</small></div>
-            <textarea id="secondary-compose" readonly spellcheck="false">@Model.Compose</textarea>
-        </div>
-        <div class="secret-warning">Behandle diese Datei wie ein Kennwort. Wer das Token besitzt, kann sich als diese Secondary bei der Primary anmelden.</div>
-        <div class="form-actions button-row">
-            <button class="button primary" type="button" id="copy-compose">Compose kopieren</button>
-            <a class="button" asp-page-handler="Download" asp-route-id="@Model.Instance.Id"><svg class="ui-icon"><use href="#icon-download"></use></svg> Compose herunterladen</a>
-            <a class="button" asp-page="/Instances/Index">Zurück</a>
-        </div>
-        <div class="setup-command"><small>Auf der Secondary starten</small><code>docker compose up -d</code></div>
-    }
-
-    <form method="post" asp-page-handler="Regenerate" asp-route-id="@Model.Instance.Id" class="token-rotate" onsubmit="return confirm('Das bisherige Token wird sofort ungültig. Token wirklich erneuern?')">
-        <button class="button danger" type="submit">Token erneuern</button>
-        <small>Danach muss das neu heruntergeladene Compose auf der Secondary eingespielt werden.</small>
-    </form>
-</div>
-
-@section Scripts {
-<script>
-    (() => {
-        const button = document.getElementById('copy-compose');
-        const compose = document.getElementById('secondary-compose');
-        if (!button || !compose) return;
-        button.addEventListener('click', async () => {
-            try {
-                await navigator.clipboard.writeText(compose.value);
-                button.textContent = 'Kopiert';
-            } catch {
-                compose.select();
-                document.execCommand('copy');
-                button.textContent = 'Kopiert';
-            }
-            window.setTimeout(() => button.textContent = 'Compose kopieren', 1800);
-        });
-    })();
-</script>
+@{
+    ViewData["Title"] = $"{Model.Instance.Name} einrichten";
+    ViewData["Sub"] = "Das fertige Compose auf dem entfernten Host als docker-compose.yml ablegen und mit docker compose up -d starten.";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Instanzen", Url.Page("/Instances/Index")) };
+    var composeId = $"secondary-compose-{Model.Instance.Id}";
 }
+
+@if (!string.IsNullOrWhiteSpace(Model.Error))
+{
+    <div class="mat-alert mat-alert--danger" role="alert"><icon name="x-circle" /><div class="mat-alert__body"><strong>Kein Compose.</strong> @Model.Error</div></div>
+}
+
+<section class="mat-card">
+    <div class="mat-card__head"><icon name="server" /><h2 class="mat-card__title">Secondary</h2></div>
+    <div class="mat-card__body">
+        <dl class="mat-kv">
+            <dt>Secondary</dt><dd>@Model.Instance.Name</dd>
+            <dt>Verbindet sich ausgehend mit</dt><dd class="mat-mono">@Model.Instance.Endpoint</dd>
+            <dt>Eingehender Port</dt><dd>Nicht erforderlich</dd>
+        </dl>
+    </div>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(Model.Compose))
+{
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="file-text" /><h2 class="mat-card__title">Fertiges Production-Compose</h2></div>
+        <div class="mat-card__body mat-stack">
+            <p class="mat-muted">Enthält das geheime Instance-Token. Auf dem entfernten Host als <code>docker-compose.yml</code> ablegen.</p>
+            <pre class="mat-code" id="@composeId"><code>@Model.Compose</code></pre>
+            <div class="mat-row">
+                <button type="button" class="mat-btn mat-btn--secondary" data-copy="#@composeId"><icon name="copy" /><span>Compose kopieren</span></button>
+            </div>
+            <div class="mat-alert mat-alert--warning"><icon name="key" /><div class="mat-alert__body"><strong>Wie ein Kennwort behandeln.</strong> Wer das Token besitzt, kann sich als diese Secondary bei der Primary anmelden. Nach „Token erneuern“ muss das neue Compose auf der Secondary eingespielt werden.</div></div>
+            <p>Danach auf der Secondary starten:</p>
+            <pre class="mat-code"><code>docker compose up -d</code></pre>
+        </div>
+    </section>
+}
+
+<form method="post">
+    <partial name="_ActionBar" model="Model.Actions" />
+</form>

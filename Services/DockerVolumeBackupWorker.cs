@@ -3,19 +3,29 @@ using MatBu.Models;
 
 namespace MatBu.Services;
 
-public sealed class DockerVolumeBackupWorker(PersistentStore store, BackupTaskExecutor executor, ILogger<DockerVolumeBackupWorker> logger) : BackgroundService
+/// <summary>
+/// Runs the jobs the scheduler (or "Jetzt ausführen") marked as <c>Geplant</c>. On a Primary exactly one process per data folder does this:
+/// the one that holds the <see cref="JobExecutorLock"/>. A Secondary never runs jobs of its own; it executes the commands of its Primary.
+/// </summary>
+public sealed class DockerVolumeBackupWorker(
+    PersistentStore store,
+    BackupTaskExecutor executor,
+    DockerConsistencyService consistency,
+    IHostEnvironment environment,
+    ILogger<DockerVolumeBackupWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var isTransferWorker = string.Equals(Environment.GetEnvironmentVariable("MATBU_DOCKER_WORKER"), "true", StringComparison.OrdinalIgnoreCase);
-        var isAllInOne = string.Equals(Environment.GetEnvironmentVariable("MATBU_ALL_IN_ONE"), "true", StringComparison.OrdinalIgnoreCase);
-        if (!isTransferWorker && !isAllInOne)
+        if (MatBuRole.IsSecondary)
         {
-            await Task.Delay(Timeout.Infinite, stoppingToken);
             return;
         }
 
-        logger.LogInformation("MatBu transfer worker started");
+        using var executorLock = await JobExecutorLock.AcquireAsync(MatBuRole.DataPath(environment), logger, stoppingToken);
+        logger.LogInformation("MatBu job executor started");
+
+        // Only the executor pauses containers or runs hooks, so only it finishes what an executor that crashed left behind.
+        await RecoverConsistencyLeasesAsync(stoppingToken);
         RecoverInterruptedJobs();
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -46,6 +56,23 @@ public sealed class DockerVolumeBackupWorker(PersistentStore store, BackupTaskEx
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogError(ex, "Transfer worker cycle failed"); }
             await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+        }
+    }
+
+    private async Task RecoverConsistencyLeasesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await consistency.RecoverPendingAsync(stoppingToken);
+            logger.LogInformation("Docker consistency recovery check completed");
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Docker consistency recovery check failed");
         }
     }
 

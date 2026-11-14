@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 128" width="360" height="128" role="img" aria-label="MatBu">
+  <!-- MatBu logo for dark backgrounds: mark (matbu-mark.svg at 25 %) + wordmark + tagline.
+       Text uses the UI font stack; the width leaves room for wider fallback fonts. -->
+  <rect width="128" height="128" rx="28" fill="#0b7f8a"/>
+  <path fill="#fff" transform="scale(.25)" d="M88 84L256 224L424 84V356A32 32 0 0 1 392 388H311.2V420L244 364L311.2 308V340H364A12 12 0 0 0 376 328V192L256 292L136 192V292H188.8V260L256 316L188.8 372V340H148A12 12 0 0 0 136 352V416A4 4 0 0 1 132 420H92A4 4 0 0 1 88 416Z"/>
+  <g font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+    <text x="150" y="69" fill="#e5f3f4" font-size="60" font-weight="700" letter-spacing="-1.5">MatBu</text>
+    <text x="152" y="101" fill="#9eb7b9" font-size="22" font-weight="500" letter-spacing=".3">Backup &amp; Sync</text>
+  </g>
+</svg>

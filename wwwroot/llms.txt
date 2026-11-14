@@ -1,0 +1,22 @@
+# MatBu
+
+> MatBu is a self-hosted backup and sync server (ASP.NET Core, German user interface). It backs up files, SMB shares, Docker volumes and Proxmox VE guests to local folders, SMB shares or a Proxmox Backup Server, as full, forward incremental, differential or reverse incremental backups with SHA-256 checks. Secondary instances in other networks connect outward to their Primary over HTTPS, so they need no open port.
+
+Every page needs an account (local sign-in or MatIdentity). Nothing of an installation is public except the endpoints below; there is no data to read without credentials.
+
+## Platform API (the contract of the Mat apps)
+
+- `GET /api`: the self-description of MatBu (pages, tiles, settings, actions, roles) as JSON; anonymous.
+- `GET /api/health`: `ok`, `degraded` or `down` with the checks `database`, `backups`, `objects` and `secondaries`; HTTP 503 only for `down`; anonymous.
+- `GET /api/state`, `GET /api/state/{key}`: the values of the tiles (active jobs, last backup, next run, running and failed runs, storage used). Header `X-Api-Key` (MAT_API_KEY) or a MatIdentity token.
+- `GET /api/configure`, `PUT /api/configure`: time zone and notifications (webhook, e-mail). Same access.
+- `POST /api/actions/{id}`: for example `runBackups` (start every active backup job now). Same access.
+
+## Monitoring
+
+- `GET /api/monitoring/health` with the header `X-MatBu-Token` (the monitoring token an administrator reads under Einstellungen → Monitoring API): 200 `Healthy` or 503 `Degraded` with the objects, jobs and runs that need attention.
+
+## Links
+
+- [Sign in](/Login)
+- [Source code and documentation](https://github.com/Real-TTX/MatBu)

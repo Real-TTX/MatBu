@@ -21,6 +21,14 @@ public sealed class SecondaryComposeGeneratorTests
     }
 
     [Fact]
+    public void TheSecondaryRunsTheChannelOfItsPrimary()
+    {
+        Assert.Contains("image: ghcr.io/real-ttx/matbu:nightly", SecondaryComposeGenerator.Generate("https://backup.example.de", "token", "nightly"));
+        Assert.Contains("image: ghcr.io/real-ttx/matbu:latest", SecondaryComposeGenerator.Generate("https://backup.example.de", "token", "release"));
+        Assert.Contains("image: ghcr.io/real-ttx/matbu:latest", SecondaryComposeGenerator.Generate("https://backup.example.de", "token", "local"));
+    }
+
+    [Fact]
     public void GeneratedTokensAreUrlSafeAndIndependent()
     {
         var first = SecondaryComposeGenerator.GenerateToken();

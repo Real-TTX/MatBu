@@ -1,0 +1,123 @@
+@model MatBu.Controls.ToolbarModel
+@*
+    The toolbar of a list (MatUi LIST-02/03/04, Controls/ListModels.cs): the search as a field at the left, Filter and Sort at the right end as
+    buttons that open a dialog, and a chip with an X for every filter in effect. All fields belong to the one GET form (form="..."), so each
+    dialog sends the whole state. The first child of <div class="mat-list">.
+*@
+@{
+    var id = Model.Id;
+    var form = id + "-form";
+}
+<div class="mat-toolbar" role="toolbar" aria-label="@Model.Label: Werkzeuge">
+    <div class="mat-input-icon mat-toolbar__search">
+        @Ui.Icon("search")
+        <input class="mat-input" type="search" id="@id-q" name="@Model.SearchName" form="@form" value="@Model.Search" placeholder="@Model.SearchPlaceholder" aria-label="@Model.Label durchsuchen" autocomplete="off" enterkeyhint="search" data-shortcut="/" />
+    </div>
+    <span class="mat-toolbar__spacer"></span>
+    @if (Model.Info is not null)
+    {
+        <span class="mat-toolbar__info" aria-live="polite">@Model.Info</span>
+    }
+    @if (Model.Filters.Count > 0 || Model.SortOptions.Count > 0)
+    {
+        <div class="mat-toolbar__end">
+            @if (Model.Filters.Count > 0)
+            {
+                <button type="button" class="mat-btn mat-btn--ghost mat-toolbar__btn @(Model.ActiveFilters > 0 ? "is-active" : "")" data-dialog-open="@id-filter" aria-haspopup="dialog">
+                    @Ui.Icon("sliders")<span>Filter</span>@if (Model.ActiveFilters > 0) { <span class="mat-badge">@Model.ActiveFilters</span> }
+                </button>
+            }
+            @if (Model.SortOptions.Count > 0)
+            {
+                <button type="button" class="mat-btn mat-btn--ghost mat-toolbar__btn @(Model.SortActive ? "is-active" : "")" data-dialog-open="@id-sort" aria-haspopup="dialog">
+                    @Ui.Icon("sort")<span>Sortieren</span>@if (Model.SortActive) { <small>@Model.SortLabel</small> }
+                </button>
+            }
+        </div>
+    }
+</div>
+
+@if (Model.ActiveFilters > 0)
+{
+    <div class="mat-chips" role="group" aria-label="Aktive Filter">
+        @foreach (var filter in Model.Filters.Where(filter => filter.IsActive))
+        {
+            <span class="mat-chip">@filter.FieldLabel: @(filter.Options.FirstOrDefault(option => option.Value == filter.Selected)?.Label ?? filter.Selected)<a class="mat-chip__x" href="@Model.UrlWithout(filter.Name)" aria-label="Filter @filter.FieldLabel entfernen">@Ui.Icon("x")</a></span>
+        }
+    </div>
+}
+
+<form id="@form" method="get" action="@Model.Action" hidden>
+    @foreach (var (name, value) in Model.Keep.Where(pair => !string.IsNullOrEmpty(pair.Value)))
+    {
+        <input type="hidden" name="@name" value="@value" />
+    }
+</form>
+
+@if (Model.Filters.Count > 0)
+{
+    <dialog class="mat-dialog mat-dialog--sm" id="@id-filter" aria-labelledby="@id-filter-title">
+        <div class="mat-dialog__form">
+            <div class="mat-dialog__head">
+                @Ui.Icon("sliders")
+                <h2 class="mat-dialog__title" id="@id-filter-title">Filter</h2>
+                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-dialog__close" data-dialog-close aria-label="Schließen">@Ui.Icon("x")</button>
+            </div>
+            <div class="mat-dialog__body mat-form">
+                @foreach (var filter in Model.Filters)
+                {
+                    <div class="mat-field">
+                        <label class="mat-label" for="@id-f-@filter.Name">@filter.FieldLabel</label>
+                        <select class="mat-select" id="@id-f-@filter.Name" name="@filter.Name" form="@form">
+                            <option value="" selected="@(!filter.IsActive)">@filter.AllLabel</option>
+                            @foreach (var option in filter.Options)
+                            {
+                                <option value="@option.Value" selected="@(option.Value == filter.Selected)">@option.Label</option>
+                            }
+                        </select>
+                    </div>
+                }
+            </div>
+            <div class="mat-dialog__foot">
+                <div class="mat-btn-row mat-btn-row--plain">
+                    <button type="submit" form="@form" class="mat-btn mat-btn--primary">@Ui.Icon("sliders")<span>Anwenden</span></button>
+                    <button type="button" class="mat-btn mat-btn--secondary" data-dialog-close>Abbrechen</button>
+                    <span class="mat-btn-row__spacer"></span>
+                    <a class="mat-btn mat-btn--ghost mat-btn--end" href="@Model.Action">Alles zurücksetzen</a>
+                </div>
+            </div>
+        </div>
+    </dialog>
+}
+
+@if (Model.SortOptions.Count > 0)
+{
+    <dialog class="mat-dialog mat-dialog--sm" id="@id-sort" aria-labelledby="@id-sort-title">
+        <div class="mat-dialog__form">
+            <div class="mat-dialog__head">
+                @Ui.Icon("sort")
+                <h2 class="mat-dialog__title" id="@id-sort-title">Sortieren</h2>
+                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-dialog__close" data-dialog-close aria-label="Schließen">@Ui.Icon("x")</button>
+            </div>
+            <div class="mat-dialog__body mat-form">
+                <fieldset class="mat-field mat-fieldset">
+                    <legend class="mat-label">Sortieren nach</legend>
+                    <div class="mat-options">
+                        @foreach (var option in Model.SortOptions)
+                        {
+                            <label class="mat-option"><input type="radio" id="@id-sort-@option.Value" name="@Model.SortName" value="@option.Value" form="@form" checked="@(option.Value == (Model.Sort ?? Model.SortOptions[0].Value))" /><span>@option.Label</span></label>
+                        }
+                    </div>
+                </fieldset>
+            </div>
+            <div class="mat-dialog__foot">
+                <div class="mat-btn-row mat-btn-row--plain">
+                    <button type="submit" form="@form" class="mat-btn mat-btn--primary">@Ui.Icon("sort")<span>Anwenden</span></button>
+                    <button type="button" class="mat-btn mat-btn--secondary" data-dialog-close>Abbrechen</button>
+                    <span class="mat-btn-row__spacer"></span>
+                    <a class="mat-btn mat-btn--ghost mat-btn--end" href="@Model.UrlWithout(Model.SortName)">Standard-Reihenfolge</a>
+                </div>
+            </div>
+        </div>
+    </dialog>
+}

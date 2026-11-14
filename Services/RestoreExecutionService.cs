@@ -1,6 +1,7 @@
 using System.Formats.Tar;
 using System.Text.Json;
 using MatBu.Data;
+using MatBu.Logic;
 using MatBu.Models;
 
 namespace MatBu.Services;
@@ -29,7 +30,7 @@ public sealed class RestoreExecutionService(
     public static string BuildDefaultFolderName(TransferJob sourceJob)
     {
         var taskName = SanitizeFolderSegment(sourceJob.TaskName);
-        var timestamp = sourceJob.CreateDate.ToLocalTime().ToString("yyyy-MM-dd HH-mm-ss");
+        var timestamp = sourceJob.CreateDate.InAppZone().ToString("yyyy-MM-dd HH-mm-ss");
         return $"Restore {taskName} {timestamp}";
     }
 

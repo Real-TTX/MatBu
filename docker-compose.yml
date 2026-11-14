@@ -1,24 +1,18 @@
+# MatBu – Release (Branch main, Image :latest)
+#   docker compose up -d        →  http://localhost:9293   (erste Anmeldung: admin / admin, danach das Passwort ändern)
+# Alles Weitere (Zeitzone, Transfer, Benachrichtigungen, Secondary-Instanzen) wird in der Oberfläche eingestellt.
+name: matbu
+
 services:
-  matbu:
-    build: .
+  web:
+    image: ghcr.io/real-ttx/matbu:latest
+    restart: unless-stopped
     ports:
       - "9293:9293"
-    environment:
-      ASPNETCORE_ENVIRONMENT: Development
-      MATBU_DATA_PATH: /data
     volumes:
-      - matbu-data:/data
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-
-  matbu-worker:
-    build: .
-    environment:
-      ASPNETCORE_ENVIRONMENT: Development
-      MATBU_DATA_PATH: /data
-      MATBU_DOCKER_WORKER: "true"
-    volumes:
-      - matbu-data:/data
+      - web-data:/data
+      # Docker-Volumes dieses Hosts sichern (und Container für konsistente Backups pausieren).
       - /var/run/docker.sock:/var/run/docker.sock:ro
 
 volumes:
-  matbu-data:
+  web-data:

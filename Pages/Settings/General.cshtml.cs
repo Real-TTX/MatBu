@@ -1,65 +1,37 @@
-using MatBu.Data;
-using MatBu.Models;
+using MatBu.Controls;
+using MatBu.Logic;
 using MatBu.Services;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Rendering;
 
 namespace MatBu.Pages.Settings;
 
-public sealed class GeneralModel(PersistentStore store, GeneralSettingsStore settingsStore) : AppPageModel(store)
+public sealed class GeneralModel : AppPageModel
 {
     [BindProperty] public GeneralSettings Input { get; set; } = new();
-    public string? Message { get; private set; }
-    public bool MessageIsError { get; private set; }
-    public IReadOnlyList<SelectListItem> TimeZones { get; private set; } = [];
-    public string CurrentZoneLabel { get; private set; } = "";
-    public string CurrentLocalTime { get; private set; } = "";
+    public IReadOnlyList<TimeZoneChoice> TimeZones { get; private set; } = [];
+    public TimeZoneState InForce { get; private set; } = new("", "");
 
-    public IActionResult OnGet()
+    public ActionBarModel Actions => new([ActionItem.Save(), ActionItem.Back(Url.Page("/Index")!)]);
+
+    public void OnGet()
     {
-        if (!LoadAdmin()) return CurrentUser is null ? RedirectToPage("/Login") : Forbid();
-        Input = settingsStore.Read();
+        Input = SettingsLogic.General(Biz);
         LoadView();
-        return Page();
     }
 
-    public IActionResult OnPostSave()
+    public void OnPostSave()
     {
-        if (!LoadAdmin()) return CurrentUser is null ? RedirectToPage("/Login") : Forbid();
-        if (!GeneralSettingsStore.IsKnownTimeZone(Input.TimeZoneId))
+        if (TryRun(() => Input = SettingsLogic.SaveGeneral(Biz, Input)))
         {
-            Message = "Die gewählte Zeitzone ist auf diesem System nicht bekannt.";
-            MessageIsError = true;
-            LoadView();
-            return Page();
+            TempData["Message"] = "Zeitzone gespeichert. Der Zeitplan verwendet ab sofort diese Zeitzone.";
         }
-        try { Input = settingsStore.Save(Input); }
-        catch (IOException ex) { Message = $"Einstellungen konnten nicht gespeichert werden: {ex.Message}"; MessageIsError = true; LoadView(); return Page(); }
-        Message = "Zeitzone gespeichert. Der Zeitplan verwendet ab sofort diese Zeitzone.";
-        MessageIsError = false;
-        LoadView();
-        return Page();
-    }
 
-    private bool LoadAdmin()
-    {
-        if (!LoadUser()) return false;
-        ViewData["UserName"] = CurrentUser!.UserName;
-        return CurrentUser.Role == UserRole.Admin;
+        LoadView();
     }
 
     private void LoadView()
     {
-        TimeZones = TimeZoneInfo.GetSystemTimeZones()
-            .OrderBy(zone => zone.BaseUtcOffset)
-            .ThenBy(zone => zone.Id, StringComparer.OrdinalIgnoreCase)
-            .Select(zone => new SelectListItem($"{zone.Id} ({FormatOffset(zone.BaseUtcOffset)})", zone.Id, zone.Id == Input.TimeZoneId))
-            .ToList();
-        var resolved = settingsStore.ResolveTimeZone();
-        CurrentZoneLabel = resolved.Id;
-        CurrentLocalTime = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, resolved).ToString("dd.MM.yyyy HH:mm");
+        TimeZones = SettingsLogic.TimeZones(Biz);
+        InForce = SettingsLogic.TimeZoneInForce(Biz);
     }
-
-    private static string FormatOffset(TimeSpan offset) =>
-        $"UTC{(offset < TimeSpan.Zero ? "-" : "+")}{offset:hh\\:mm}";
 }

@@ -1,80 +1,180 @@
+@inject MatBu.Logic.Biz Biz
+@inject Toolkit Toolkit
+@*
+    The shell of every signed-in page (MatUi, MatDesign): the menu on the left, the bar with the breadcrumb on top, the page with its heading.
+    A page fills in: Title (also the heading), Heading (a heading other than the title), Sub (a line under the heading), Crumbs (the way back,
+    a list of (Text, Url) before the current page), Width ("narrow" or "wide") and the section Actions (buttons in the top bar).
+    The sign-in uses _Bare (no menu).
+*@
 @{
-    var pageTitle = ViewData["Title"]?.ToString() ?? "MatBu";
-    var currentUserName = ViewData["UserName"]?.ToString() ?? "Benutzer";
-    var initials = string.Concat(currentUserName.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(part => char.ToUpperInvariant(part[0])).Take(2));
-    if (string.IsNullOrWhiteSpace(initials)) initials = "U";
+    var path = Context.Request.Path.Value ?? "/";
+    bool IsActive(params string[] prefixes) => prefixes.Any(prefix => prefix == "/"
+        ? path == "/"
+        : path.Equals(prefix, StringComparison.OrdinalIgnoreCase) || path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase));
+
+    var title = ViewData["Title"] as string ?? Ui.App.Name;
+    var heading = ViewData["Heading"] as string ?? title;
+    var sub = ViewData["Sub"] as string;
+    var width = ViewData["Width"] as string;
+    var crumbs = ViewData["Crumbs"] as IReadOnlyList<(string Text, string? Url)> ?? [];
+    var userName = Biz.User?.UserName ?? "Benutzer";
+    var role = MatBu.Logic.UserLogic.RoleLabel(Biz.User?.Role ?? UserRole.User);
+    var version = MatBu.Services.MatBuVersion.Current;
+
+    var menu = new List<(string? Group, List<(string Href, string Icon, string Text, bool Active)> Items)>
+    {
+        (null, [
+            ("/", "dashboard", "Dashboard", IsActive("/")),
+            ("/Tasks", "list-checks", "Jobs", IsActive("/Tasks", "/Jobs", "/Restore")),
+            ("/Objects", "database", "Objects", IsActive("/Objects")),
+            ("/Instances", "server", "Instanzen", IsActive("/Instances")),
+            ("/Protocol", "list", "Protokoll", IsActive("/Protocol")),
+        ]),
+    };
+    if (Biz.IsAdmin)
+    {
+        menu.Add(("Verwaltung", [
+            ("/Users", "users", "Benutzer", IsActive("/Users")),
+            ("/Settings/General", "settings", "Einstellungen", IsActive("/Settings")),
+        ]));
+    }
 }
 <!DOCTYPE html>
-<html lang="de">
-<head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0b7f8a" />
-    <title>@(ViewData["Title"] is string title ? $"{title} · MatBu" : "MatBu")</title>
-    <link rel="icon" type="image/svg+xml" href="~/favicon.svg" />
-    <link rel="icon" type="image/png" href="~/branding/matbu-app-icon.png" />
-    <link rel="apple-touch-icon" href="~/branding/matbu-app-icon.png" />
-    <link rel="manifest" href="~/site.webmanifest" />
-    <link rel="stylesheet" href="~/styles.css" asp-append-version="true" />
-    <link rel="stylesheet" href="~/schedule.css" asp-append-version="true" />
-</head>
+<html lang="de" data-app="@Ui.App.Id" data-density="compact"
+      data-dlg-ok="OK" data-dlg-cancel="Abbrechen" data-dlg-close="Schließen" data-dlg-confirm="Bestätigen" data-dlg-notice="Hinweis" data-dlg-input="Eingabe"
+      data-msg-required="Bitte ausfüllen." data-msg-type="Bitte einen gültigen Wert eingeben." data-msg-pattern="Das Format passt nicht." data-msg-range="Der Wert liegt außerhalb des erlaubten Bereichs."
+      data-copied="Kopiert" data-time-zone="@MatBu.Logic.AppTime.ZoneId">
+<partial name="_Head" model="@(title == Ui.App.Name ? Ui.App.Name : $"{title} · {Ui.App.Name}")" />
 <body>
-    <svg class="ui-icon-sprite" aria-hidden="true">
-        <symbol id="icon-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4Z" /></symbol>
-        <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H9l2 2h7.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-10Z" /></symbol>
-        <symbol id="icon-pencil" viewBox="0 0 24 24"><path d="M14.5 5.5 18.5 9.5M4 20l4.5-1 10-10a2.8 2.8 0 0 0-4-4l-10 10L4 20Z" /></symbol>
-        <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></symbol>
-        <symbol id="icon-log" viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6" /></symbol>
-        <symbol id="icon-retry" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5m10-1a7 7 0 0 0-12-4L4 10m1 3a7 7 0 0 0 12 4l3-3" /></symbol>
-        <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14" /></symbol>
-        <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="M4 5h16v14H4V5Zm4 4 3 3-3 3m5 0h3" /></symbol>
-        <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5" /></symbol>
-        <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></symbol>
-        <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5m4-4 4-4-4-4m4 4H9" /></symbol>
-        <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" /></symbol>
-        <symbol id="icon-sliders" viewBox="0 0 24 24"><path d="M4 6h10m4 0h2M4 12h6m4 0h6M4 18h10m4 0h2M14 4v4M10 10v4M14 16v4" /></symbol>
-        <symbol id="icon-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1M2 12h3m14 0h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></symbol>
-    </svg>
-    <div class="app-shell">
-        <aside class="sidebar">
-            <div class="brand"><img class="brand-mark" src="~/branding/matbu-app-icon.png" alt="" width="38" height="38" /><div><strong>MatBu</strong><span>Backup &amp; Sync</span></div></div>
-            <nav>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString() == "/Index" ? "active" : "")" asp-page="/Index"><span>⌂</span>Dashboard</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Tasks") == true || ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Jobs") == true || ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Restore") == true ? "active" : "")" asp-page="/Tasks/Index"><span>↻</span>Jobs</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Objects") == true ? "active" : "")" asp-page="/Objects/Index"><span>◈</span>Objects</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Instances") == true ? "active" : "")" asp-page="/Instances/Index"><span>⇄</span>Instanzen</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Users") == true ? "active" : "")" asp-page="/Users"><span>♙</span>Benutzer</a>
-                <a class="nav-item @(ViewContext.RouteData.Values["page"]?.ToString()?.StartsWith("/Protocol") == true ? "active" : "")" asp-page="/Protocol/Index"><span>▤</span>Protokoll</a>
+    <a class="mat-skip" href="#main">Zum Inhalt springen</a>
+    @Html.Raw(Toolkit.Sprite)
+
+    <div class="mat-app">
+        <aside class="mat-nav" id="mat-nav">
+            <div class="mat-nav__brand">
+                <a href="/" aria-label="@Ui.App.Name, Dashboard">
+                    @Ui.Logo()
+                    <span>
+                        <span class="mat-nav__name">@Ui.App.Name</span>
+                        <span class="mat-nav__tagline">@Ui.App.Tagline</span>
+                    </span>
+                </a>
+                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-nav__close" data-nav-close aria-label="Menü schließen">@Ui.Icon("x")</button>
+            </div>
+
+            <nav class="mat-nav__scroll" aria-label="Hauptmenü">
+                <ul class="mat-nav__list">
+                    @if (Biz.CanEdit)
+                    {
+                        <li><a class="mat-nav__item mat-nav__item--primary" href="/Tasks/Edit">@Ui.Icon("plus")<span>Job erstellen</span></a></li>
+                    }
+                    @foreach (var group in menu)
+                    {
+                        if (group.Group is not null)
+                        {
+                            <li class="mat-nav__group" role="presentation">@group.Group</li>
+                        }
+
+                        foreach (var item in group.Items)
+                        {
+                            <li>
+                                <a class="mat-nav__item @(item.Active ? "is-active" : "")" href="@item.Href" aria-current="@(item.Active ? "page" : null)">
+                                    @Ui.Icon(item.Icon)<span>@item.Text</span>
+                                </a>
+                            </li>
+                        }
+                    }
+                </ul>
             </nav>
-            <div class="sidebar-bottom">
-                <div class="sidebar-account">
-                    <div class="avatar">@initials</div>
-                    <div class="sidebar-account-copy"><strong>@currentUserName</strong><small>Lokales Konto</small></div>
+
+            <div class="mat-nav__foot">
+                <div class="mat-nav__account">
+                    <button type="button" class="mat-user" data-menu-toggle="user-menu" aria-haspopup="menu" aria-expanded="false">
+                        <span class="mat-avatar" aria-hidden="true">@Ui.Initials(userName)</span>
+                        <span class="mat-user__text">
+                            <span class="mat-user__name">@userName</span>
+                            <span class="mat-user__role">@role</span>
+                        </span>
+                        @Ui.Icon("chevron-up", "mat-user__chev")
+                    </button>
+                    <button type="button" class="mat-theme" data-theme-toggle data-theme-state="system" aria-label="Design: System. Klicken für Hell." title="Design: System. Klicken für Hell.">
+                        <svg class="mat-icon" data-theme-icon="system" aria-hidden="true" focusable="false"><use href="#mat-i-monitor"></use></svg>
+                        <svg class="mat-icon" data-theme-icon="light" aria-hidden="true" focusable="false"><use href="#mat-i-sun"></use></svg>
+                        <svg class="mat-icon" data-theme-icon="dark" aria-hidden="true" focusable="false"><use href="#mat-i-moon"></use></svg>
+                    </button>
                 </div>
-                <div class="sidebar-tools" aria-label="Benutzer und Darstellung">
-                    <button class="sidebar-tool theme-toggle" type="button" data-theme-toggle aria-label="Darstellung: System" title="Darstellung: System">◐</button>
-                    <a class="sidebar-tool" asp-page="/Settings/General" aria-label="Allgemein" title="Allgemein"><svg class="ui-icon"><use href="#icon-cog"></use></svg></a>
-                    <a class="sidebar-tool" asp-page="/Settings/Transfer" aria-label="Transfer &amp; Speicher" title="Transfer &amp; Speicher"><svg class="ui-icon"><use href="#icon-sliders"></use></svg></a>
-                    <a class="sidebar-tool" asp-page="/Settings/Notifications" aria-label="Benachrichtigungen" title="Benachrichtigungen"><svg class="ui-icon"><use href="#icon-bell"></use></svg></a>
-                    <form method="post" action="/Logout" asp-antiforgery="true" class="sidebar-logout-form"><button class="sidebar-tool danger" type="submit" aria-label="Abmelden" title="Abmelden"><svg class="ui-icon"><use href="#icon-logout"></use></svg></button></form>
-                </div>
-                <div class="connection"><i></i><span>System online</span></div>
-                <small>v@(MatBu.Services.MatBuVersion.Current) · local</small>
+                <a class="mat-nav__version" href="/About" title="Über @Ui.App.Name" aria-current="@(IsActive("/About") ? "page" : null)">@Ui.App.Name @version</a>
             </div>
         </aside>
-        <main class="main">
-            <header class="topbar">
-                <div class="topbar-page-title"><h1>@pageTitle</h1></div>
-                <div class="mobile-topbar-tools">
-                    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Darstellung: System" title="Darstellung: System">◐</button>
-                    <div class="avatar" title="@currentUserName">@initials</div>
-                    <form method="post" action="/Logout" asp-antiforgery="true"><button class="mobile-logout" type="submit" aria-label="Abmelden" title="Abmelden"><svg class="ui-icon"><use href="#icon-logout"></use></svg></button></form>
-                </div>
+
+        <div class="mat-main">
+            <header class="mat-topbar">
+                <button type="button" class="mat-burger" data-nav-toggle aria-label="Menü öffnen" aria-controls="mat-nav" aria-expanded="false">@Ui.Icon("menu")</button>
+                <nav class="mat-crumbs" aria-label="Brotkrumen">
+                    <ol>
+                        @foreach (var crumb in crumbs)
+                        {
+                            if (crumb.Url is null)
+                            {
+                                <li>@crumb.Text</li>
+                            }
+                            else
+                            {
+                                <li><a href="@crumb.Url">@crumb.Text</a></li>
+                            }
+                        }
+                        <li aria-current="page">@title</li>
+                    </ol>
+                </nav>
+                @if (IsSectionDefined("Actions"))
+                {
+                    <div class="mat-topbar__actions">
+                        @await RenderSectionAsync("Actions")
+                    </div>
+                }
             </header>
-            <section class="content">@RenderBody()</section>
-        </main>
+
+            <main class="mat-page @(width == "narrow" ? "mat-page--narrow" : width == "wide" ? "mat-page--wide" : "")" id="main">
+                <div class="mat-alert mat-alert--warning matbu-connection" data-connection-banner role="status" aria-live="polite" hidden>
+                    @Ui.Icon("alert")
+                    <div class="mat-alert__body" data-connection-text>Keine Verbindung zu MatBu. Die Ansicht wird aktualisiert, sobald die Verbindung zurück ist.</div>
+                    <div class="mat-alert__actions"><button class="mat-btn mat-btn--secondary mat-btn--sm" type="button" data-connection-retry>@Ui.Icon("refresh")<span>Erneut verbinden</span></button></div>
+                </div>
+
+                <div class="mat-page__head">
+                    <div class="mat-page__title">
+                        <h1>@heading</h1>
+                        @if (!string.IsNullOrEmpty(sub))
+                        {
+                            <p class="mat-page__sub">@sub</p>
+                        }
+                    </div>
+                </div>
+
+                <partial name="_Flash" />
+
+                @RenderBody()
+            </main>
+        </div>
     </div>
-    <script src="~/theme.js" asp-append-version="true"></script>
+
+    <div class="mat-menu" id="user-menu" role="menu" aria-label="@userName" hidden>
+        <div class="mat-menu__head">
+            <span class="mat-avatar" aria-hidden="true">@Ui.Initials(userName)</span>
+            <div><strong>@userName</strong><small>@role</small></div>
+        </div>
+        <a class="mat-menu__item" role="menuitem" href="/About">@Ui.Icon("info")<span>Über @Ui.App.Name</span></a>
+        <button type="button" class="mat-menu__item" role="menuitem" data-pwa-install hidden>@Ui.Icon("download")<span>App installieren</span></button>
+        <div class="mat-menu__sep" role="separator"></div>
+        <form method="post" action="/Logout">
+            @Html.AntiForgeryToken()
+            <button type="submit" class="mat-menu__item" role="menuitem">@Ui.Icon("logout")<span>Abmelden</span></button>
+        </form>
+    </div>
+
+    <script src="~/matui/matui.js" asp-append-version="true"></script>
+    <script src="~/connection.js" asp-append-version="true"></script>
+    <script src="~/js/matbu.js" asp-append-version="true"></script>
     @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>

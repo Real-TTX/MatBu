@@ -1,0 +1,12 @@
+@*
+    What a page says after a redirect (the layout shows it on every page): TempData["Message"] as a toast that goes by itself (MatUi data-toast,
+    SHELL-12), TempData["Error"] as an alert that stays above the content.
+*@
+@if (TempData["Message"] is string message && message.Length > 0)
+{
+    <span data-toast="@message" data-tone="success" hidden></span>
+}
+@if (TempData["Error"] is string error && error.Length > 0)
+{
+    <div class="mat-alert mat-alert--danger matbu-flash" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body">@error</div><button type="button" class="mat-alert__close" data-dismiss aria-label="Schließen">@Ui.Icon("x")</button></div>
+}

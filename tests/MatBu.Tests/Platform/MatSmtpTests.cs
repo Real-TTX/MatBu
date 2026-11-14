@@ -220,7 +220,7 @@ public sealed class MatSmtpSiteTests(MatSmtpFactory site) : IClassFixture<MatSmt
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         var html = await page.Content.ReadAsStringAsync();
         var sentence = site.Services.GetRequiredService<MailServer>().Describe("de")!;
-        Assert.Contains($"<p class=\"settings-help\" id=\"smtp-fixed\">{HtmlEncoder.Default.Encode(sentence)}</p>", html);
+        Assert.Contains($"<div class=\"mat-alert__body\" id=\"smtp-fixed\">{HtmlEncoder.Default.Encode(sentence)}</div>", html);
         Assert.DoesNotContain(MatSmtpFactory.Password, html);
         Assert.DoesNotContain("own-password", html);
         foreach (var field in new[] { "SmtpHost", "SmtpPort", "SmtpUsername", "SmtpPassword", "MailFrom", "SmtpUseSsl" })

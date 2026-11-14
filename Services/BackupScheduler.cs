@@ -8,9 +8,9 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (string.Equals(Environment.GetEnvironmentVariable("MATBU_DOCKER_WORKER"), "true", StringComparison.OrdinalIgnoreCase))
+        // The worker of a split installation leaves the schedule to the web container.
+        if (MatBuRole.IsTransferWorker)
         {
-            await Task.Delay(Timeout.Infinite, stoppingToken);
             return;
         }
 

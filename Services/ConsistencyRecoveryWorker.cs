@@ -1,13 +1,18 @@
 namespace MatBu.Services;
 
+/// <summary>
+/// On a Secondary: finishes the Docker consistency leases (paused containers, post hooks) a crashed run left behind. On a Primary the job
+/// executor does this itself once it holds the executor lock (<see cref="DockerVolumeBackupWorker"/>).
+/// </summary>
 public sealed class ConsistencyRecoveryWorker(DockerConsistencyService consistency, ILogger<ConsistencyRecoveryWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var isSecondary = string.Equals(Environment.GetEnvironmentVariable("MATBU_INSTANCE_ROLE"), "Secondary", StringComparison.OrdinalIgnoreCase);
-        var isTransferWorker = string.Equals(Environment.GetEnvironmentVariable("MATBU_DOCKER_WORKER"), "true", StringComparison.OrdinalIgnoreCase);
-        var isAllInOne = string.Equals(Environment.GetEnvironmentVariable("MATBU_ALL_IN_ONE"), "true", StringComparison.OrdinalIgnoreCase);
-        if (!isSecondary && !isTransferWorker && !isAllInOne) return;
+        if (!MatBuRole.IsSecondary)
+        {
+            return;
+        }
+
         try
         {
             await consistency.RecoverPendingAsync(stoppingToken);

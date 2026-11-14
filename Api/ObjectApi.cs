@@ -1,0 +1,58 @@
+using MatBu.Logic;
+using MatBu.Models;
+
+namespace MatBu.Api;
+
+/// <summary>The objects (sources and targets) for scripts (session cookie). The rules are those of the pages (BackupObjectLogic).</summary>
+public static class ObjectApi
+{
+    public static void MapObjectApi(this WebApplication app)
+    {
+        app.MapGet("/api/objects", (Biz biz) => Results.Ok(BackupObjectLogic.List(biz).Select(row => WithUserName(biz, row.Object))));
+
+        app.MapGet("/api/objects/{id:long}", (long id, Biz biz) =>
+        {
+            var detail = BackupObjectLogic.Get(biz, id);
+            if (detail is null) return Results.NotFound();
+            detail.Object.SmbUsername = detail.CredentialUserName;
+            return Results.Ok(detail.Object);
+        });
+
+        app.MapPost("/api/objects", (ObjectUpsertRequest request, Biz biz) =>
+        {
+            var id = BackupObjectLogic.Save(biz, null, request.ToInput());
+            return Results.Created($"/api/objects/{id}", BackupObjectLogic.Get(biz, id)!.Object);
+        });
+
+        app.MapPut("/api/objects/{id:long}", (long id, ObjectUpsertRequest request, Biz biz) =>
+        {
+            if (BackupObjectLogic.Get(biz, id) is null) return Results.NotFound();
+            BackupObjectLogic.Save(biz, id, request.ToInput());
+            return Results.Ok(BackupObjectLogic.Get(biz, id)!.Object);
+        });
+
+        app.MapDelete("/api/objects/{id:long}", (long id, Biz biz) =>
+        {
+            if (BackupObjectLogic.Get(biz, id) is null) return Results.NotFound();
+            BackupObjectLogic.Delete(biz, id);
+            return Results.NoContent();
+        });
+
+        app.MapPost("/api/objects/{id:long}/test", async (long id, Biz biz, CancellationToken cancellationToken) =>
+        {
+            var result = await BackupObjectLogic.TestAsync(biz, id, cancellationToken);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        });
+    }
+
+    private static BackupObject WithUserName(Biz biz, BackupObject item)
+    {
+        if (BackupObjectLogic.UsesCredentials(item.Kind)) item.SmbUsername = BackupObjectLogic.Get(biz, item.Id)?.CredentialUserName;
+        return item;
+    }
+}
+
+public sealed record ObjectUpsertRequest(string Name, ObjectKind Kind, ObjectDirection Direction, string Location, string Detail, string? SmbUsername, string? SmbPassword, long InstanceId = 1)
+{
+    public BackupObjectInput ToInput() => new(Name, Kind, Direction, Location, Detail, InstanceId, SmbUsername, SmbPassword);
+}
