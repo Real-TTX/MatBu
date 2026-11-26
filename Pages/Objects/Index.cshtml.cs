@@ -1,45 +1,48 @@
-using MatBu.Data;
+using MatBu.Controls;
+using MatBu.Logic;
 using MatBu.Models;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Objects;
 
-public class IndexModel(PersistentStore store) : AppPageModel(store)
+public class IndexModel : AppPageModel
 {
-    public IReadOnlyList<BackupObject> Items { get; private set; } = [];
-    public IReadOnlyDictionary<long, string> InstanceNames { get; private set; } = new Dictionary<long, string>();
     [BindProperty(SupportsGet = true)] public string? Search { get; set; }
     [BindProperty(SupportsGet = true)] public string? KindFilter { get; set; }
     [BindProperty(SupportsGet = true)] public string Sort { get; set; } = "name";
     [BindProperty(SupportsGet = true)] public int PageNumber { get; set; } = 1;
-    public int TotalPages { get; private set; }
-    public bool CanEdit => CurrentUser?.Role != UserRole.User;
 
-    public string GetInstanceLabel(long instanceId) => InstanceNames.TryGetValue(instanceId, out var label) ? label : "Unbekannt";
+    public PagedList<BackupObjectRow> List { get; private set; } = PagedList<BackupObjectRow>.Create([], 1);
+    public bool CanEdit => Biz.CanEdit;
 
-    public IActionResult OnGet()
+    public ToolbarModel Toolbar => new()
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
+        Id = "objects",
+        Info = List.TotalItems == 1 ? "1 Object" : $"{List.TotalItems} Objects",
+        Action = Url.Page("/Objects/Index")!,
+        Label = "Objects",
+        Search = Search,
+        SearchPlaceholder = "Objects oder Pfade durchsuchen …",
+        Filters =
+        [
+            new ToolbarFilter("KindFilter", "Alle Typen", Enum.GetValues<ObjectKind>().Select(kind => new ToolbarOption(kind.ToString(), BackupObjectLogic.KindLabel(kind))).ToList(), KindFilter) { Label = "Typ" },
+        ],
+        SortOptions = [new("name", "Name"), new("updated", "Zuletzt geändert")],
+        Sort = Sort,
+    };
 
-        var data = Store.Read();
-        InstanceNames = data.Instances.ToDictionary(x => x.Id, x => $"{x.Name} ({x.Role})");
-        var query = data.Objects.AsEnumerable();
-        if (!string.IsNullOrWhiteSpace(Search)) query = query.Where(x => x.Name.Contains(Search, StringComparison.OrdinalIgnoreCase) || x.Location.Contains(Search, StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(KindFilter) && KindFilter != "Alle") query = query.Where(x => x.Kind.ToString().Equals(KindFilter, StringComparison.OrdinalIgnoreCase));
-        query = Sort == "updated" ? query.OrderByDescending(x => x.UpdateDate) : query.OrderBy(x => x.Name);
-        var all = query.ToList();
-        TotalPages = Math.Max(1, (int)Math.Ceiling(all.Count / 10d));
-        PageNumber = Math.Clamp(PageNumber, 1, TotalPages);
-        Items = all.Skip((PageNumber - 1) * 10).Take(10).ToList();
-        ViewData["UserName"] = CurrentUser!.UserName;
-        return Page();
-    }
-
-    public IActionResult OnPostDelete(long id)
+    public PagerModel Pager => PagerModel.For(List, Url.Page("/Objects/Index")!, new Dictionary<string, string?>
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        if (!CanEdit) return Forbid();
-        Store.Update(data => { data.Objects.RemoveAll(x => x.Id == id); data.SmbCredentials.RemoveAll(x => x.ObjectId == id); });
-        return RedirectToPage();
+        ["Search"] = Search,
+        ["KindFilter"] = KindFilter,
+        ["Sort"] = Sort,
+    });
+
+    public ActionBarModel Actions => new([CanEdit ? ActionItem.Create("Object erstellen", Url.Page("/Objects/Edit")!) : null]) { UnderList = true };
+
+    public void OnGet()
+    {
+        var kind = Enum.TryParse<ObjectKind>(KindFilter, out var parsed) ? parsed : (ObjectKind?)null;
+        List = PagedList<BackupObjectRow>.Create(BackupObjectLogic.List(Biz, Search, kind, Sort), PageNumber);
     }
 }

@@ -4,8 +4,51 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <Company>Matthias Schmoldt</Company>
+    <Authors>Matthias Schmoldt</Authors>
+    <Product>MatBu</Product>
+  </PropertyGroup>
+
+  <!-- Versioning (single source of truth: Major/Minor below). CI and the Dockerfile set Channel / BuildNumber / BuildDate:
+         release : <major>.<minor>.<build>-<date>   e.g. 0.7.42-20261109   (branch main)
+         nightly : nightly-<build>-<date>                                  (branch dev)
+         local   : local-<date>                                            (everything else: dotnet run, the local stack) -->
+  <PropertyGroup>
+    <MatBuMajor>0</MatBuMajor>
+    <MatBuMinor>7</MatBuMinor>
+
+    <BuildNumber Condition="'$(BuildNumber)' == ''">0</BuildNumber>
+    <Channel Condition="'$(Channel)' == ''">local</Channel>
+    <BuildDate Condition="'$(BuildDate)' == ''">$([System.DateTime]::UtcNow.ToString('yyyyMMdd'))</BuildDate>
+
+    <Version>$(MatBuMajor).$(MatBuMinor).$(BuildNumber)</Version>
+    <AssemblyVersion>$(MatBuMajor).$(MatBuMinor).0.0</AssemblyVersion>
+    <FileVersion>$(MatBuMajor).$(MatBuMinor).0.0</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Channel)' == 'release'">
+    <InformationalVersion>$(MatBuMajor).$(MatBuMinor).$(BuildNumber)-$(BuildDate)</InformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Channel)' == 'nightly'">
+    <InformationalVersion>nightly-$(BuildNumber)-$(BuildDate)</InformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Channel)' != 'release' and '$(Channel)' != 'nightly'">
+    <InformationalVersion>local-$(BuildDate)</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The channel and the build date, for the About page (MatBuVersion). -->
+    <AssemblyMetadata Include="MatBuChannel" Value="$(Channel)" />
+    <AssemblyMetadata Include="MatBuBuildDate" Value="$(BuildDate)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- MatPlatform (the copy in MatPlatform/, from MatDesign tools/matplatform-copy.js) needs these two. -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.13" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.13" />
+    <!-- Sends the notification mails (STARTTLS and TLS from the first byte, as MatSMTP may ask for). -->
+    <PackageReference Include="MailKit" Version="4.18.1" />
+    <!-- MailKit brings an older one with known vulnerabilities: pinned to the patched release. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.10" />
     <PackageReference Include="SMBLibrary" Version="1.5.7.1" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />

@@ -11,8 +11,7 @@ public sealed class NotificationDispatcher(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (string.Equals(Environment.GetEnvironmentVariable("MATBU_INSTANCE_ROLE"), "Secondary", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(Environment.GetEnvironmentVariable("MATBU_DOCKER_WORKER"), "true", StringComparison.OrdinalIgnoreCase)) return;
+        if (MatBuRole.IsSecondary || MatBuRole.IsTransferWorker) return;
 
         while (!stoppingToken.IsCancellationRequested)
         {

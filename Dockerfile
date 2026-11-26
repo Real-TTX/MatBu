@@ -1,21 +1,50 @@
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
-WORKDIR /app
-EXPOSE 9293
+# syntax=docker/dockerfile:1
+
+# ---------------------------------------------------------------------------
+# Build stage
+# ---------------------------------------------------------------------------
+# The build runs on the builder's own platform: the published app is portable (no app host), so the arm64 image needs no emulation here.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# The version (MatBu.csproj): CI sets release (main) or nightly (dev) with its run number; without arguments the build is local-<date>.
+ARG Channel=local
+ARG BuildNumber=0
+ARG BuildDate=
+WORKDIR /src
+
+# Restore first (better layer caching).
+COPY ["MatBu.csproj", "."]
+RUN dotnet restore "MatBu.csproj"
+
+COPY . .
+# Fall back to today's date when BuildDate is not supplied, so the version never ends in "-".
+RUN BUILD_DATE="${BuildDate:-$(date -u +%Y%m%d)}" && \
+    dotnet publish "MatBu.csproj" -c Release -o /app/publish --no-restore \
+    -p:UseAppHost=false \
+    -p:Channel=$Channel -p:BuildNumber=$BuildNumber -p:BuildDate=$BUILD_DATE
+
+# ---------------------------------------------------------------------------
+# Runtime stage (ASP.NET Core base image)
+# ---------------------------------------------------------------------------
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+
+LABEL org.opencontainers.image.title="MatBu" \
+      org.opencontainers.image.description="Backup & Sync für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox – mit Secondary-Instanzen hinter der Firewall" \
+      org.opencontainers.image.source="https://github.com/Real-TTX/MatBu"
+
+# curl for the health check, smbclient for SMB sources and targets.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl smbclient \
     && rm -rf /var/lib/apt/lists/*
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
-WORKDIR /src
-COPY ["MatBu.csproj", "."]
-RUN dotnet restore "MatBu.csproj"
-COPY . .
-RUN dotnet publish "MatBu.csproj" -c Release -o /app/publish /p:UseAppHost=false
-
-FROM base AS final
 WORKDIR /app
 COPY --from=build /app/publish .
-ENV ASPNETCORE_URLS=http://+:9293
-ENV MATBU_DATA_PATH=/data
+
+ENV ASPNETCORE_URLS=http://+:9293 \
+    MATBU_DATA_PATH=/data
+EXPOSE 9293
+
+# Everything MatBu keeps lives in /data: the database, the keys, the settings, the transfer cache.
 VOLUME ["/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:9293/api/health || exit 1
 ENTRYPOINT ["dotnet", "MatBu.dll"]

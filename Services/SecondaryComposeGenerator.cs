@@ -10,7 +10,12 @@ public static class SecondaryComposeGenerator
         .Replace("/", "_", StringComparison.Ordinal)
         .TrimEnd('=');
 
-    public static string Generate(string primaryEndpoint, string instanceToken)
+    /// <summary>
+    /// The compose of a remote Secondary with its values filled in (no placeholders, nothing to edit). The Secondary runs the same channel
+    /// as its Primary (<c>:nightly</c> for a nightly Primary, else <c>:latest</c>), so both speak the same protocol. The volume keeps its
+    /// first name: renaming it would leave the data of an existing Secondary behind when its compose is downloaded again.
+    /// </summary>
+    public static string Generate(string primaryEndpoint, string instanceToken, string channel = "release")
     {
         var endpoint = primaryEndpoint.Trim().TrimEnd('/');
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
@@ -21,12 +26,13 @@ public static class SecondaryComposeGenerator
 
         var yamlEndpoint = JsonSerializer.Serialize(endpoint);
         var yamlToken = JsonSerializer.Serialize(instanceToken);
+        var tag = string.Equals(channel, "nightly", StringComparison.OrdinalIgnoreCase) ? "nightly" : "latest";
         return $$"""
             name: matbu-remote-secondary
 
             services:
               secondary:
-                image: ghcr.io/real-ttx/matbu:latest
+                image: ghcr.io/real-ttx/matbu:{{tag}}
                 pull_policy: always
                 restart: unless-stopped
                 network_mode: bridge
@@ -39,12 +45,6 @@ public static class SecondaryComposeGenerator
                 volumes:
                   - matbu-remote-data:/data
                   - /var/run/docker.sock:/var/run/docker.sock:ro
-                healthcheck:
-                  test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9293/health"]
-                  interval: 30s
-                  timeout: 5s
-                  retries: 3
-                  start_period: 20s
 
             volumes:
               matbu-remote-data:

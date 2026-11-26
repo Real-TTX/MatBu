@@ -98,6 +98,9 @@ public sealed class PersistentStore
         try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN ConsistencyMode TEXT NOT NULL DEFAULT 'None'"); } catch (SqliteException) { }
         try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN ConsistencyContainerNames TEXT NOT NULL DEFAULT ''"); } catch (SqliteException) { }
         try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN ConsistencyTimeoutSeconds INTEGER NOT NULL DEFAULT 60"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE \"User\" ADD COLUMN ExternalSubject TEXT NULL"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE UserSession ADD COLUMN IdToken TEXT NULL"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE UserSession ADD COLUMN SessionId TEXT NULL"); } catch (SqliteException) { }
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS JobLabel (Id INTEGER NOT NULL CONSTRAINT PK_JobLabel PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Color TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_JobLabel_Name ON JobLabel (Name COLLATE NOCASE)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS BackupTaskLabel (Id INTEGER NOT NULL CONSTRAINT PK_BackupTaskLabel PRIMARY KEY AUTOINCREMENT, BackupTaskId INTEGER NOT NULL, JobLabelId INTEGER NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
@@ -143,6 +146,13 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TransferChunk_TransferId_Sequence ON TransferChunk (TransferId, Sequence)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_TransferChunk_TransferId_State ON TransferChunk (TransferId, State)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_TransferChunk_Hash ON TransferChunk (Hash)");
+        // Every table carries CreateDate, CreateUserId, UpdateDate and UpdateUserId (0 = MatBu itself); these two had only some of them.
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN CreateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE TransferJob ADD COLUMN UpdateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN CreateDate TEXT NOT NULL DEFAULT ''"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN CreateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN UpdateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
+        db.Database.ExecuteSqlRaw("UPDATE SmbCredential SET CreateDate = UpdateDate WHERE CreateDate = ''");
         if (!db.Users.Any()) ImportOrSeed(db);
         if (!db.Instances.Any())
         {
@@ -179,6 +189,48 @@ public sealed class PersistentStore
                 BackupChunks = db.BackupChunks.AsNoTracking().ToList(),
                 TransferChunks = db.TransferChunks.AsNoTracking().ToList(),
                 NotificationDeliveries = db.NotificationDeliveries.AsNoTracking().ToList()
+            };
+        }
+    }
+
+    /// <summary>
+    /// The tables an overview needs (instances, objects, tasks, runs, snapshots, tags) without the large chunk and file catalogs that
+    /// <see cref="Read"/> also loads: cheap enough for the health and state endpoints of the platform contract.
+    /// </summary>
+    public AppData ReadOverview()
+    {
+        lock (_gate)
+        {
+            using var db = new MatBuDbContext(_options);
+            return new AppData
+            {
+                Instances = db.Instances.AsNoTracking().ToList(),
+                Objects = db.Objects.AsNoTracking().ToList(),
+                Tasks = db.Tasks.AsNoTracking().ToList(),
+                TransferJobs = db.TransferJobs.AsNoTracking().ToList(),
+                BackupSnapshots = db.BackupSnapshots.AsNoTracking().ToList(),
+                JobLabels = db.JobLabels.AsNoTracking().ToList(),
+                BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList()
+            };
+        }
+    }
+
+    /// <summary>
+    /// One run with its steps and the instances, objects and jobs its route names: what the run page polls every second while the run is
+    /// active, without the steps of all other runs and the chunk catalogs.
+    /// </summary>
+    public AppData ReadRun(long transferJobId)
+    {
+        lock (_gate)
+        {
+            using var db = new MatBuDbContext(_options);
+            return new AppData
+            {
+                Instances = db.Instances.AsNoTracking().ToList(),
+                Objects = db.Objects.AsNoTracking().ToList(),
+                Tasks = db.Tasks.AsNoTracking().ToList(),
+                TransferJobs = db.TransferJobs.AsNoTracking().Where(x => x.Id == transferJobId).ToList(),
+                JobSteps = db.JobSteps.AsNoTracking().Where(x => x.TransferJobId == transferJobId).ToList()
             };
         }
     }
@@ -303,7 +355,7 @@ public sealed class PersistentStore
     public bool IsRegisteredSecondaryTokenValid(string? token)
     {
         if (string.IsNullOrWhiteSpace(token)) return false;
-        foreach (var instance in Read().Instances.Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
+        foreach (var instance in ReadOverview().Instances.Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
         {
             var registered = GetInstanceToken(instance.Id);
             if (!string.IsNullOrWhiteSpace(registered) && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(token), System.Text.Encoding.UTF8.GetBytes(registered))) return true;
@@ -352,7 +404,7 @@ public sealed class PersistentStore
             db.BackupTaskLabels.AddRange(data.BackupTaskLabels);
             db.Users.AddRange(data.Users);
             db.UserSessions.AddRange(data.UserSessions);
-            db.SmbCredentials.AddRange(data.SmbCredentials.Select(x => new SmbCredential { Id = x.Id, ObjectId = x.ObjectId, Username = x.Username, ProtectedPassword = x.ProtectedPassword, UpdateDate = x.UpdateDate }));
+            db.SmbCredentials.AddRange(data.SmbCredentials.Select(x => new SmbCredential { Id = x.Id, ObjectId = x.ObjectId, Username = x.Username, ProtectedPassword = x.ProtectedPassword, CreateDate = x.CreateDate, CreateUserId = x.CreateUserId, UpdateDate = x.UpdateDate, UpdateUserId = x.UpdateUserId }));
             db.TransferJobs.AddRange(data.TransferJobs);
             db.JobSteps.AddRange(data.JobSteps);
             db.SecondaryCommands.AddRange(data.SecondaryCommands);
@@ -399,18 +451,39 @@ public sealed class PersistentStore
         return id;
     }
 
-    public bool IsSessionValid(string? token)
+    public bool IsSessionValid(string? token) => FindSessionUser(token) is not null;
+
+    /// <summary>
+    /// The user of a session cookie that has not expired, or null. Reads only the session and its user (every request asks this; <see cref="Read"/>
+    /// would load all tables). SQLite cannot compare DateTimeOffset in a query, so the expiry is checked here.
+    /// </summary>
+    public AppUser? FindSessionUser(string? token)
     {
-        if (string.IsNullOrWhiteSpace(token)) return false;
-        var session = Read().UserSessions.FirstOrDefault(x => x.Token == token);
-        return session is not null && session.ExpiresDate > DateTimeOffset.UtcNow;
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        lock (_gate)
+        {
+            using var db = new MatBuDbContext(_options);
+            var session = db.UserSessions.AsNoTracking().FirstOrDefault(x => x.Token == token);
+            if (session is null || session.ExpiresDate <= DateTimeOffset.UtcNow) return null;
+            return db.Users.AsNoTracking().FirstOrDefault(x => x.Id == session.UserId);
+        }
     }
 
-    public void SetSmbCredential(AppData data, long objectId, string username, string password)
+    /// <summary>Stores the credential of an object encrypted; <paramref name="userId"/> is who set it (0 = MatBu itself).</summary>
+    public void SetSmbCredential(AppData data, long objectId, string username, string password, long userId = 0)
     {
-        var existing = data.SmbCredentials.FirstOrDefault(x => x.ObjectId == objectId);
-        if (existing is null) data.SmbCredentials.Add(new SmbCredential { Id = NextId(data.SmbCredentials.Select(x => x.Id)), ObjectId = objectId, Username = username, ProtectedPassword = _credentialProtector.Protect(password), UpdateDate = DateTimeOffset.UtcNow });
-        else { existing.Username = username; existing.ProtectedPassword = _credentialProtector.Protect(password); existing.UpdateDate = DateTimeOffset.UtcNow; }
+        var now = DateTimeOffset.UtcNow;
+        var credential = data.SmbCredentials.FirstOrDefault(x => x.ObjectId == objectId);
+        if (credential is null)
+        {
+            credential = new SmbCredential { Id = NextId(data.SmbCredentials.Select(x => x.Id)), ObjectId = objectId, CreateDate = now, CreateUserId = userId };
+            data.SmbCredentials.Add(credential);
+        }
+
+        credential.Username = username;
+        credential.ProtectedPassword = _credentialProtector.Protect(password);
+        credential.UpdateDate = now;
+        credential.UpdateUserId = userId;
     }
 
     public string ProtectSecondaryCommandPayload(string json) => "protected:v1:" + _secondaryCommandProtector.Protect(json);
@@ -430,7 +503,7 @@ public sealed class PersistentStore
 
     public string? GetInstanceToken(long instanceId)
     {
-        var instance = Read().Instances.FirstOrDefault(x => x.Id == instanceId);
+        var instance = ReadOverview().Instances.FirstOrDefault(x => x.Id == instanceId);
         if (instance is null || string.IsNullOrWhiteSpace(instance.ProtectedToken)) return null;
         try { return _instanceTokenProtector.Unprotect(instance.ProtectedToken); }
         catch (CryptographicException) { return null; }
@@ -494,13 +567,46 @@ public sealed class PersistentStore
         db.SaveChanges();
     }
 
+    /// <summary>The test account of every Mat app on a developer machine.</summary>
+    public const string TestAccountUserName = "admin@example.com";
+    public const string TestAccountPassword = "Start12345";
+
+    /// <summary>
+    /// Adds the test account (an administrator) when it does not exist yet; an existing one keeps its password and role. Only a local build or
+    /// Development calls this, never a release or nightly image.
+    /// </summary>
+    public void EnsureTestAccount() => Update(data =>
+    {
+        if (data.Users.Any(user => user.UserName.Equals(TestAccountUserName, StringComparison.OrdinalIgnoreCase))) return;
+        var now = DateTimeOffset.UtcNow;
+        data.Users.Add(new AppUser
+        {
+            Id = NextId(data.Users.Select(user => user.Id)),
+            UserName = TestAccountUserName,
+            PasswordHash = HashPassword(TestAccountPassword),
+            Role = UserRole.Admin,
+            CreateDate = now,
+            UpdateDate = now,
+        });
+    });
+
+    /// <summary>The variable whose value is the password of the seeded administrator <c>admin</c> (a headless install: Mattiverse sets a generated value).</summary>
+    public const string AdminPasswordVariable = "MATBU_ADMIN_PASSWORD";
+
+    /// <summary>
+    /// The password the administrator of a fresh installation gets: the value of <c>MATBU_ADMIN_PASSWORD</c>, else <c>admin</c> as before.
+    /// It is used only while there is no user; the password of an existing account is never changed from here.
+    /// </summary>
+    public static string SeedAdminPassword()
+        => Environment.GetEnvironmentVariable(AdminPasswordVariable) is { } value && !string.IsNullOrWhiteSpace(value) ? value : "admin";
+
     private static AppData Seed()
     {
         var now = DateTimeOffset.UtcNow;
         return new AppData
         {
             Instances = [new MatBuInstance { Id = 1, Name = "Primary", Role = InstanceRole.Primary, Status = InstanceStatus.Online, CreateDate = now, UpdateDate = now }],
-            Users = [new AppUser { Id = 1, UserName = "admin", PasswordHash = HashPassword("admin"), Role = UserRole.Admin, CreateDate = now, UpdateDate = now }]
+            Users = [new AppUser { Id = 1, UserName = "admin", PasswordHash = HashPassword(SeedAdminPassword()), Role = UserRole.Admin, CreateDate = now, UpdateDate = now }]
         };
     }
 }

@@ -1,0 +1,15 @@
+@*
+    The errors of a form that belong to no single field (ModelState key ""), as one alert at the top of the form. Errors of a field are shown at
+    the field: <span class="mat-error" asp-validation-for="..."> and Ui.Invalid(ViewData, "...") on its mat-field.
+*@
+@{
+    var errors = ViewData.ModelState.TryGetValue(string.Empty, out var entry) ? entry.Errors.Select(error => error.ErrorMessage).Where(text => text.Length > 0).ToList() : [];
+}
+@if (errors.Count == 1)
+{
+    <div class="mat-alert mat-alert--danger" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body">@errors[0]</div></div>
+}
+else if (errors.Count > 1)
+{
+    <div class="mat-alert mat-alert--danger" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body"><ul class="mat-alert__list">@foreach (var error in errors) { <li>@error</li> }</ul></div></div>
+}

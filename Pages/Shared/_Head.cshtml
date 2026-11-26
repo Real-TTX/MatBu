@@ -1,0 +1,27 @@
+@model string
+@*
+    The <head> of every page: the toolkit MatUi (matui.boot.js applies the saved theme before the first paint, so the page does not flash in the
+    wrong colours), the few styles only MatBu has (css/matbu.css) and what an installable app needs: manifest, icons, iOS, and the colour of the
+    browser bar and the status bar, which is MatBu's accent (registered in MatDesign).
+*@
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="@Ui.App.Accent" />
+    <meta name="description" content="MatBu – Backup &amp; Sync für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox." />
+    <title>@Model</title>
+    <link rel="icon" type="image/svg+xml" href="~/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="~/img/favicon-32.png" />
+    <link rel="apple-touch-icon" href="~/img/apple-touch-icon.png" />
+    <link rel="manifest" href="~/manifest.webmanifest" />
+    <meta name="application-name" content="@Ui.App.Name" />
+    <meta name="apple-mobile-web-app-title" content="@Ui.App.Name" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="format-detection" content="telephone=no" />
+    <script src="~/matui/matui.boot.js" asp-append-version="true"></script>
+    <link rel="stylesheet" href="~/matui/matui.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/matbu.css" asp-append-version="true" />
+</head>

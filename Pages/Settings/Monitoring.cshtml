@@ -1,5 +1,31 @@
 @page
 @model MatBu.Pages.Settings.MonitoringModel
-@{ ViewData["Title"] = "Monitoring API"; ViewData["UserName"] = Model.CurrentUser?.UserName; }
-<div class="page-heading"><div><p class="eyebrow">Administration</p><h1>Monitoring API</h1><p>Token für externe Monitoring-Software verwalten.</p></div></div>
-<div class="panel form"><div class="field"><label>Monitoring-Token</label><input value="@Model.Token" readonly spellcheck="false" /></div><p class="login-copy">Health-Endpunkt: <code>/api/monitoring/health</code><br />Header: <code>X-MatBu-Token</code></p>@if (Model.Message is not null) { <div class="login-copy">@Model.Message</div> }<div class="form-actions"><form method="post" asp-page-handler="Regenerate"><button class="button danger" type="submit">Token neu erzeugen</button></form></div></div>
+@{
+    ViewData["Title"] = "Einstellungen";
+    ViewData["Sub"] = "Token für externe Monitoring-Software (Uptime Kuma, Zabbix, Matmon …).";
+}
+
+<partial name="_SettingsTabs" model="@("monitoring")" />
+
+<form method="post" class="mat-form" novalidate>
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="activity" /><h2 class="mat-card__title">Health-Endpunkt</h2></div>
+        <div class="mat-card__body mat-stack">
+            <div class="mat-field">
+                <label class="mat-label" for="monitoring-token">Monitoring-Token</label>
+                <div class="mat-input-group">
+                    <input class="mat-input mat-mono" id="monitoring-token" value="@Model.Token" readonly spellcheck="false" />
+                    <button type="button" class="mat-btn mat-btn--secondary" data-copy="#monitoring-token" aria-label="Token kopieren" data-tip="Kopieren"><icon name="copy" /></button>
+                </div>
+                <span class="mat-hint">Wer das Token hat, liest den Zustand dieser Installation. „Token neu erzeugen“ macht das bisherige sofort ungültig.</span>
+            </div>
+            <dl class="mat-kv">
+                <dt>Aufruf</dt><dd><code>GET /api/monitoring/health</code></dd>
+                <dt>Header</dt><dd><code>X-MatBu-Token: &lt;Token&gt;</code></dd>
+                <dt>Antwort</dt><dd><code>200 Healthy</code> oder <code>503 Degraded</code> mit den betroffenen Objects, Jobs und Ausführungen</dd>
+            </dl>
+        </div>
+    </section>
+
+    <partial name="_ActionBar" model="Model.Actions" />
+</form>

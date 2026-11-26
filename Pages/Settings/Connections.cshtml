@@ -1,0 +1,10 @@
+@page
+@model MatBu.Pages.Settings.ConnectionsModel
+@{
+    ViewData["Title"] = "Einstellungen";
+    ViewData["Sub"] = "Verbindungen zu anderen Mat-Apps: was MatBu nutzt (Anmeldung über MatIdentity, Mail über MatSMTP) und wie es eingerichtet ist.";
+}
+<partial name="_SettingsTabs" model="@("connections")" />
+
+@* The Connections area of MatPlatform, the same in every Mat app: its forms post to /api/connections/form and come back here. *@
+<mat-connections />

@@ -1,135 +1,148 @@
 @page
 @model MatBu.Pages.Objects.EditModel
-@using MatBu.Models
+@using MatBu.Logic
 @{
     ViewData["Title"] = Model.Id is null ? "Object erstellen" : "Object bearbeiten";
-    ViewData["UserName"] = Model.CurrentUser?.UserName;
+    ViewData["Sub"] = "Quelle, Ziel, Docker-Volume, Proxmox oder MatBu-Instanz. Es erscheinen nur die Felder, die zum Typ passen.";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Objects", Url.Page("/Objects/Index")) };
+
+    // The parts that belong to some kinds only (data-show-if, matui.js); the server already hides the ones of the other kinds, so nothing flashes.
+    var kind = Model.Input.Kind.ToString();
+    bool Hidden(string kinds) => !kinds.Split(',').Contains(kind);
+    const string WithDirection = "Smb,LocalFolder,MatBuSlave,DockerVolume";
+    const string WithCredentials = "Smb,Proxmox,ProxmoxBackupServer";
+    const string WithToken = "Proxmox,ProxmoxBackupServer";
+
+    var tested = Model.Input.LastTestDate is not null;
+    var (tone, state) = StatusUi.Object(Model.Input);
 }
 
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Object</p>
-        <h1>@ViewData["Title"]</h1>
-        <p>Konfiguriere Quelle, Ziel, Docker-Volume oder MatBu-Instanz.</p>
-    </div>
-</div>
-
-<form method="post" class="panel form">
+<form method="post" class="mat-form" novalidate>
     <input type="hidden" asp-for="Id" />
-    <div asp-validation-summary="All" class="validation-summary"></div>
+    <partial name="_FormErrors" />
 
-    <div class="form-grid">
-        <div class="field">
-            <label asp-for="Input.Name">Name</label>
-            <input asp-for="Input.Name" required />
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="database" /><h2 class="mat-card__title">Object</h2></div>
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.Name")">
+                    <label class="mat-label" asp-for="Input.Name">Name <span class="mat-req" aria-hidden="true">*</span></label>
+                    <input class="mat-input" asp-for="Input.Name" required data-msg-required="Bitte einen Namen eingeben." />
+                    <span class="mat-error" asp-validation-for="Input.Name"></span>
+                </div>
+
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.Kind")">
+                    <label class="mat-label" asp-for="Input.Kind">Typ</label>
+                    <select class="mat-select" asp-for="Input.Kind">
+                        @foreach (var item in Enum.GetValues<ObjectKind>())
+                        {
+                            <option value="@item">@BackupObjectLogic.KindLabel(item)</option>
+                        }
+                    </select>
+                    <span class="mat-error" asp-validation-for="Input.Kind"></span>
+                </div>
+
+                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="@WithDirection" hidden="@Hidden(WithDirection)">
+                    <label class="mat-label" asp-for="Input.Direction">Richtung</label>
+                    <select class="mat-select" asp-for="Input.Direction">
+                        @foreach (var direction in Enum.GetValues<ObjectDirection>())
+                        {
+                            <option value="@direction">@BackupObjectLogic.DirectionLabel(direction)</option>
+                        }
+                    </select>
+                    <span class="mat-hint">Bei Zielen prüft MatBu zusätzlich Schreib- und Löschrechte.</span>
+                </div>
+                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">
+                    <label class="mat-label" for="object-direction-pve">Richtung</label>
+                    <input class="mat-input" id="object-direction-pve" value="Quelle" readonly />
+                    <span class="mat-hint">Proxmox VE ist immer Quelle.</span>
+                </div>
+                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">
+                    <label class="mat-label" for="object-direction-pbs">Richtung</label>
+                    <input class="mat-input" id="object-direction-pbs" value="Ziel" readonly />
+                    <span class="mat-hint">Ein Proxmox Backup Server ist immer Ziel.</span>
+                </div>
+
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.InstanceId")">
+                    <label class="mat-label" asp-for="Input.InstanceId">Ausführung auf</label>
+                    <select class="mat-select" asp-for="Input.InstanceId">
+                        @foreach (var instance in Model.Instances)
+                        {
+                            <option value="@instance.Id">@instance.Name (@instance.Role)</option>
+                        }
+                    </select>
+                    <span class="mat-hint">Test und Dateioperationen laufen auf dieser Instanz.</span>
+                    <span class="mat-error" asp-validation-for="Input.InstanceId"></span>
+                </div>
+
+                <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.Location")">
+                    <label class="mat-label" asp-for="Input.Location">Adresse <span class="mat-req" aria-hidden="true">*</span></label>
+                    <input class="mat-input mat-mono" asp-for="Input.Location" required spellcheck="false" autocapitalize="none" autocomplete="off" data-msg-required="Bitte die Adresse eingeben." />
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Smb" hidden="@Hidden("Smb")">@(Model.SmbPathSummary is { } summary ? $"Erkannt: {summary}. " : "")SMB-Syntax: <code>\\server\freigabe\unterordner</code>. Der erste Teil nach dem Server ist immer die Freigabe.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="LocalFolder" hidden="@Hidden("LocalFolder")">Pfad im Container der ausführenden Instanz, z. B. <code>/data/archive</code> oder ein eingebundener Host-Ordner.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="DockerVolume" hidden="@Hidden("DockerVolume")">Name des Docker-Volumes auf dem Host der ausführenden Instanz, z. B. <code>matdo_db-data</code>.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="MatBuSlave" hidden="@Hidden("MatBuSlave")">Adresse der MatBu-Instanz.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">Proxmox: <code>https://pve:8006/?node=pve&amp;storage=local&amp;path=/proxmox-dump&amp;verifyTls=false</code>. <code>path</code> muss in der zugeordneten MatBu-Instanz eingebunden sein.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">PBS: <code>https://pbs:8007/?datastore=backup&amp;pveStorage=pbs-backup&amp;verifyTls=false</code>. <code>pveStorage</code> ist die Storage-ID in PVE.</span>
+                    <span class="mat-error" asp-validation-for="Input.Location"></span>
+                </div>
+
+                <div class="mat-field mat-field--full">
+                    <label class="mat-label" asp-for="Input.Detail">Beschreibung</label>
+                    <input class="mat-input" asp-for="Input.Detail" />
+                </div>
+            </div>
         </div>
-        <div class="field">
-            <label asp-for="Input.Kind">Typ</label>
-            <select asp-for="Input.Kind" id="object-kind">
-                <option value="Smb">SMB</option>
-                <option value="LocalFolder">Lokaler Ordner</option>
-                <option value="MatBuSlave">MatBu Slave</option>
-                <option value="DockerVolume">Docker Volume</option>
-                <option value="Proxmox">Proxmox VE</option>
-                <option value="ProxmoxBackupServer">Proxmox Backup Server</option>
-            </select>
+    </section>
+
+    <section class="mat-card" data-show-if="#Input_Kind" data-show-value="@WithCredentials" hidden="@Hidden(WithCredentials)">
+        <div class="mat-card__head"><icon name="key" /><h2 class="mat-card__title">Zugangsdaten</h2></div>
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "SmbUsername")">
+                    <label class="mat-label" asp-for="SmbUsername">
+                        <span data-show-if="#Input_Kind" data-show-value="Smb" hidden="@Hidden("Smb")">Benutzer</span>
+                        <span data-show-if="#Input_Kind" data-show-value="@WithToken" hidden="@Hidden(WithToken)">API Token-ID</span>
+                    </label>
+                    <input class="mat-input" asp-for="SmbUsername" autocomplete="username" autocapitalize="none" spellcheck="false" />
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Smb" hidden="@Hidden("Smb")">Leer lassen bedeutet Gastzugriff, z. B. <code>DOMAIN\benutzer</code>.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">Vollständige API Token-ID, z. B. <code>matbu@pve!backup</code>.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">Vollständige PBS API Token-ID, z. B. <code>matbu@pbs!backup</code>.</span>
+                    <span class="mat-error" asp-validation-for="SmbUsername"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "SmbPassword")">
+                    <label class="mat-label" asp-for="SmbPassword">
+                        <span data-show-if="#Input_Kind" data-show-value="Smb" hidden="@Hidden("Smb")">Passwort</span>
+                        <span data-show-if="#Input_Kind" data-show-value="@WithToken" hidden="@Hidden(WithToken)">API Token-Secret</span>
+                    </label>
+                    <div class="mat-input-icon mat-input-icon--end">
+                        <input class="mat-input" asp-for="SmbPassword" type="password" autocomplete="new-password" placeholder="leer = gespeichertes Geheimnis behalten" />
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm mat-input-icon__btn" data-password-toggle="SmbPassword" aria-pressed="false" aria-label="Geheimnis zeigen" data-tip="Zeigen oder verbergen"><icon name="eye" class="mat-toggle-on" /><icon name="eye-off" class="mat-toggle-off" /></button>
+                    </div>
+                    <span class="mat-hint">@(Model.HasStoredSmbCredential ? "Ein verschlüsseltes Geheimnis ist gespeichert." : "Noch kein Geheimnis gespeichert.")</span>
+                    <span class="mat-error" asp-validation-for="SmbPassword"></span>
+                </div>
+            </div>
         </div>
-        <div class="field">
-            <label asp-for="Input.Direction">Richtung</label>
-            <select asp-for="Input.Direction" id="object-direction">
-                <option value="Source">Quelle</option>
-                <option value="Target">Ziel</option>
-                <option value="Both">Beides</option>
-            </select>
-            <small>Bei Zielen prüft MatBu zusätzlich Schreib- und Löschrechte.</small>
-        </div>
-        <div class="field">
-            <label asp-for="Input.InstanceId">Ausführung auf</label>
-            <select asp-for="Input.InstanceId">
-                @foreach (var instance in Model.Instances)
-                {
-                    <option value="@instance.Id">@instance.Name (@instance.Role)</option>
-                }
-            </select>
-            <small>Test und Dateioperationen laufen auf dieser Instanz.</small>
-        </div>
-        <div class="field" style="grid-column:1/-1">
-            <label asp-for="Input.Location">Adresse / Volume-Name</label>
-            <input asp-for="Input.Location" placeholder="\\server\freigabe\unterordner" required />
-            <small id="proxmox-location-help" hidden>Proxmox: <code>https://pve:8006/?node=pve&amp;storage=local&amp;path=/proxmox-dump&amp;verifyTls=false</code>. <code>path</code> muss in der zugeordneten MatBu-Instanz gemountet sein.</small>
-            <small id="pbs-location-help" hidden>PBS: <code>https://pbs:8007/?datastore=backup&amp;pveStorage=pbs-backup&amp;verifyTls=false</code>. <code>pveStorage</code> ist die Storage-ID in PVE.</small>
-            @if (!string.IsNullOrWhiteSpace(Model.SmbPathSummary))
+    </section>
+
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="activity" /><h2 class="mat-card__title">Verbindungstest</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
+        <div class="mat-card__body mat-stack">
+            @if (tested)
             {
-                <small class="path-summary">Erkannt: @Model.SmbPathSummary</small>
+                <dl class="mat-kv">
+                    <dt>Letzter Test</dt><dd class="mat-mono">@Model.Input.LastTestDate!.Value.InAppZone().ToString("dd.MM.yyyy HH:mm")</dd>
+                    <dt>Ergebnis</dt><dd>@(string.IsNullOrWhiteSpace(Model.Input.LastTestMessage) ? "–" : Model.Input.LastTestMessage)</dd>
+                </dl>
             }
             else
             {
-                <small>SMB-Syntax: <code>\\server\freigabe\unterordner</code>. Der erste Teil nach dem Server ist immer die Freigabe.</small>
+                <p class="mat-muted">Dieses Object wurde noch nicht getestet.</p>
             }
+            <p class="mat-hint">„Speichern &amp; testen“ speichert das Object und prüft es sofort mit den eingegebenen Werten und Zugangsdaten.</p>
         </div>
-        <div class="field" style="grid-column:1/-1">
-            <label asp-for="Input.Detail">Beschreibung</label>
-            <input asp-for="Input.Detail" />
-        </div>
-        <div class="field">
-            <label asp-for="SmbUsername">Benutzer / API Token-ID</label>
-            <input asp-for="SmbUsername" autocomplete="username" placeholder="DOMAIN\benutzer oder matbu@pve!backup" />
-            <small id="credential-help">Leer lassen bedeutet bei SMB Gastzugriff.</small>
-        </div>
-        <div class="field">
-            <label asp-for="SmbPassword">Passwort / API Token-Secret</label>
-            <input asp-for="SmbPassword" type="password" autocomplete="new-password" placeholder="leer = gespeichertes Passwort behalten" />
-            <small>@(Model.HasStoredSmbCredential ? "Ein verschlüsseltes Passwort ist gespeichert." : "Noch kein Passwort gespeichert.")</small>
-        </div>
-    </div>
+    </section>
 
-    @if (!string.IsNullOrWhiteSpace(Model.Input.LastTestMessage))
-    {
-        <div class="test-result @(Model.Input.Status == ObjectStatus.Healthy ? "success" : "error")">
-            <strong>Letzter Test · @Model.Input.LastTestDate?.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</strong>
-            <span>@Model.Input.LastTestMessage</span>
-        </div>
-    }
-
-    @if (TempData["Message"] is string message)
-    {
-        <div class="test-result @(Model.Input.Status == ObjectStatus.Healthy ? "success" : "error")">@message</div>
-    }
-
-    <div class="form-actions button-row">
-        <button class="button primary" type="submit">✓ Speichern</button>
-        <button class="button" type="submit" asp-page-handler="Test">↻ Speichern &amp; testen</button>
-        <a class="button" asp-page="/Objects/Index">← Zurück</a>
-        @if (Model.Id is not null)
-        {
-            <button class="button danger" type="submit" formaction="/Objects?handler=Delete&amp;id=@Model.Id">Löschen</button>
-        }
-    </div>
-    <small>„Speichern &amp; testen“ verwendet sofort die aktuell eingegebenen Werte und Zugangsdaten.</small>
+    <partial name="_ActionBar" model="Model.Actions" />
 </form>
-
-<script>
-    (() => {
-        const kind = document.getElementById('object-kind');
-        const direction = document.getElementById('object-direction');
-        const proxmoxHelp = document.getElementById('proxmox-location-help');
-        const pbsHelp = document.getElementById('pbs-location-help');
-        const credentialHelp = document.getElementById('credential-help');
-        if (!kind || !direction || !proxmoxHelp || !pbsHelp || !credentialHelp) return;
-        const update = () => {
-            const isProxmox = kind.value === 'Proxmox';
-            const isPbs = kind.value === 'ProxmoxBackupServer';
-            proxmoxHelp.hidden = !isProxmox;
-            pbsHelp.hidden = !isPbs;
-            credentialHelp.textContent = isProxmox
-                ? 'Erforderlich: vollständige API Token-ID, zum Beispiel matbu@pve!backup.'
-                : isPbs
-                ? 'Erforderlich: vollständige PBS API Token-ID, zum Beispiel matbu@pbs!backup.'
-                : 'Leer lassen bedeutet bei SMB Gastzugriff.';
-            if (isProxmox) direction.value = 'Source';
-            if (isPbs) direction.value = 'Target';
-        };
-        kind.addEventListener('change', update);
-        update();
-    })();
-</script>

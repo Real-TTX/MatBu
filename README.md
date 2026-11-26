@@ -1,44 +1,79 @@
 # MatBu
 
-MatBu (Matthix + Backup) ist die Basis für einen robusten Backup- und Sync-Server mit Master-/Slave-Verbindungen über HTTPS.
+MatBu (Matthix + Backup) ist die Basis für einen robusten Backup- und Sync-Server mit Primary-/Secondary-Verbindungen über HTTPS.
 
 Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Gateway-Transfers, lokalen Zielkopien sowie vor einem Restore erneut geprüft wird. Beschädigte oder unvollständige Transfers werden verworfen und über den vorhandenen Checkpoint-/Retry-Pfad neu übertragen.
 
 ## Screenshots
 
-![Detailseite eines laufenden Jobs mit Echtzeit-Fortschritt](docs/images/job-detail.png)
+Alle Bilder zeigen eine Demo-Installation mit erfundenen Quellen, Zielen und Jobs: eine Primary, eine Secondary „Filiale Nord“ und ein NAS. Die Oberfläche ist aus MatUi gebaut, dem Toolkit von MatDesign.
 
-*Detailseite mit Gesamtfortschritt (%, Ø-Geschwindigkeit, Restzeit) und den drei Live-Pipeline-Stufen Lesen → Übertragen → Schreiben inkl. Abbrechen-Schaltfläche.*
+![Dashboard mit laufender Übertragung, Aktivität der letzten 7 Tage, Systemstatus und letzten Ausführungen](docs/images/dashboard.png)
 
-![Job-Historie mit Live-Fortschritt](docs/images/jobs-list.png)
+*Dashboard: Kennzahlen (laufend, Backups und Fehler der letzten 24 Stunden, erreichbare Objects), aktive Ausführungen mit Live-Geschwindigkeit, Ausführungsaktivität der letzten 7 Tage, Systemstatus der Instanzen und Objects mit Warnung sowie letzte Ausführungen und Jobs mit Datei-Explorer.*
 
-*Historie/Liste mit Live-Balken, Geschwindigkeit und Zuständen (laufend, fertig, abgebrochen).*
+![Job-Liste mit Tags, Backup-Weg, Zustand und nächstem Lauf](docs/images/jobs.png)
+
+*Jobs: Methode, Tags und Zeitplan je Job, Backup-Weg Quelle → Ziel über die Instanzen, gesicherte Version, nächster Lauf und belegter Speicher; darüber Suche, Filter und Sortierung. Je Zeile: sofort starten, Datei-Explorer, bearbeiten (gelöscht wird auf der Bearbeitungsseite).*
+
+![Historie mit laufender Ausführung und abgeschlossenen Backups](docs/images/jobs-list.png)
+
+*Historie: jede Ausführung mit Weg und tatsächlichem Ziel, Live-Fortschritt, Geschwindigkeit und Phase, Datenmenge und Effizienz (wiederverwendete Daten bei inkrementellen Verfahren); filterbar nach Zustand und Tag, laufende Ausführungen lassen sich hier abbrechen, fehlgeschlagene erneut starten.*
+
+![Detailseite einer laufenden Ausführung mit Echtzeit-Fortschritt](docs/images/job-detail.png)
+
+*Detailseite einer laufenden Ausführung: Gesamtfortschritt mit Ø-Geschwindigkeit und Restzeit, die drei Pipeline-Stufen (Lesen und Komprimieren, Überträgt, Schreibt Ziel), Weg und Ziel, Kennzahlen und „Ausführung abbrechen“; das Ablaufprotokoll hat einen eigenen Tab.*
+
+![Datei-Explorer einer Backup-Version mit Auswahl für den Restore](docs/images/restore.png)
+
+*Datei-Explorer und Restore: die Backupversionen eines Jobs, Details der gewählten Version, Ordner und Dateien durchsuchen, auswählen und herunterladen; ausgewählte Dateien und Ordner werden in einen neuen Unterordner eines Ziel-Objects wiederhergestellt.*
+
+![Formular „Job bearbeiten“ mit dem Tab Datenweg](docs/images/job-edit.png)
+
+*Job bearbeiten in fünf Tabs: Allgemein (Name, Tags), Datenweg (Quelle, Ziel, Ordnerauswahl, hier zu sehen), Verfahren (Backup-Methode, Kompression, Anwendungskonsistenz), Zeitplan (Intervall, täglich, Wochentage) sowie Aufbewahrung und Wiederholung. Darunter Speichern und Zurück, rechts Löschen.*
+
+![Objects mit Speicherort, Instanz und Testergebnis](docs/images/objects.png)
+
+*Objects: Quellen und Ziele mit Typ, Richtung, Adresse, zuständiger Instanz, Zustand und Zeitpunkt des letzten Erreichbarkeitstests.*
+
+<img src="docs/images/mobile.png" width="320" alt="Historie auf dem Handy: Ausführungen als Karten mit Status, Fortschritt und Zeitpunkt" />
+
+*Auf dem Handy: Tabellen werden zu Karten, das Menü liegt hinter dem Menü-Symbol. MatBu lässt sich als App installieren (PWA).*
 
 ## Starten
 
-Die einfachste Production-Installation besteht aus einem Container für Oberfläche, Scheduler und Transfer-Worker:
+Ein Container übernimmt Oberfläche, Scheduler, Benachrichtigungen und die Ausführung der Jobs. Für jeden Branch gibt es einen Stack, ohne Umgebungsvariablen und ohne Platzhalter:
+
+| Stack | Datei | Image | Version |
+|---|---|---|---|
+| Release (`main`) | `docker-compose.yml` | `ghcr.io/real-ttx/matbu:latest` | `<major>.<minor>.<Build>-<Datum>`, z. B. `0.7.42-20261109` |
+| Development (`dev`) | `docker-compose.dev.yml` | `ghcr.io/real-ttx/matbu:nightly` | `nightly-<Build>-<Datum>` |
+| Lokal | `docker-compose.local.yml` | aus diesem Ordner gebaut | `local-<Datum>` |
 
 ```bash
-docker compose -f docker-compose.production.yml up -d
+docker compose up -d                                        # Release
+docker compose -f docker-compose.dev.yml up -d              # Development
+docker compose -f docker-compose.local.yml up -d --build    # Lokal: jede Änderung neu bauen und starten
 ```
 
-Sie lädt `ghcr.io/real-ttx/matbu:latest`, veröffentlicht Port 9293 und speichert alle MatBu-Daten im Volume `matbu_matbu-data`. Für größere Installationen bleibt `docker-compose.release.yml` mit getrenntem Web-/Scheduler- und Worker-Container verfügbar.
+Die Oberfläche ist danach unter `http://localhost:9293` erreichbar (erste Anmeldung `admin` / `admin`, danach das Passwort ändern). Der lokale Stack und `dotnet run` (Development) haben zusätzlich das Testkonto jeder Mat-App, `admin@example.com` / `Start12345` (Administrator); Release- und Nightly-Images legen es nie an. Alle Daten liegen im Volume `web-data` des Stacks (`matbu_web-data`, `matbu-dev_web-data`, `matbu-local_web-data`). Zeitzone, Transfer, Benachrichtigungen und Secondary-Instanzen werden in der Oberfläche eingestellt. Die Version steht unten links im Menü; ein Klick darauf öffnet **Über MatBu**.
 
-```powershell
-docker compose build
-docker compose up -d
+Laufen zwei MatBu-Container auf demselben Datenvolume (z. B. Web und Worker einer getrennten Installation wie in Mattiverse), führt immer nur einer die Jobs aus: Er hält die Sperre `/data/executor.lock`, der andere übernimmt erst, wenn der erste stoppt. `MATBU_ALL_IN_ONE` wird dafür nicht mehr gebraucht.
+
+Für Zugriffe aus anderen Netzen gehört vor Port 9293 ein HTTPS-Reverse-Proxy; die Secondary baut ihre Verbindung ausgehend zu dessen öffentlicher HTTPS-Adresse auf. `MATBU_TRUST_FORWARD_HEADERS=true` darf nur in diesem abgeschirmten Proxy-Aufbau gesetzt werden.
+
+### Umstieg von `docker-compose.production.yml`
+
+Bis Version 0.6 hieß der Dienst `matbu` und das Volume `matbu_matbu-data`. Der Release-Stack nennt sie jetzt `web` und `matbu_web-data`. Die Daten einmalig umziehen, bevor der neue Stack startet:
+
+```bash
+docker compose -p matbu down                     # alten Container stoppen (das Volume bleibt)
+docker volume create matbu_web-data
+docker run --rm -v matbu_matbu-data:/from -v matbu_web-data:/to alpine sh -c "cp -a /from/. /to/"
+docker compose up -d --remove-orphans
 ```
 
-Die Oberfläche ist danach unter `http://localhost:9293` erreichbar. Die Daten liegen im Docker-Volume `matbu_matbu-data`.
-
-Für einen produktionsnahen Release-Stack zuerst `.env.production.example` nach `.env.production` kopieren und die Netzwerk- und Proxy-Einstellungen prüfen.
-
-```powershell
-docker build -t matbu:latest .
-docker compose --env-file .env.production -f docker-compose.release.yml up -d
-```
-
-Der Release-Stack bindet Port 9293 standardmäßig nur an `127.0.0.1`. Für Zugriffe aus anderen Netzen gehört davor ein HTTPS-Reverse-Proxy; die Secondary baut ihre Verbindung ausgehend zu dessen öffentlicher HTTPS-Adresse auf. `MATBU_TRUST_FORWARD_HEADERS=true` darf nur in diesem abgeschirmten Proxy-Aufbau verwendet werden. Wer MatBu bewusst direkt im LAN veröffentlicht, setzt `MATBU_BIND_ADDRESS=0.0.0.0` und `MATBU_TRUST_FORWARD_HEADERS=false`, hat dann aber ohne zusätzlichen TLS-Terminator keine verschlüsselte Webverbindung.
+Das alte Volume `matbu_matbu-data` erst löschen, wenn die Jobs und Versionen im neuen Stack zu sehen sind.
 
 ## Production-Secondary in einem entfernten Netzwerk
 
@@ -48,17 +83,17 @@ Auf der Primary unter **Instanzen → Secondary erstellen** nur Name und die von
 docker compose up -d
 ```
 
-Das Compose lädt `ghcr.io/real-ttx/matbu:latest`; Quellcode, lokaler Build, `.env`-Datei und manuell erzeugte Tokens sind nicht erforderlich. `docker-compose.remote-secondary.yml` bleibt als manuell ausfüllbare Vorlage verfügbar. Das Token kann in der Primary auf der Setup-Seite bewusst erneuert werden; das bisherige Compose wird dadurch sofort ungültig.
+Das Compose lädt dasselbe Image wie die Primary (`:latest`, bei einer Nightly-Primary `:nightly`), damit beide dasselbe Protokoll sprechen. Alle Werte (Primary-Adresse, Instance-Token) sind eingetragen; Quellcode, lokaler Build, `.env`-Datei und manuell erzeugte Tokens sind nicht erforderlich. Das Token kann in der Primary auf der Setup-Seite bewusst erneuert werden; das bisherige Compose wird dadurch sofort ungültig. Die drei Variablen `MATBU_INSTANCE_ROLE`, `MATBU_PRIMARY_ENDPOINT` und `MATBU_INSTANCE_TOKEN` sind die Identität der Secondary und deshalb die einzigen Umgebungsvariablen eines MatBu-Compose.
 
-Der GitHub-Workflow `.github/workflows/container.yml` veröffentlicht `:dev` vom Branch `dev` und `:latest` vom Branch `main`. Das GHCR-Package muss nach dem ersten Lauf einmalig öffentlich geschaltet werden, damit entfernte Hosts es ohne `docker login` laden können.
+Der GitHub-Workflow `.github/workflows/build.yml` testet jeden Push und jeden Pull Request und veröffentlicht vom Branch `main` die Release-Version mit `:latest`, vom Branch `dev` die Nightly-Version mit `:nightly` (jeweils auch unter der Versionsnummer als Tag). Das GHCR-Package muss nach dem ersten Lauf einmalig öffentlich geschaltet werden, damit entfernte Hosts es ohne `docker login` laden können.
 
 Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewall-Regel. Sie verbindet sich ausschließlich ausgehend zu `MATBU_PRIMARY_ENDPOINT`; bei HTTPS normalerweise über TCP 443. Das Docker-Socket-Mount ist nur nötig, wenn Docker-Volumes dieses entfernten Hosts gesichert werden sollen. Den Verbindungsstatus sieht man auf der Primary unter **Instanzen** oder auf dem Remote-Host mit:
 
 ```bash
-docker compose -f docker-compose.remote-secondary.yml logs -f secondary
+docker compose logs -f secondary
 ```
 
-Die Healthchecks prüfen `/health`. SQLite, Sitzungen, verschlüsselte Zugangsdaten und Data-Protection-Schlüssel liegen gemeinsam im lokalen Volume `matbu-data`. Dieses Volume muss selbst regelmäßig gesichert werden und darf nicht auf einem NFS-/SMB-Dateisystem betrieben werden. Vor einer Wiederherstellung des MatBu-Systemvolumes müssen Primary und Worker gestoppt sein.
+Der Healthcheck des Images prüft `/api/health`. SQLite, Sitzungen, verschlüsselte Zugangsdaten und Data-Protection-Schlüssel liegen gemeinsam im Datenvolume des Stacks. Dieses Volume muss selbst regelmäßig gesichert werden und darf nicht auf einem NFS-/SMB-Dateisystem betrieben werden. Vor einer Wiederherstellung des MatBu-Systemvolumes müssen alle MatBu-Container des Stacks gestoppt sein.
 
 Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle über den Docker-Host; `:ro` begrenzt die Docker-API nicht. Der Mount ist für Docker-Volume-Backups und Container-Konsistenzsteuerung vorgesehen. MatBu deshalb nur auf einem dedizierten, vertrauenswürdigen Backup-Host betreiben und den Socket nicht an fremde Container weitergeben.
 
@@ -66,7 +101,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 
 - Dashboard mit Aktivitätsübersicht und Systemstatus
 - getrennte Bereiche für Tasks, Objects und Benutzer
-- responsive Tabellen-/Toolbar-Grundlayout
+- Oberfläche aus MatUi (MatDesign): Menü, Toolbar mit Suche, Filter und Sortierung über jeder Liste, Tabellen, die auf dem Handy zu Karten werden, Dialoge, Hell/Dunkel/System
 - SQLite-Persistenz im Volume (`/data/matbu.db`) mit Tabellen für Objects, Tasks, Users und Sessions
 - ASP.NET-Core-API für Summary, Tasks, Objects, Benutzer und Login-Startpunkt
 - lokale Anmeldung mit PBKDF2-Passwort-Hashing und 12-Stunden-Session-Cookie im persistenten Store
@@ -77,8 +112,9 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - nativer SMB-Upload über `smbclient` mit temporärer Auth-Datei im Worker
 - 30-Sekunden-SMB-Timeouts und atomare `.partial`-Archivierung
 - Dockerfile und Dev-/Release-Compose auf Port 9293
-- serverseitige Razor Pages fuer Dashboard, Tasks, Objects, Benutzer und Jobs
-- CI-Farbe `#0b7f8a` mit System/Hell/Dunkel-Darstellung
+- serverseitige Razor Pages für Dashboard, Jobs, Historie, Objects, Instanzen, Protokoll, Benutzer und Einstellungen
+- Akzentfarbe `#0b7f8a` aus der MatDesign-Registry
+- alle Zeiten in der Zeitzone aus **Einstellungen → Allgemein**, auch im Container (der selbst auf UTC läuft) und in den Live-Ansichten
 - Monitoring-Health-Endpunkt mit persistentem Admin-Token
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
 - Proxmox VE als Quelle mit API-Token, VM-/CT-Auswahl und `vzdump`-Snapshots
@@ -88,6 +124,18 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Direkt-ins-Ziel-Streaming für LocalFolder- und SMB-Ziele: kein vollständiges Cache-Duplikat auf der Primary (SMB offset-adressiert via SMBLibrary), Integrität via Zurücklesen + SHA-256
 - Grazile Job-Abbrüche: laufende Ausführungen können abgebrochen werden (Zustand „Abgebrochen", kein Retry, Cleanup, Secondary-Abbruchsignal)
 - parallele Quellgrößen-Ermittlung, damit %/ETA verfügbar sind, ohne den Transferstart zu blockieren
+- installierbar als PWA (Manifest, Service Worker, iOS-/Android-Icons, Safe Areas); ohne Verbindung zeigt MatBu eine Offline-Seite bzw. ein Banner und lädt die Ansicht nach der Wiederverbindung neu, damit keine veralteten Backup-Zustände stehen bleiben
+- **Über MatBu** (Klick auf die Version unten links im Menü oder im Benutzermenü): Version, Kanal, Build-Datum, Rolle; `robots.txt` (nichts indexieren) und `llms.txt`
+
+## Aufbau
+
+- `Pages/` – Razor Pages; sie lesen und ändern nichts selbst, sondern rufen den Business-Layer auf.
+- `Logic/` – der Business-Layer als statische Klassen (`BackupObjectLogic`, `UserLogic`, …) mit dem Kontext `Biz` (Store, angemeldeter Benutzer, Dienste). Jede Methode prüft die Berechtigung selbst (`RequireEditor`, `RequireAdmin`); Seiten und API teilen sich dieselben Regeln. Rollen: Administrator (alles), Operator (Jobs, Objects, Instanzen, Tags), Benutzer (nur lesen).
+- `Api/` – die Minimal-APIs (eigene API, Gateway zwischen Primary und Secondary, Monitoring).
+- Die Oberfläche ist aus **MatUi** gebaut, dem Toolkit von MatDesign (eine Kopie unter `wwwroot/matui`; `scripts/update-matui.ps1` holt eine neuere aus MatDesign): Menü, Kopfzeile, Dialoge, Formulare, Tabellen, Icons, Hell/Dunkel. Was nur MatBu braucht, steht in `wwwroot/css/matbu.css` und `wwwroot/js/matbu.js`.
+- `Controls/` und `Pages/Shared/_Toolbar`, `_Pager`, `_ActionBar`, `_Tabs`, `_Flash`, `_FormErrors` – die gemeinsamen UI-Bausteine mit Codebasis (Toolbar mit Suche, Filter- und Sortier-Dialog über jeder Liste, Seitenwahl direkt darunter, Aktionen links unten von positiv nach negativ, Formular-Buttons Speichern · Zurück · Löschen, Tabs, Meldungen).
+- `Services/` – die Backup- und Transfer-Engine, `Data/` – SQLite (jede Tabelle mit `CreateDate`, `CreateUserId`, `UpdateDate`, `UpdateUserId`).
+- Logo in Detailstufen unter `wwwroot/img/logo/` (Mark, Logo hell/dunkel, Mono) sowie `wwwroot/favicon.svg` und `wwwroot/img/icon-maskable.svg`; die PNG-Icons rendert `tools/icons.js`.
 
 ## Proxmox VE als Quelle
 
@@ -99,14 +147,16 @@ Voraussetzungen:
 - ein Dump-Storage, dessen `dump`-Verzeichnis sowohl Proxmox als auch die ausführende MatBu-Instanz sehen
 - der gemeinsame Dump-Pfad wird im MatBu-Container als `/proxmox-dump` gemountet
 
-Beispiel für die Primary:
+Dafür im Compose der ausführenden Instanz (Primary oder Secondary) unter `volumes:` den Dump-Pfad des Hosts eintragen, zum Beispiel:
 
-```powershell
-$env:MATBU_PROXMOX_DUMP_PATH = "X:\proxmox-dump"
-docker compose -f docker-compose.yml -f docker-compose.proxmox.yml up -d --build
+```yaml
+    volumes:
+      - web-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /mnt/pve-dump:/proxmox-dump
 ```
 
-Für eine Secondary wird entsprechend `docker-compose.secondary.yml` zusammen mit `docker-compose.secondary.proxmox.yml` verwendet. Das Object erhält diese Adresse:
+Das Object erhält diese Adresse:
 
 ```text
 https://pve.example:8006/?node=pve-01&storage=matbu&path=/proxmox-dump&verifyTls=false
@@ -176,7 +226,7 @@ Die zugehörigen `MATBU_*`-Variablen (`MATBU_TRANSFER_BACKLOG_HIGH_MIB`, `MATBU_
 
 ### Allgemeine Einstellungen (UI)
 
-Die Zeitzone für den Backup-Zeitplan wird unter **Einstellungen → Allgemein** (Admin) gewählt und im Datenvolumen (`/data/general-settings.json`) gespeichert. Tägliche/wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert. Die Variable `MATBU_TIME_ZONE` dient nur noch als Startwert.
+Die Zeitzone für den Backup-Zeitplan wird unter **Einstellungen → Allgemein** (Admin) gewählt und im Datenvolumen (`/data/general-settings.json`) gespeichert. Tägliche/wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert, und die Oberfläche zeigt alle Zeiten in ihr an (Standard `Europe/Berlin`), unabhängig von der Zeitzone des Containers. Die Variable `MATBU_TIME_ZONE` dient nur noch als Startwert.
 
 ## Monitoring-API
 
@@ -189,9 +239,52 @@ X-MatBu-Token: <monitoring-token>
 
 Der Endpunkt antwortet mit `200 Healthy`, wenn alle Objects erreichbar sind, kein Task aktuell im Fehlerzustand steht und innerhalb der letzten 24 Stunden kein Job fehlgeschlagen ist. Bei Problemen wird `503 Degraded` mit den betroffenen Objects, Tasks und der Anzahl aktueller Jobfehler geliefert. Ein Admin kann das Token mit `POST /api/monitoring/token/regenerate` rotieren. Das Token liegt persistent im Volume unter `/data/monitoring.token`.
 
+## Plattform-API
+
+MatBu erfüllt den Plattform-Vertrag der Mat-Apps (MatDesign `docs/PLATFORM.md`, Vertrag 2, Paket MatPlatform 2.4.0 als Kopie in `MatPlatform/`). Mattiverse und andere Apps können MatBu darüber anzeigen, überwachen, einrichten und bedienen, ohne MatBu zu kennen. MatBu nutzt optional die Anmeldung über MatIdentity (`identity.oidc`) und die Mail über MatSMTP (`mail.smtp`); **Einstellungen → Verbindungen** zeigt beides, wie es eingerichtet ist (durch die Variablen eines Brokers wie Mattiverse oder von Hand) und nimmt Werte von Hand an (gespeichert in `/data/matplatform`, nur für Administratoren).
+
+| Endpunkt | Zweck | Zugang |
+| --- | --- | --- |
+| `GET /api` | Selbstbeschreibung (MatApiDefinition): Seiten, Kacheln, Einstellungen, Aktionen, Rollen | anonym |
+| `GET /api/health` | `ok`, `degraded` oder `down` mit den Prüfungen `database`, `backups`, `objects`, ggf. `secondaries`; HTTP 503 nur bei `down` | anonym |
+| `GET /api/state`, `GET /api/state/{key}` | Werte der Kacheln | `X-Api-Key` oder Token |
+| `GET /api/configure`, `PUT /api/configure` | die wenigen Grundeinstellungen | `X-Api-Key` oder Token |
+| `POST /api/actions/{id}` | Aktion ausführen | `X-Api-Key` oder Token |
+
+- **Kacheln:** aktive Backup-Jobs, Ergebnis des letzten Backups (Status), letztes erfolgreiches Backup, nächster geplanter Lauf, laufende Ausführungen, Fehlschläge der letzten 24 Stunden, belegter Backup-Speicher (inkl. Versionen), Objekte mit Warnung.
+- **Einstellungen:** Zeitzone des Zeitplans sowie Webhook- und E-Mail-Benachrichtigung (SMTP-Server, Port, Benutzer, Passwort, Absender, Empfänger). Es gelten dieselben Regeln wie auf den Seiten **Einstellungen → Allgemein** und **Benachrichtigungen**; das SMTP-Passwort wird nie zurückgegeben (`{"isSet": true}`), `""` löscht es. Alles Weitere bleibt in der Oberfläche.
+- **Aktionen:** MatBu öffnen, Ausführungen öffnen, **Alle Backups jetzt starten** (plant jeden aktiven Job sofort ein; bereits geplante oder laufende Jobs bleiben unverändert), alle Einstellungen, Benachrichtigungen.
+- **Rollen:** `admin`, `operator`, `user` (nur lesen).
+
+Die Plattform-Endpunkte liegen neben MatBus eigener API; deren Pfade (`/api/tasks`, `/api/objects`, `/api/monitoring/...`, `/api/gateway/...`, `/api/secondary/...`, `/api/auth/...`) und Zugänge (Session, Monitoring-Token, Instanz-Token der Secondaries) bleiben unverändert. `MAT_API_KEY` öffnet nur die Plattform-Endpunkte. Der Docker-`HEALTHCHECK` des Images ruft `/api/health` auf; `/health` antwortet weiterhin.
+
+### Anmeldung über MatIdentity
+
+Ist `MATIDENTITY_AUTHORITY` gesetzt, leitet die Anmeldeseite direkt zu MatIdentity weiter (OpenID Connect, Authorization Code mit PKCE). Der lokale Zugang bleibt unter `/Login?local=1` erreichbar, z. B. wenn MatIdentity nicht erreichbar ist (dann zeigt die Anmeldeseite das lokale Formular mit einem Hinweis). Die Person wird über `sub` ihrem lokalen Benutzer zugeordnet; bei der ersten Anmeldung entsteht ein neuer Benutzer. Gibt es schon einen noch nicht verknüpften Benutzer, dessen Benutzername die E-Mail-Adresse ist, wird er **nicht** allein über die Adresse verknüpft (jeder kann einen Benutzer mit beliebigem Namen anlegen; sonst könnte jemand die Adresse eines anderen vorab belegen und ihn bei dessen erster Anmeldung in sein eigenes Konto holen). Stattdessen landet die Person auf `/Login?local=1&link=1` und meldet sich dort einmal mit dem Passwort dieses Benutzers an; erst dann bekommt er den `sub` (und die Rolle aus MatIdentity), und das Log vermerkt „linked with MatIdentity“. Meldet sich dort ein anderer Benutzer an, wird nichts verknüpft. Die offene Verknüpfung liegt höchstens 10 Minuten in einem geschützten Cookie und lässt sich mit „Abbrechen“ verwerfen. Die Verknüpfung geschieht nur über die Anmeldeseite, nicht über `/api/auth/login`. Liefert MatIdentity die Rolle (`admin`, `operator`, `user`), folgt MatBu ihr bei jeder Anmeldung; sonst gilt die Rolle aus der Benutzerverwaltung (neue Benutzer: `user`). Die Abmeldung beendet auch die Sitzung bei MatIdentity. Umgekehrt beendet MatIdentity die MatBu-Sitzung, wenn sich die Person dort abmeldet oder ein Administrator ihre Sitzungen beendet (Back-Channel-Logout, seit MatPlatform 1.4.0): MatIdentity schickt ein signiertes Logout-Token an `POST /signout-backchannel`, MatBu löscht die Sitzung mit dieser `sid` (ohne `sid` alle Sitzungen des Benutzers), und die nächste Anfrage ist abgemeldet. In MatIdentity sind als Adressen `/signin-oidc` (Anmeldung), `/signout-callback-oidc` (Abmeldung) und `/signout-backchannel` (Back-Channel-Logout) einzutragen. Ohne `MATIDENTITY_AUTHORITY` verhält sich MatBu wie bisher.
+
+| Variable | Standard | Wirkung |
+| --- | --- | --- |
+| `MATBU_ADMIN_PASSWORD` | leer (`admin`) | Passwort des Administrators `admin`, den eine frische Installation anlegt; Mattiverse setzt einen erzeugten Wert. Ein bestehendes Konto wird nie geändert |
+| `MAT_API_KEY` | leer (aus) | Schlüssel für `X-Api-Key` auf `/api/state`, `/api/configure`, `/api/actions`; Mattiverse setzt ihn |
+| `MATIDENTITY_AUTHORITY` | leer (aus) | Adresse von MatIdentity, z. B. `https://id.example.com`; gesetzt = Anmeldung über MatIdentity |
+| `MATIDENTITY_CLIENT_ID` | `matbu` | Client von MatBu in MatIdentity (auch Audience der Tokens auf `/api`) |
+| `MATIDENTITY_CLIENT_SECRET` | leer | Secret dieses Clients |
+| `MATIDENTITY_INTERNAL_URL` | leer | optional: Adresse, unter der MatBu MatIdentity innerhalb von Docker erreicht (z. B. `http://matidentity:2300`) |
+| `MATSMTP_HOST` | leer (aus) | Adresse von MatSMTP, in Docker der Containername (`mattiverse-matsmtp-matsmtp`); gesetzt = alle E-Mails von MatBu gehen über MatSMTP (siehe „Benachrichtigungen“) |
+| `MATSMTP_PORT` | `2025` | SMTP-Port von MatSMTP |
+| `MATSMTP_USERNAME` | leer | Relay-Benutzer von MatBu in MatSMTP (SMTP AUTH); leer = ohne Anmeldung |
+| `MATSMTP_PASSWORD` | leer | Passwort dieses Benutzers (Secret) |
+| `MATSMTP_FROM` | leer | Absender aller E-Mails von MatBu, z. B. `matbu@example.com`; leer = der eigene Absender |
+| `MATSMTP_TLS` | `none` | `none`, `starttls` oder `tls` (TLS ab dem ersten Byte); im Docker-Netz genügt `none` |
+| `MAT_FRAME_ANCESTORS` | leer (aus) | Ursprünge, die MatBu in einem Frame zeigen dürfen (z. B. `https://mattiverse.example.com`); Mattiverse setzt es für sein Fenster |
+
+Keine dieser Variablen ist erforderlich. Secondaries und der Worker-Container brauchen sie nicht.
+
 ## Benachrichtigungen
 
-Unter **Benutzer → Benachrichtigungen** oder über das Glocken-Symbol können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
+Unter **Einstellungen → Benachrichtigungen** (im Menü unter **Verwaltung**) können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
+
+**Mail über MatSMTP.** Installiert Mattiverse MatSMTP, setzt es die `MATSMTP_*`-Variablen (siehe Tabelle oben). Dann gehen alle E-Mails von MatBu (Job-Benachrichtigungen und Test-E-Mail) über MatSMTP, mit dessen Server, Port, Verschlüsselung, Relay-Benutzer und dem Absender `MATSMTP_FROM`. Auf der Seite **Benachrichtigungen** stehen die SMTP-Felder (Host, Port, Benutzer, Passwort, Absender, TLS) dann ausgegraut mit einem Satz, wohin die E-Mails gehen; das Passwort wird nie angezeigt. In `/api/configure` sind diese Felder `fixed: true`, eine Änderung beantwortet `PUT /api/configure` mit `400`. E-Mail an/aus, Empfänger und Ereignisse bleiben einstellbar. Die eigenen SMTP-Einstellungen bleiben gespeichert und gelten wieder, sobald die Variablen fehlen; ohne sie verhält sich MatBu wie bisher.
 
 ## Anwendungskonsistente Docker-Backups
 

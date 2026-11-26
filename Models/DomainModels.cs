@@ -64,18 +64,15 @@ public sealed class MatBuInstance : AuditedEntity
     public string LastMessage { get; set; } = "";
 }
 
-public sealed class SmbCredential
+public sealed class SmbCredential : AuditedEntity
 {
-    public long Id { get; set; }
     public long ObjectId { get; set; }
     public string Username { get; set; } = "";
     public string ProtectedPassword { get; set; } = "";
-    public DateTimeOffset UpdateDate { get; set; }
 }
 
-public sealed class TransferJob
+public sealed class TransferJob : AuditedEntity
 {
-    public long Id { get; set; }
     public long TaskId { get; set; }
     public string TaskToken { get; set; } = "";
     public string TaskName { get; set; } = "";
@@ -121,8 +118,6 @@ public sealed class TransferJob
     public bool RetentionExpired { get; set; }
     public string Error { get; set; } = "";
     public bool CancelRequested { get; set; }
-    public DateTimeOffset CreateDate { get; set; }
-    public DateTimeOffset UpdateDate { get; set; }
 }
 
 public sealed class JobStep : AuditedEntity
@@ -260,6 +255,8 @@ public sealed class AppUser : AuditedEntity
     public string UserName { get; set; } = "";
     public string PasswordHash { get; set; } = "";
     public UserRole Role { get; set; }
+    /// <summary>The claim <c>sub</c> of MatIdentity once the user signed in through it; null for a purely local user.</summary>
+    public string? ExternalSubject { get; set; }
 }
 
 public sealed class UserSession : AuditedEntity
@@ -267,6 +264,10 @@ public sealed class UserSession : AuditedEntity
     public string Token { get; set; } = "";
     public long UserId { get; set; }
     public DateTimeOffset ExpiresDate { get; set; }
+    /// <summary>The ID token of a sign-in through MatIdentity (the id_token_hint of the sign-out there); null for a local sign-in.</summary>
+    public string? IdToken { get; set; }
+    /// <summary>The claim <c>sid</c> of a sign-in through MatIdentity (its session there): a back-channel logout that names it ends this session; else null.</summary>
+    public string? SessionId { get; set; }
 }
 
 public sealed class AppData

@@ -1,174 +1,264 @@
 @page
 @model MatBu.Pages.IndexModel
-@using MatBu.Models
+@using System.Globalization
+@using MatBu.Logic
 @{
     ViewData["Title"] = "Dashboard";
-    ViewData["UserName"] = Model.CurrentUser?.UserName;
+    ViewData["Heading"] = $"{Model.Greeting}, {Model.CurrentUser!.UserName}";
+    ViewData["Sub"] = "Laufzeitstatus deiner Jobs, Backupversionen, Instanzen und Restore-Ausführungen.";
+    var overview = Model.Overview;
+    var running = overview.RunningJobs.Count;
+    // The share of a day's bar in the chart (of the busiest day of the week): the script of the toolkit sets the width from data-value.
+    string Share(int value) => (value * 100d / overview.MaxActivityValue).ToString("0.##", CultureInfo.InvariantCulture);
 }
 
-<div class="page-heading dashboard-heading">
-    <div>
-        <p class="eyebrow">Dashboard</p>
-        <h1>@Model.Greeting, @Model.CurrentUser!.UserName</h1>
-        <p>Echter Laufzeitstatus deiner Jobs, Backupversionen, Instanzen und Restore-Ausführungen.</p>
+@section Actions {
+    <a class="mat-btn mat-btn--ghost mat-btn--icon" asp-page="/Jobs" aria-label="Historie" data-tip="Historie">@Ui.Icon("clock")</a>
+    @if (Model.CanEdit)
+    {
+        <a class="mat-btn mat-btn--primary mat-btn--icon" asp-page="/Tasks/Edit" aria-label="Job erstellen" data-tip="Job erstellen">@Ui.Icon("plus")</a>
+    }
+}
+
+<section class="mat-stats" aria-label="Backup-Kennzahlen">
+    <a class="mat-stat @(running > 0 ? "mat-stat--info" : "")" asp-page="/Jobs" asp-route-StatusFilter="@TransferJobLogic.Running">
+        @Ui.Icon("activity", "mat-stat__icon")
+        <span class="mat-stat__label">Laufend</span>
+        <span class="mat-stat__value">@running</span>
+        <span class="mat-stat__delta">@(running == 0 ? "Aktuell keine Übertragung" : $"{running} Übertragung(en) aktiv")</span>
+    </a>
+    <a class="mat-stat @(overview.CompletedBackups24Hours > 0 ? "mat-stat--success" : "")" asp-page="/Jobs" asp-route-StatusFilter="@TransferJobLogic.Completed">
+        @Ui.Icon("check-circle", "mat-stat__icon")
+        <span class="mat-stat__label">Backups · 24 h</span>
+        <span class="mat-stat__value">@overview.CompletedBackups24Hours</span>
+        <span class="mat-stat__delta">Erfolgreich · @RunFormat.Bytes(overview.TransferredBytes24Hours) verarbeitet</span>
+    </a>
+    <a class="mat-stat @(overview.FailedJobs24Hours > 0 ? "mat-stat--danger" : "")" asp-page="/Jobs" asp-route-StatusFilter="@TransferJobLogic.Failed">
+        @Ui.Icon("x-circle", "mat-stat__icon")
+        <span class="mat-stat__label">Fehler · 24 h</span>
+        <span class="mat-stat__value">@overview.FailedJobs24Hours</span>
+        <span class="mat-stat__delta">@(overview.FailedJobs24Hours > 0 ? "Protokolle prüfen" : "Keine neuen Fehler")</span>
+    </a>
+    <a class="mat-stat @(overview.AttentionObjectCount > 0 ? "mat-stat--warning" : "")" asp-page="/Objects/Index">
+        @Ui.Icon("database", "mat-stat__icon")
+        <span class="mat-stat__label">Erreichbar</span>
+        <span class="mat-stat__value">@overview.HealthyObjects / @overview.ObjectCount</span>
+        <span class="mat-stat__delta">@(overview.AttentionObjectCount > 0 ? $"{overview.AttentionObjectCount} Objects mit Aufmerksamkeit" : "Alle Objects erreichbar")</span>
+    </a>
+</section>
+
+@* data-jobs-live="running": jobs-live.js keeps the rows up to date and reloads the page when a run starts or ends (figures and lists change). *@
+<section class="mat-card" data-jobs-live="running" aria-labelledby="running-title">
+    <div class="mat-card__head">
+        @Ui.Icon("activity")
+        <h2 class="mat-card__title" id="running-title">Aktive Ausführungen</h2>
+        <a class="mat-btn mat-btn--ghost mat-btn--sm mat-ms-auto" asp-page="/Jobs"><span>Historie</span>@Ui.Icon("chevron-right")</a>
     </div>
-    <div class="button-row">
-        @if (Model.CanEdit) { <a class="button primary" asp-page="/Tasks/Edit">＋ Job erstellen</a> }
-        <a class="button" asp-page="/Jobs">▤ Historie</a>
-    </div>
-</div>
-
-<div class="dashboard-stack">
-    <section class="stats dashboard-stats" aria-label="Backup-Kennzahlen">
-        <div class="stat dashboard-stat">
-            <div class="stat-top"><span class="stat-icon">↻</span><span class="status @(Model.RunningJobs.Count > 0 ? "warning" : "")">Live</span></div>
-            <span class="stat-label">Laufende Ausführungen</span>
-            <div class="stat-value">@Model.RunningJobs.Count</div>
-            <span class="stat-note">@(Model.RunningJobs.Count == 0 ? "Aktuell keine Übertragung" : $"{Model.RunningJobs.Count} Übertragung(en) aktiv")</span>
+    @if (running == 0)
+    {
+        <div class="mat-card__body mat-row mat-row--nowrap">
+            @Ui.Icon("check-circle", "mat-text-success")
+            <p><strong>Keine laufenden Übertragungen.</strong> <span class="mat-muted">Der Scheduler wartet auf den nächsten geplanten Job.</span></p>
         </div>
-        <div class="stat dashboard-stat">
-            <div class="stat-top"><span class="stat-icon">✓</span><span class="status">24 h</span></div>
-            <span class="stat-label">Erfolgreiche Backups</span>
-            <div class="stat-value">@Model.CompletedBackups24Hours</div>
-            <span class="stat-note">@FormatSize(Model.TransferredBytes24Hours) verarbeitet</span>
-        </div>
-        <div class="stat dashboard-stat">
-            <div class="stat-top"><span class="stat-icon danger">!</span><span class="status @(Model.FailedJobs24Hours > 0 ? "offline" : "")">24 h</span></div>
-            <span class="stat-label">Fehlgeschlagene Ausführungen</span>
-            <div class="stat-value">@Model.FailedJobs24Hours</div>
-            <span class="stat-note @(Model.FailedJobs24Hours > 0 ? "warn" : "")">@(Model.FailedJobs24Hours > 0 ? "Protokolle prüfen" : "Keine neuen Fehler")</span>
-        </div>
-        <div class="stat dashboard-stat">
-            <div class="stat-top"><span class="stat-icon">◈</span><span class="status @(Model.AttentionObjects > 0 ? "warning" : "")">Objects</span></div>
-            <span class="stat-label">Erreichbare Objects</span>
-            <div class="stat-value">@Model.HealthyObjects <small>/ @Model.Objects.Count</small></div>
-            <span class="stat-note @(Model.AttentionObjects > 0 ? "warn" : "")">@(Model.AttentionObjects > 0 ? $"{Model.AttentionObjects} mit Aufmerksamkeit" : "Alle erreichbar")</span>
-        </div>
-    </section>
-
-    <section class="panel dashboard-panel running-tasks">
-        <div class="panel-heading">
-            <div><span class="route-label">Real-Time</span><h2>Aktive Ausführungen</h2></div>
-            <a class="link" asp-page="/Jobs">Historie →</a>
-        </div>
-        @if (Model.RunningJobs.Count == 0)
-        {
-            <div class="dashboard-empty"><span>✓</span><div><strong>Keine laufenden Übertragungen</strong><small>Der Scheduler wartet auf den nächsten geplanten Job.</small></div></div>
-        }
-        else
-        {
-            <div class="table-wrap dashboard-table-wrap">
-                <table class="data-table compact-table running-table">
-                    <colgroup><col style="width:36%" /><col style="width:35%" /><col style="width:21%" /><col style="width:8%" /></colgroup>
-                    <thead><tr><th>Job &amp; Weg</th><th>Status &amp; Fortschritt</th><th>Live</th><th class="action-cell">Aktionen</th></tr></thead>
-                    <tbody>
-                    @foreach (var job in Model.RunningJobs)
-                    {
-                        var completedBytes = job.BytesWritten > 0 ? Math.Min(job.BytesTransferred, job.BytesWritten) : job.BytesTransferred;
-                        var progress = job.TotalBytes == 0 ? 0 : (int)Math.Clamp(completedBytes * 100 / job.TotalBytes, 0, 100);
-                        <tr data-job-id="@job.Id">
-                            <td><div class="cell-stack"><strong class="cell-primary">@job.TaskName</strong><small class="cell-meta">@job.SourceInstanceName → @job.TargetInstanceName</small></div></td>
-                            <td data-job-state><div class="cell-stack"><div class="cell-status"><span class="status warning">@job.State</span><strong data-job-progress data-job-progress-mode="compact">@progress%</strong>@if (!string.IsNullOrWhiteSpace(job.Phase)) { <small class="phase-inline" data-job-phase>@job.Phase</small> } else { <small class="phase-inline" data-job-phase hidden></small> }</div><div class="compact-progress"><div class="job-progress"><div data-job-bar style="width:@progress%"></div></div><small class="cell-meta" data-job-pipeline>Gelesen @FormatSize(job.BytesRead) · übertragen @FormatSize(job.BytesTransferred) · geschrieben @FormatSize(job.BytesWritten)</small></div></div></td>
-                            <td><div class="cell-stack"><strong class="cell-primary" data-job-speed>@FormatSpeed(job.SpeedBytesPerSecond)</strong><small class="cell-meta" data-job-rates>Lesen @FormatSpeed(job.ReadSpeedBytesPerSecond) · Schreiben @FormatSpeed(job.WriteSpeedBytesPerSecond)</small><small class="cell-meta"><span data-job-remaining>@FormatRemaining(completedBytes, job.TotalBytes, job.SpeedBytesPerSecond)</span> · <span data-job-updated>@job.UpdateDate.ToLocalTime().ToString("HH:mm:ss")</span></small>@if (job.Method == BackupMethod.Full) { <small class="cell-meta" data-job-estimate>≈ @FormatSize(job.EstimatedStoredBytes) gespeichert</small> }</div></td>
-                            <td class="action-cell"><div class="row-actions"><a class="icon-action primary" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><svg class="ui-icon"><use href="#icon-log"></use></svg></a>@if (job.State == "Running" && Model.CurrentUser?.Role != UserRole.User) { <button class="icon-action" type="button" data-job-cancel="@job.Id" title="Abbrechen" aria-label="Ausführung @job.Id abbrechen"><svg class="ui-icon"><use href="#icon-stop"></use></svg></button> }</div></td>
-                        </tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        }
-    </section>
-
-    <div class="dashboard-grid dashboard-grid-primary">
-        <section class="panel dashboard-panel activity-panel">
-            <div class="panel-heading">
-                <div><span class="route-label">Letzte 7 Tage</span><h2>Ausführungsaktivität</h2></div>
-                <div class="activity-legend"><span class="success"></span>Backup <span class="restore"></span>Restore <span class="failed"></span>Fehler</div>
-            </div>
-            <div class="activity-chart" aria-label="Ausführungsaktivität der letzten sieben Tage">
-                @foreach (var day in Model.ActivityDays)
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Laufende Ausführungen</caption>
+                <thead><tr><th scope="col">Job und Weg</th><th scope="col">Status und Fortschritt</th><th scope="col" class="mat-hide-sm">Live</th><th scope="col"><span class="mat-sr-only">Aktionen</span></th></tr></thead>
+                <tbody>
+                @foreach (var job in overview.RunningJobs)
                 {
-                    var completedHeight = day.CompletedBackups * 100d / Model.MaxActivityValue;
-                    var restoreHeight = day.CompletedRestores * 100d / Model.MaxActivityValue;
-                    var failedHeight = day.FailedJobs * 100d / Model.MaxActivityValue;
-                    <div class="activity-column" title="@day.CompletedBackups Backups, @day.CompletedRestores Restores, @day.FailedJobs Fehler · @FormatSize(day.TransferredBytes)">
-                        <strong>@day.Total</strong>
-                        <div class="activity-bars">
-                            @if (day.CompletedBackups > 0) { <i class="success" style="height:@completedHeight.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%"></i> }
-                            @if (day.CompletedRestores > 0) { <i class="restore" style="height:@restoreHeight.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%"></i> }
-                            @if (day.FailedJobs > 0) { <i class="failed" style="height:@failedHeight.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%"></i> }
-                            @if (day.Total == 0) { <i class="empty-bar"></i> }
+                    var progress = RunFormat.Progress(job);
+                    <tr data-job-id="@job.Id" data-job-status="@job.State">
+                        <td data-label="Job">
+                            <div class="mat-table__name"><span><a asp-page="/Jobs/Details" asp-route-id="@job.Id">@job.TaskName</a><small>#@job.Id · @job.SourceInstanceName → @job.TargetInstanceName</small></span></div>
+                        </td>
+                        <td data-label="Fortschritt" data-job-state>
+                            <div class="matbu-progress">
+                                <div class="matbu-progress__head">
+                                    <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@RunUi.StateLabel(job.State)</span>
+                                    <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
+                                    <small class="matbu-phase" data-job-phase hidden="@string.IsNullOrWhiteSpace(job.Phase)">@job.Phase</small>
+                                </div>
+                                <div class="mat-meter mat-meter--sm" role="progressbar" aria-label="Fortschritt von Ausführung @job.Id" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-bar data-value="@progress"></div></div>
+                                <small class="mat-muted" data-job-pipeline>Gelesen @RunFormat.Bytes(job.BytesRead) · übertragen @RunFormat.Bytes(job.BytesTransferred) · geschrieben @RunFormat.Bytes(job.BytesWritten)</small>
+                            </div>
+                        </td>
+                        <td data-label="Live" class="mat-hide-sm">
+                            <div class="matbu-lines">
+                                <strong class="mat-mono" data-job-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</strong>
+                                <small class="mat-muted" data-job-rates>Lesen @RunFormat.Speed(job.ReadSpeedBytesPerSecond) · Schreiben @RunFormat.Speed(job.WriteSpeedBytesPerSecond)</small>
+                                <small class="mat-muted"><span data-job-remaining>@RunFormat.Remaining(job)</span> · <span data-job-updated="time">@RunFormat.Time(job.UpdateDate)</span></small>
+                                @if (job.Method == BackupMethod.Full) { <small class="mat-muted" data-job-estimate>≈ @RunFormat.Bytes(job.EstimatedStoredBytes) gespeichert</small> }
+                            </div>
+                        </td>
+                        <td class="mat-table__cell-actions">
+                            <div class="mat-table__actions">
+                                <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="Ausführung @job.Id öffnen" data-tip="Protokoll und Details">@Ui.Icon("file-text")</a>
+                                @if (Model.CanEdit)
+                                {
+                                    <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="button" data-job-cancel="@job.Id" hidden="@job.CancelRequested" aria-label="Ausführung @job.Id abbrechen" data-tip="Abbrechen">@Ui.Icon("stop")</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+<div class="mat-grid mat-grid--2">
+    <section class="mat-card" aria-labelledby="activity-title">
+        <div class="mat-card__head">
+            @Ui.Icon("bar-chart")
+            <h2 class="mat-card__title" id="activity-title">Ausführungsaktivität</h2>
+            <span class="mat-card__sub mat-ms-auto">Letzte 7 Tage</span>
+        </div>
+        <div class="mat-card__body mat-stack">
+            <div class="matbu-legend" aria-hidden="true">
+                <span class="matbu-legend__item" data-tone="ok">Backup</span>
+                <span class="matbu-legend__item">Restore</span>
+                <span class="matbu-legend__item" data-tone="error">Fehler</span>
+            </div>
+            <ol class="matbu-activity">
+                @foreach (var day in overview.ActivityDays)
+                {
+                    var summary = $"{day.CompletedBackups} Backups, {day.CompletedRestores} Restores, {day.FailedJobs} Fehler · {RunFormat.Bytes(day.TransferredBytes)}";
+                    <li class="matbu-activity__day">
+                        <span class="matbu-activity__label">@day.Label</span>
+                        <div class="mat-meter mat-meter--lg mat-meter--stack" role="img" aria-label="@day.Label: @summary" data-tip="@summary">
+                            @if (day.CompletedBackups > 0) { <div class="mat-meter__fill" data-tone="ok" data-value="@Share(day.CompletedBackups)"></div> }
+                            @if (day.CompletedRestores > 0) { <div class="mat-meter__fill" data-value="@Share(day.CompletedRestores)"></div> }
+                            @if (day.FailedJobs > 0) { <div class="mat-meter__fill" data-tone="error" data-value="@Share(day.FailedJobs)"></div> }
                         </div>
-                        <small>@day.Label</small>
-                    </div>
+                        <span class="mat-num mat-mono">@day.Total</span>
+                    </li>
                 }
-            </div>
-        </section>
+            </ol>
+        </div>
+    </section>
 
-        <section class="panel dashboard-panel health-panel">
-            <div class="panel-heading"><div><span class="route-label">Infrastruktur</span><h2>Systemstatus</h2></div><a class="link" asp-page="/Instances/Index">Instanzen →</a></div>
-            <div class="health-overview">
-                <div><strong>@Model.OnlineInstances / @Model.Instances.Count</strong><span>Instanzen online</span></div>
-                <div><strong>@Model.HealthyObjects / @Model.Objects.Count</strong><span>Objects erreichbar</span></div>
-            </div>
-            <div class="health-list">
-                @foreach (var instance in Model.Instances)
+    <section class="mat-card" aria-labelledby="health-title">
+        <div class="mat-card__head">
+            @Ui.Icon("server")
+            <h2 class="mat-card__title" id="health-title">Systemstatus</h2>
+            <a class="mat-btn mat-btn--ghost mat-btn--sm mat-ms-auto" asp-page="/Instances/Index"><span>Instanzen</span>@Ui.Icon("chevron-right")</a>
+        </div>
+        <div class="mat-card__body mat-stack">
+            <dl class="mat-kv">
+                <dt>Instanzen online</dt><dd>@overview.OnlineInstances von @overview.Instances.Count</dd>
+                <dt>Objects erreichbar</dt><dd>@overview.HealthyObjects von @overview.ObjectCount</dd>
+            </dl>
+            <ul class="mat-listgroup mat-listgroup--flush">
+                @foreach (var item in overview.Instances)
                 {
-                    var online = instance.Role == InstanceRole.Primary ||
-                        (instance.Enabled && instance.Status == InstanceStatus.Online && instance.LastSeenDate >= DateTimeOffset.UtcNow.AddSeconds(-30));
-                    <div class="health-row"><i class="@(online ? "online" : "offline")"></i><div><strong>@instance.Name</strong><small>@instance.Role · @(instance.LastSeenDate?.ToLocalTime().ToString("dd.MM. HH:mm:ss") ?? "lokal")</small></div><span class="status @(!online ? "offline" : "")">@(online ? "Online" : instance.Status)</span></div>
+                    var (instanceTone, instanceState) = StatusUi.Instance(item.Instance, item.Online);
+                    <li class="mat-listgroup__item">
+                        @Ui.Icon("server")
+                        <span class="mat-listgroup__text"><strong>@item.Instance.Name</strong><small>@item.Instance.Role · @(item.Instance.LastSeenDate?.InAppZone().ToString("dd.MM. HH:mm:ss") ?? "lokal")</small></span>
+                        <span class="mat-pill @instanceTone">@instanceState</span>
+                    </li>
                 }
-                @foreach (var item in Model.Objects.Where(item => item.Status != ObjectStatus.Healthy).Take(3))
+                @foreach (var item in overview.ObjectsNeedingAttention)
                 {
-                    <div class="health-row"><i class="warning"></i><div><strong>@item.Name</strong><small>@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? item.Detail : item.LastTestMessage)</small></div><span class="status warning">@item.Status</span></div>
+                    var (objectTone, objectState) = StatusUi.Object(item);
+                    <li class="mat-listgroup__item">
+                        @Ui.Icon("database")
+                        <span class="mat-listgroup__text"><strong>@item.Name</strong><small>@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? item.Detail : item.LastTestMessage)</small></span>
+                        <span class="mat-pill @objectTone">@objectState</span>
+                    </li>
                 }
-            </div>
-        </section>
-    </div>
+            </ul>
+        </div>
+    </section>
 
-    <div class="dashboard-grid dashboard-grid-secondary">
-        <section class="panel dashboard-panel recent-jobs-panel">
-            <div class="panel-heading"><div><span class="route-label">Historie</span><h2>Letzte Ausführungen</h2></div><a class="link" asp-page="/Jobs">Historie →</a></div>
-            <div class="dashboard-list">
-                @foreach (var job in Model.RecentJobs)
-                {
-                    var isRestore = job.SourceObjectKind == "BackupVersion";
-                    <div class="dashboard-list-row">
-                        <span class="list-icon">@(isRestore ? "↥" : "↻")</span>
-                        <span class="row-main"><strong>@job.TaskName</strong><small>#@job.Id · @job.SourceInstanceName → @job.TargetInstanceName · @job.UpdateDate.ToLocalTime().ToString("dd.MM. HH:mm")</small></span>
-                        <span class="status @StatusClass(job.State)">@job.State</span>
-                        <a class="icon-action" asp-page="/Jobs/Details" asp-route-id="@job.Id" title="Protokoll und Details" aria-label="Ausführung @job.Id öffnen"><svg class="ui-icon"><use href="#icon-log"></use></svg></a>
-                    </div>
-                }
-                @if (Model.RecentJobs.Count == 0) { <div class="empty">Noch keine Ausführungen vorhanden.</div> }
-            </div>
-        </section>
+    <section class="mat-card" aria-labelledby="recent-title">
+        <div class="mat-card__head">
+            @Ui.Icon("clock")
+            <h2 class="mat-card__title" id="recent-title">Letzte Ausführungen</h2>
+            <a class="mat-btn mat-btn--ghost mat-btn--sm mat-ms-auto" asp-page="/Jobs"><span>Historie</span>@Ui.Icon("chevron-right")</a>
+        </div>
+        <div class="mat-card__body">
+            @if (overview.RecentJobs.Count == 0)
+            {
+                <div class="mat-empty">
+                    <span class="mat-empty__icon">@Ui.Icon("clock")</span>
+                    <div class="mat-empty__title">Noch keine Ausführungen</div>
+                    <p>Sobald ein Job gelaufen ist, steht er hier.</p>
+                </div>
+            }
+            else
+            {
+                <ul class="mat-listgroup mat-listgroup--flush">
+                    @foreach (var job in overview.RecentJobs)
+                    {
+                        var isRestore = TransferJobLogic.IsRestore(job);
+                        <li>
+                            <a class="mat-listgroup__item" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="@job.TaskName, Ausführung @job.Id öffnen">
+                                @Ui.Icon(isRestore ? "restore" : "archive")
+                                <span class="mat-listgroup__text"><strong>@job.TaskName</strong><small>#@job.Id · @(isRestore ? "Restore" : "Backup") · @job.SourceInstanceName → @job.TargetInstanceName · @job.UpdateDate.InAppZone().ToString("dd.MM. HH:mm")</small></span>
+                                <span class="mat-pill @RunUi.StatePill(job.State)">@RunUi.StateLabel(job.State)</span>
+                            </a>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </section>
 
-        <section class="panel dashboard-panel task-access-panel">
-            <div class="panel-heading"><div><span class="route-label">Backup &amp; Restore</span><h2>Jobs und Dateien</h2></div><a class="link" asp-page="/Tasks/Index">Alle Jobs →</a></div>
-            <div class="dashboard-list">
-                @foreach (var task in Model.Tasks.Take(6))
-                {
-                    var storage = Model.GetStorage(task.Id);
-                    <div class="dashboard-list-row">
-                        <span class="list-icon"><svg class="ui-icon"><use href="#icon-folder"></use></svg></span>
-                        <span class="row-main"><strong>@task.Name</strong><small>@(storage.HasBackup ? $"{FormatSize(storage.CurrentBytes)} aktuell · {FormatSize(storage.TotalWithVersionsBytes)} inkl. Versionen" : "Noch keine Backupgröße")</small></span>
-                        @if (task.Method != BackupMethod.ProxmoxNative)
-                        {
-                            <a class="icon-action" asp-page="/Restore/Explorer" asp-route-taskId="@task.Id" title="Datei-Explorer" aria-label="Datei-Explorer für @task.Name öffnen"><svg class="ui-icon"><use href="#icon-folder"></use></svg></a>
-                        }
-                    </div>
-                }
-            </div>
-        </section>
-    </div>
+    <section class="mat-card" aria-labelledby="tasks-title">
+        <div class="mat-card__head">
+            @Ui.Icon("folder")
+            <h2 class="mat-card__title" id="tasks-title">Jobs und Dateien</h2>
+            <a class="mat-btn mat-btn--ghost mat-btn--sm mat-ms-auto" asp-page="/Tasks/Index"><span>Alle Jobs</span>@Ui.Icon("chevron-right")</a>
+        </div>
+        <div class="mat-card__body">
+            @if (overview.Tasks.Count == 0)
+            {
+                <div class="mat-empty">
+                    <span class="mat-empty__icon">@Ui.Icon("list-checks")</span>
+                    <div class="mat-empty__title">Noch keine Jobs</div>
+                    <p>Ein Job sichert ein Object in ein Ziel.</p>
+                    @if (Model.CanEdit)
+                    {
+                        <a class="mat-btn mat-btn--primary" asp-page="/Tasks/Edit">@Ui.Icon("plus")<span>Job erstellen</span></a>
+                    }
+                </div>
+            }
+            else
+            {
+                <ul class="mat-listgroup mat-listgroup--flush">
+                    @foreach (var item in overview.Tasks)
+                    {
+                        var size = item.Storage.HasBackup
+                            ? $"{RunFormat.Bytes(item.Storage.CurrentBytes)} aktuell · {RunFormat.Bytes(item.Storage.TotalWithVersionsBytes)} inkl. Versionen"
+                            : "Noch keine Backupgröße";
+                        <li>
+                            @if (item.CanBrowse)
+                            {
+                                <a class="mat-listgroup__item" asp-page="/Restore/Explorer" asp-route-taskId="@item.Task.Id" aria-label="Datei-Explorer für @item.Task.Name öffnen">
+                                    @Ui.Icon("folder-open")
+                                    <span class="mat-listgroup__text"><strong>@item.Task.Name</strong><small>@size</small></span>
+                                    @Ui.Icon("chevron-right")
+                                </a>
+                            }
+                            else
+                            {
+                                <div class="mat-listgroup__item">
+                                    @Ui.Icon("folder")
+                                    <span class="mat-listgroup__text"><strong>@item.Task.Name</strong><small>@size</small></span>
+                                </div>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </section>
 </div>
 
 @section Scripts { <script src="~/jobs-live.js" asp-append-version="true"></script> }
-
-@functions {
-    string StatusClass(string state) => state is "Fehler" or "Failed" ? "offline" : state is "Running" or "Geplant" ? "warning" : "";
-    string FormatSpeed(long value) => value <= 0 ? "—" : value >= 1024 * 1024 ? $"{value / 1024d / 1024d:0.0} MB/s" : $"{value / 1024d:0.0} KB/s";
-    string FormatSize(long bytes) => bytes switch { >= 1024L * 1024 * 1024 * 1024 => $"{bytes / 1024d / 1024d / 1024d / 1024d:0.##} TiB", >= 1024L * 1024 * 1024 => $"{bytes / 1024d / 1024d / 1024d:0.##} GiB", >= 1024L * 1024 => $"{bytes / 1024d / 1024d:0.##} MiB", >= 1024 => $"{bytes / 1024d:0.#} KiB", _ => $"{bytes} Bytes" };
-    string FormatRemaining(long bytes, long total, long speed) { if (total <= 0 || bytes >= total || speed <= 0) return total > 0 && bytes >= total ? "Fertig" : "—"; var seconds = (long)Math.Ceiling((double)(total - bytes) / speed); var days = seconds / 86400; seconds %= 86400; var hours = seconds / 3600; seconds %= 3600; var minutes = seconds / 60; seconds %= 60; return days > 0 ? $"{days}T {hours}Std" : hours > 0 ? $"{hours}Std {minutes}Min" : minutes > 0 ? $"{minutes}Min {seconds}Sek" : $"{seconds}Sek"; }
-}

@@ -1,0 +1,41 @@
+@model MatBu.Controls.PagerModel
+@* The pagination directly below a list (MatUi LIST-06, Controls/ListModels.cs); nothing when the list fits on one page. *@
+@if (Model.TotalPages > 1)
+{
+    <nav class="mat-pager" aria-label="Seiten">
+        <span class="mat-pager__info">@Model.From–@Model.To von @Model.TotalItems</span>
+        <div class="mat-pager__pages">
+            @if (Model.PageNumber > 1)
+            {
+                <a class="mat-pager__btn" href="@Model.Url(Model.PageNumber - 1)" aria-label="Vorherige Seite" rel="prev">@Ui.Icon("chevron-left")</a>
+            }
+            else
+            {
+                <span class="mat-pager__btn is-disabled" aria-hidden="true">@Ui.Icon("chevron-left")</span>
+            }
+            @foreach (var number in Model.Window())
+            {
+                if (number == 0)
+                {
+                    <span class="mat-pager__gap" aria-hidden="true">…</span>
+                }
+                else if (number == Model.PageNumber)
+                {
+                    <span class="mat-pager__btn is-current" aria-current="page">@number</span>
+                }
+                else
+                {
+                    <a class="mat-pager__btn" href="@Model.Url(number)" aria-label="Seite @number">@number</a>
+                }
+            }
+            @if (Model.PageNumber < Model.TotalPages)
+            {
+                <a class="mat-pager__btn" href="@Model.Url(Model.PageNumber + 1)" aria-label="Nächste Seite" rel="next">@Ui.Icon("chevron-right")</a>
+            }
+            else
+            {
+                <span class="mat-pager__btn is-disabled" aria-hidden="true">@Ui.Icon("chevron-right")</span>
+            }
+        </div>
+    </nav>
+}

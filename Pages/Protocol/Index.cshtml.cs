@@ -1,58 +1,66 @@
-using MatBu.Data;
-using MatBu.Models;
+using MatBu.Controls;
+using MatBu.Logic;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Protocol;
 
-public sealed record ProtocolListItem(JobStep Step, TransferJob? Execution, string JobName);
-
-public class IndexModel(PersistentStore store) : AppPageModel(store)
+/// <summary>The protocol of all runs: their steps, newest first.</summary>
+public class IndexModel : AppPageModel
 {
-    public IReadOnlyList<ProtocolListItem> Items { get; private set; } = [];
+    public const int PageSize = 25;
+
+    [BindProperty(SupportsGet = true)] public string? Search { get; set; }
+    [BindProperty(SupportsGet = true)] public string? StageFilter { get; set; }
+    [BindProperty(SupportsGet = true)] public string? StateFilter { get; set; }
+    [BindProperty(SupportsGet = true)] public string? Sort { get; set; }
+    [BindProperty(SupportsGet = true)] public int PageNumber { get; set; } = 1;
+
+    public PagedList<ProtocolEntry> List { get; private set; } = PagedList<ProtocolEntry>.Create([], 1);
     public IReadOnlyList<string> Stages { get; private set; } = [];
     public IReadOnlyList<string> States { get; private set; } = [];
-    [BindProperty(SupportsGet = true)] public string? Search { get; set; }
-    [BindProperty(SupportsGet = true)] public string StageFilter { get; set; } = "Alle";
-    [BindProperty(SupportsGet = true)] public string StateFilter { get; set; } = "Alle";
-    [BindProperty(SupportsGet = true)] public string Sort { get; set; } = "newest";
-    [BindProperty(SupportsGet = true)] public int PageNumber { get; set; } = 1;
-    public int TotalPages { get; private set; }
 
-    public IActionResult OnGet()
+    private string? SelectedStage => TransferJobLogic.IsFilterValue(StageFilter) ? StageFilter : null;
+    private string? SelectedState => TransferJobLogic.IsFilterValue(StateFilter) ? StateFilter : null;
+
+    /// <summary>A search or a filter is in effect (the empty list says "nothing found" instead of "nothing yet").</summary>
+    public bool Filtered => !string.IsNullOrWhiteSpace(Search) || SelectedStage is not null || SelectedState is not null;
+
+    public ToolbarModel Toolbar => new()
     {
-        if (!LoadUser()) return RedirectToPage("/Login");
-        var data = Store.Read();
-        var executions = data.TransferJobs.ToDictionary(item => item.Id);
-        Stages = data.JobSteps.Select(item => item.Stage).Where(item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(item => item).ToList();
-        States = data.JobSteps.Select(item => item.State).Where(item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(item => item).ToList();
+        Id = "protocol",
+        Action = Url.Page("/Protocol/Index")!,
+        Label = "Protokoll",
+        Info = List.TotalItems == 1 ? "1 Eintrag" : $"{List.TotalItems} Einträge",
+        Search = Search,
+        SearchPlaceholder = "Meldungen, Jobs, Instanzen oder Pfade durchsuchen …",
+        Filters =
+        [
+            new ToolbarFilter("StageFilter", "Alle Schritte", Stages.Select(stage => new ToolbarOption(stage, stage)).ToList(), SelectedStage),
+            new ToolbarFilter("StateFilter", "Alle Status", States.Select(state => new ToolbarOption(state, RunUi.StepLabel(state))).ToList(), SelectedState),
+        ],
+        SortOptions = [new("newest", "Neueste zuerst"), new("oldest", "Älteste zuerst")],
+        Sort = Sort ?? "newest",
+    };
 
-        var query = data.JobSteps.Select(step =>
-        {
-            executions.TryGetValue(step.TransferJobId, out var execution);
-            var name = !string.IsNullOrWhiteSpace(execution?.TaskName) ? execution.TaskName : $"Job #{execution?.TaskId ?? 0}";
-            return new ProtocolListItem(step, execution, name);
-        });
+    public PagerModel Pager => PagerModel.For(List, Url.Page("/Protocol/Index")!, new Dictionary<string, string?>
+    {
+        ["Search"] = Search,
+        ["StageFilter"] = SelectedStage,
+        ["StateFilter"] = SelectedState,
+        ["Sort"] = Sort,
+    });
 
-        if (!string.IsNullOrWhiteSpace(Search))
-        {
-            var term = Search.Trim();
-            query = query.Where(item =>
-                item.JobName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                item.Step.Stage.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                item.Step.State.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                item.Step.Message.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                item.Step.InstanceName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                item.Step.Location.Contains(term, StringComparison.OrdinalIgnoreCase));
-        }
-        if (StageFilter != "Alle") query = query.Where(item => item.Step.Stage.Equals(StageFilter, StringComparison.OrdinalIgnoreCase));
-        if (StateFilter != "Alle") query = query.Where(item => item.Step.State.Equals(StateFilter, StringComparison.OrdinalIgnoreCase));
-        query = Sort == "oldest" ? query.OrderBy(item => item.Step.CreateDate) : query.OrderByDescending(item => item.Step.CreateDate);
+    public ActionBarModel Actions => new(
+    [
+        new ActionItem("Historie öffnen", "clock") { Url = Url.Page("/Jobs") },
+    ])
+    { UnderList = true };
 
-        var all = query.ToList();
-        TotalPages = Math.Max(1, (int)Math.Ceiling(all.Count / 25d));
-        PageNumber = Math.Clamp(PageNumber, 1, TotalPages);
-        Items = all.Skip((PageNumber - 1) * 25).Take(25).ToList();
-        ViewData["UserName"] = CurrentUser!.UserName;
-        return Page();
+    public void OnGet()
+    {
+        var protocol = ProtocolLogic.List(Biz, new ProtocolFilter(Search, StageFilter, StateFilter, Sort));
+        Stages = protocol.Stages;
+        States = protocol.States;
+        List = PagedList<ProtocolEntry>.Create(protocol.Entries, PageNumber, PageSize);
     }
 }

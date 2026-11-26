@@ -1,0 +1,63 @@
+/* What only MatBu needs on top of the toolkit MatUi (wwwroot/matui, MatDesign). Every page is built from MatUi classes; a rule here exists only
+   for something the toolkit has no class for, uses the toolkit's tokens (--mat-*) and never a literal colour (COLOR-02), and its class starts
+   with matbu-. */
+
+/* The connection banner of the layout (connection.js) stands above the heading of the page. */
+.matbu-connection { margin-bottom: var(--mat-space-4, 16px); }
+
+/* A message after a redirect (_Flash) stands above the content of the page. */
+.matbu-flash { margin-bottom: var(--mat-space-4, 16px); }
+
+/* ---- Runs: dashboard, history, run, protocol, restore explorer ---- */
+/* Several lines in one cell or value (a name with its route, a size with its rate). */
+.matbu-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.matbu-tags { display: flex; flex-wrap: wrap; gap: var(--mat-space-1); margin-top: var(--mat-space-1); }
+.matbu-route { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--mat-space-1); font-weight: 600; }
+.matbu-route .mat-icon { color: var(--mat-text-faint); }
+/* A path, a checksum or a message from the backed-up data: it wraps anywhere; in a table one line with the whole path in its title. */
+.matbu-path, .matbu-message { overflow-wrap: anywhere; }
+.matbu-message { margin: var(--mat-space-1) 0; }
+.mat-table .matbu-path { display: inline-block; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+
+/* The state and progress of a run in a row: pill, percent and phase, the bar, the bytes of the pipeline. */
+.matbu-progress { display: flex; flex-direction: column; gap: var(--mat-space-1); min-width: 12rem; }
+.matbu-progress__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--mat-space-2); }
+.matbu-phase.is-paused { color: var(--mat-warning-text); }
+
+/* Live values that could not be refreshed (no connection, an error of the server) are shown as not current. */
+[data-jobs-live].is-stale tbody, [data-job-detail].is-stale .matbu-live { opacity: .55; transition: opacity var(--mat-dur) var(--mat-ease); }
+
+/* The activity of the last seven days: a stacked bar per day (MatUi meters, the width from data-value), a gap between the parts. */
+.matbu-legend { display: flex; flex-wrap: wrap; gap: var(--mat-space-2) var(--mat-space-4); color: var(--mat-text-muted); font-size: var(--mat-fs-sm); }
+.matbu-legend__item { display: inline-flex; align-items: center; gap: var(--mat-space-2); }
+.matbu-legend__item::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: var(--mat-radius-xs); background: var(--mat-accent); }
+.matbu-legend__item[data-tone="ok"]::before { background: var(--mat-success); }
+.matbu-legend__item[data-tone="error"]::before { background: var(--mat-danger); }
+.matbu-activity { list-style: none; display: flex; flex-direction: column; gap: var(--mat-space-3); }
+.matbu-activity__day { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) 2.5rem; align-items: center; gap: var(--mat-space-3); }
+.matbu-activity__label { color: var(--mat-text-muted); font-size: var(--mat-fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.matbu-activity .mat-meter__fill + .mat-meter__fill { margin-left: 2px; }
+
+/* The run page: the stages of the pipeline side by side (the transfer stage only across instances), the steps of the protocol. */
+.matbu-stages { display: grid; gap: var(--mat-space-5); grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.matbu-stage { display: flex; flex-direction: column; gap: var(--mat-space-2); min-width: 0; }
+.matbu-step__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--mat-space-2); }
+.matbu-step__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--mat-space-1) var(--mat-space-3); color: var(--mat-text-muted); font-size: var(--mat-fs-sm); }
+.matbu-step__meta > span { display: inline-flex; align-items: center; gap: var(--mat-space-1); }
+.matbu-steps > li:target { background: var(--mat-accent-soft); border-radius: var(--mat-radius); }
+
+/* The restore explorer: the form around the list's table, pager and actions is no box of its own, so they stay parts of the list;
+   a long timeline of versions scrolls by itself. */
+.matbu-contents { display: contents; }
+.matbu-versions { align-self: start; }
+.matbu-versions .mat-listgroup { max-height: 28rem; overflow-y: auto; }
+.matbu-versions .mat-listgroup__item, .matbu-versions__none { padding-inline: var(--mat-card-pad, var(--mat-space-6)); }
+.matbu-versions__none { padding-block: var(--mat-space-4); }
+
+/* ---- Jobs (Pages/Tasks) ---- */
+/* The days of a weekly schedule: toggle buttons of one width, so the row reads as a week. */
+.matbu-weekdays > .mat-btn { min-width: 3.25rem; }
+
+/* ---- Administration (Objects, Instanzen, Benutzer, Einstellungen, Über MatBu) ---- */
+/* The name of an object keeps room in a wide table: a long address in the same row does not squeeze it to one word per line. */
+@media (min-width: 721px) { .matbu-name { min-width: 11rem; } }

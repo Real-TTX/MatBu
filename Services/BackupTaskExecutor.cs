@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MatBu.Data;
+using MatBu.Logic;
 using MatBu.Models;
 
 namespace MatBu.Services;
@@ -214,7 +215,7 @@ public sealed class BackupTaskExecutor(
                 retry.NextRetryDate is null ? "Exhausted" : "Queued",
                 retry.NextRetryDate is null
                     ? $"Keine automatische Wiederholung mehr: {retry.Attempt} von {retry.MaxAttempts} Versuchen wurden verwendet."
-                    : $"Automatische Wiederaufnahme als Versuch {retry.Attempt + 1} von {retry.MaxAttempts} am {retry.NextRetryDate.Value.ToLocalTime():dd.MM.yyyy HH:mm:ss}.",
+                    : $"Automatische Wiederaufnahme als Versuch {retry.Attempt + 1} von {retry.MaxAttempts} am {retry.NextRetryDate.Value.InAppZone():dd.MM.yyyy HH:mm:ss}.",
                 "Primary",
                 checkpoint,
                 bytes,

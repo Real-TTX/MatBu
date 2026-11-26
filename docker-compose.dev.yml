@@ -1,0 +1,16 @@
+# MatBu – Development (Branch dev, Image :nightly)
+#   docker compose -f docker-compose.dev.yml up -d        →  http://localhost:9293   (erste Anmeldung: admin / admin)
+name: matbu-dev
+
+services:
+  web:
+    image: ghcr.io/real-ttx/matbu:nightly
+    restart: unless-stopped
+    ports:
+      - "9293:9293"
+    volumes:
+      - web-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+volumes:
+  web-data:

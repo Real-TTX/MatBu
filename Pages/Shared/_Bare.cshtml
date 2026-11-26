@@ -1,0 +1,22 @@
+@inject Toolkit Toolkit
+@*
+    A page without the menu (MatUi SHELL-11): the sign-in. A centred card on the plain page background.
+*@
+@{
+    var title = ViewData["Title"] as string;
+}
+<!DOCTYPE html>
+<html lang="de" data-app="@Ui.App.Id" data-density="compact"
+      data-msg-required="Bitte ausfüllen." data-msg-type="Bitte einen gültigen Wert eingeben." data-msg-pattern="Das Format passt nicht." data-msg-range="Der Wert liegt außerhalb des erlaubten Bereichs.">
+<partial name="_Head" model="@(string.IsNullOrEmpty(title) ? Ui.App.Name : $"{title} · {Ui.App.Name}")" />
+<body>
+    <a class="mat-skip" href="#main">Zum Inhalt springen</a>
+    @Html.Raw(Toolkit.Sprite)
+    <main class="mat-auth" id="main">
+        @RenderBody()
+    </main>
+    <script src="~/matui/matui.js" asp-append-version="true"></script>
+    <script src="~/connection.js" asp-append-version="true"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>
