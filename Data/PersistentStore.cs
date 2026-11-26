@@ -590,13 +590,23 @@ public sealed class PersistentStore
         });
     });
 
+    /// <summary>The variable whose value is the password of the seeded administrator <c>admin</c> (a headless install: Mattiverse sets a generated value).</summary>
+    public const string AdminPasswordVariable = "MATBU_ADMIN_PASSWORD";
+
+    /// <summary>
+    /// The password the administrator of a fresh installation gets: the value of <c>MATBU_ADMIN_PASSWORD</c>, else <c>admin</c> as before.
+    /// It is used only while there is no user; the password of an existing account is never changed from here.
+    /// </summary>
+    public static string SeedAdminPassword()
+        => Environment.GetEnvironmentVariable(AdminPasswordVariable) is { } value && !string.IsNullOrWhiteSpace(value) ? value : "admin";
+
     private static AppData Seed()
     {
         var now = DateTimeOffset.UtcNow;
         return new AppData
         {
             Instances = [new MatBuInstance { Id = 1, Name = "Primary", Role = InstanceRole.Primary, Status = InstanceStatus.Online, CreateDate = now, UpdateDate = now }],
-            Users = [new AppUser { Id = 1, UserName = "admin", PasswordHash = HashPassword("admin"), Role = UserRole.Admin, CreateDate = now, UpdateDate = now }]
+            Users = [new AppUser { Id = 1, UserName = "admin", PasswordHash = HashPassword(SeedAdminPassword()), Role = UserRole.Admin, CreateDate = now, UpdateDate = now }]
         };
     }
 }

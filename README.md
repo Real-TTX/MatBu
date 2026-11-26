@@ -264,6 +264,7 @@ Ist `MATIDENTITY_AUTHORITY` gesetzt, leitet die Anmeldeseite direkt zu MatIdenti
 
 | Variable | Standard | Wirkung |
 | --- | --- | --- |
+| `MATBU_ADMIN_PASSWORD` | leer (`admin`) | Passwort des Administrators `admin`, den eine frische Installation anlegt; Mattiverse setzt einen erzeugten Wert. Ein bestehendes Konto wird nie geändert |
 | `MAT_API_KEY` | leer (aus) | Schlüssel für `X-Api-Key` auf `/api/state`, `/api/configure`, `/api/actions`; Mattiverse setzt ihn |
 | `MATIDENTITY_AUTHORITY` | leer (aus) | Adresse von MatIdentity, z. B. `https://id.example.com`; gesetzt = Anmeldung über MatIdentity |
 | `MATIDENTITY_CLIENT_ID` | `matbu` | Client von MatBu in MatIdentity (auch Audience der Tokens auf `/api`) |

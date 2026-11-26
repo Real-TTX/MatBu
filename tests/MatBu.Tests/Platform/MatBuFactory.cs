@@ -49,8 +49,12 @@ public class MatBuFactory : WebApplicationFactory<Program>
         MatSmtpSettings.PasswordVariable, MatSmtpSettings.FromVariable, MatSmtpSettings.TlsVariable,
     ];
 
-    protected MatBuFactory(bool withKey, string? authority, bool reachable = true, IReadOnlyDictionary<string, string>? smtp = null)
+    private readonly string? _adminPassword;
+
+    protected MatBuFactory(bool withKey, string? authority, bool reachable = true, IReadOnlyDictionary<string, string>? smtp = null, string? adminPassword = null)
     {
+        _adminPassword = adminPassword;
+        Environment.SetEnvironmentVariable(PersistentStore.AdminPasswordVariable, adminPassword);
         _authority = authority;
         _reachable = reachable;
         foreach (var (name, value) in smtp ?? new Dictionary<string, string>())
@@ -73,6 +77,7 @@ public class MatBuFactory : WebApplicationFactory<Program>
         builder.UseEnvironment("Development");
         // Program reads these before the host is built; set them again in case another factory changed them in between.
         Environment.SetEnvironmentVariable("MATBU_DATA_PATH", _data);
+        Environment.SetEnvironmentVariable(PersistentStore.AdminPasswordVariable, _adminPassword);
         SetSmtpVariables();
 
         builder.ConfigureTestServices(services =>
@@ -151,7 +156,7 @@ public class MatBuFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
 
         // The other tests build their stores without these.
-        foreach (var variable in new[] { "MATBU_DATA_PATH", MatPlatformSettings.ApiKeyVariable, MatPlatformSettings.AuthorityVariable, MatPlatformSettings.ClientSecretVariable }.Concat(SmtpVariables))
+        foreach (var variable in new[] { "MATBU_DATA_PATH", PersistentStore.AdminPasswordVariable, MatPlatformSettings.ApiKeyVariable, MatPlatformSettings.AuthorityVariable, MatPlatformSettings.ClientSecretVariable }.Concat(SmtpVariables))
         {
             Environment.SetEnvironmentVariable(variable, null);
         }
@@ -178,6 +183,12 @@ public sealed class NoKeyFactory() : MatBuFactory(withKey: false, authority: nul
 public sealed class IdentityFactory() : MatBuFactory(withKey: true, authority: IdentityFactory.Authority)
 {
     public const string Authority = "http://identity.test";
+}
+
+/// <summary>A headless install as Mattiverse does it: <c>MATBU_ADMIN_PASSWORD</c> and MatIdentity are set.</summary>
+public sealed class HeadlessFactory() : MatBuFactory(withKey: true, authority: IdentityFactory.Authority, adminPassword: HeadlessFactory.Password)
+{
+    public const string Password = "Generated-0123456789";
 }
 
 /// <summary>With <c>MATIDENTITY_AUTHORITY</c> pointing at an address where nothing answers (MatIdentity is down).</summary>

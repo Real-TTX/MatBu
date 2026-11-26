@@ -32,6 +32,28 @@ internal static partial class SignIn
     private static partial Regex TokenRegex();
 }
 
+/// <summary>A headless install (<c>MATBU_ADMIN_PASSWORD</c>): the administrator of a fresh installation has that password, not <c>admin</c>.</summary>
+public sealed class HeadlessInstallTests(HeadlessFactory site) : IClassFixture<HeadlessFactory>
+{
+    [Fact]
+    public async Task The_first_visit_ends_at_matidentity_and_the_seeded_administrator_has_the_given_password()
+    {
+        var browser = site.Browser();
+        var login = await browser.GetAsync("/Login");
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+        Assert.StartsWith(IdentityFactory.Authority + "/connect/authorize", login.Headers.Location!.OriginalString);
+
+        // admin/admin of an installation by hand does not exist here.
+        var page = await (await browser.GetAsync("/Login?local=1")).Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, (await SignIn.PostLocalFormAsync(browser, "/Login?local=1", page)).StatusCode);
+
+        page = await (await browser.GetAsync("/Login?local=1")).Content.ReadAsStringAsync();
+        var signedIn = await SignIn.PostLocalFormAsync(browser, "/Login?local=1", page, "admin", HeadlessFactory.Password);
+        Assert.Equal(HttpStatusCode.Redirect, signedIn.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/")).StatusCode);
+    }
+}
+
 /// <summary>Without <c>MATIDENTITY_AUTHORITY</c> nothing changes: the local sign-in form, as before.</summary>
 public sealed class LocalSignInTests(MatBuFactory site) : IClassFixture<MatBuFactory>
 {
