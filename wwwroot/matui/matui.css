@@ -1,4 +1,4 @@
-/* MatUi 0.13.0 (58b23c3d07) - build local-20261202 - bundled from matui.tokens.css, matui.base.css, matui.shell.css, matui.controls.css, matui.forms.css, matui.pickers.css, matui.lists.css, matui.dialogs.css, matui.layout.css, matui.apps.css */
+/* MatUi 0.13.1 (b027825551) - build local-20261202 - bundled from matui.tokens.css, matui.base.css, matui.shell.css, matui.controls.css, matui.forms.css, matui.pickers.css, matui.lists.css, matui.dialogs.css, matui.layout.css, matui.apps.css */
 /* ==========================================================================
    MatUi · tokens
    The single source of the look of every Mat app. Components use only these custom properties, never a raw colour.
@@ -4000,6 +4000,11 @@ dialog.mat-dialog--start[open] { animation-name: mat-panel-in-start; }
 
 /* ---- airy: the glow behind the page (fixed, so the header bar shows the same part of it as the page behind), fewer lines (cards and the frames of a list lie on their shadow), filled fields ---- */
 :where(:root[data-look="airy"]:not([data-scheme="contrast"])) :is(body, .mat-app, .mat-topbar) { background-image: var(--mat-canvas); background-attachment: fixed; }
+/* a phone and an installed app (PWA) put the status bar or the title bar right above the header bar, in the one colour of theme-color (the script writes the colour of the header bar there):
+   no glow there, so the bar and the page meet without a seam */
+@media (max-width: 900px), (display-mode: standalone) {
+  :where(:root[data-look="airy"]:not([data-scheme="contrast"])) :is(body, .mat-app, .mat-topbar) { background-image: none; }
+}
 :where(:root[data-look="airy"]:not([data-scheme="contrast"])) .mat-topbar { border-bottom-color: transparent; }
 :where(:root[data-look="airy"]:not([data-scheme="contrast"])) :is(.mat-card, .mat-toolbar, .mat-table-wrap, .mat-empty--framed) { border-color: transparent; }
 :where(:root[data-look="airy"]:not([data-scheme="contrast"])) .mat-list > .mat-empty { border-color: transparent; }

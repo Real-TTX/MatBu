@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Version 0.13.0 of the toolkit MatUi (what changed in each version: CHANGELOG.md; how to update an app: docs/VERSIONING.md).
+   Version 0.13.1 of the toolkit MatUi (what changed in each version: CHANGELOG.md; how to update an app: docs/VERSIONING.md).
    `node tools/bump.js` writes the version here, in matui.boot.js and in MatUiVersion (Directory.Build.props); window.MatUi.version has it.
    MatUi · behaviour
    Dependency-free. Everything is wired by delegated listeners and data-attributes, so server-rendered and dynamically added
@@ -17,6 +17,8 @@
      data-theme-set="system|light|dark"     a button of a segmented control in the settings that chooses the theme (aria-pressed follows)
      data-scheme-set="paper|contrast|oled|standard"   a button of a segmented control that chooses the colour scheme, data-scheme on <html> (COLOR-09; aria-pressed follows);
                                             data-scheme-save-url (on the button or its group) posts scheme=<name or standard> like the theme. MatUi.scheme.get() / .set(name)
+     data-look="depth|airy" (on <html>)     a look (COLOR-12): the script writes the colour of the header bar into <meta name="theme-color"> (the status bar of a phone, the bar of a
+                                            browser), at the start and after a change of the theme, the scheme, the accent or the colours of the system
      data-nav-toggle / data-nav-close       open / close the menu drawer (phones)
      data-nav-branch="key"                  the parent of a submenu in the menu (aria-expanded; the choice is remembered per app)
      data-nav-set="id" / data-nav-panel="id"  the menu switcher: an entry of its menu shows the panel of items with the same id; an entry that is a link
@@ -306,6 +308,54 @@
       if (token) { body.set('__RequestVerificationToken', token.value); }
       fetch(url, { method: 'POST', body: body, credentials: 'same-origin' }).catch(function () { /* the choice stays in this browser */ });
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------- the colour of the status bar (COLOR-12)
+  // Under a look (data-look on <html>) the top of a page is tinted, so it is not the colour an app wrote into <meta name="theme-color">, which a phone paints behind its status bar
+  // (an installed app on iOS) and a browser behind its tabs or title bar. The script writes the colour the header bar has now (or the page, where there is no header bar) into
+  // every theme-color meta, at the start and after a change of the theme, the scheme, the accent or the colours of the system. A page without a look keeps the metas of its app.
+  var barCanvas = null;
+  // a computed colour can be oklab() or color(): painted into one pixel it is plain rgb; null for a colour that is not opaque
+  function barHex(colour) {
+    try {
+      barCanvas = barCanvas || doc.createElement('canvas');
+      barCanvas.width = 1; barCanvas.height = 1;
+      var ctx = barCanvas.getContext('2d', { willReadFrequently: true });
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = '#000';
+      ctx.fillStyle = colour;
+      ctx.fillRect(0, 0, 1, 1);
+      var p = ctx.getImageData(0, 0, 1, 1).data;
+      if (p[3] < 255) { return null; }
+      return '#' + [p[0], p[1], p[2]].map(function (n) { return (n < 16 ? '0' : '') + n.toString(16); }).join('');
+    } catch (e) { return null; }
+  }
+  function syncBarColour() {
+    if (!root.hasAttribute('data-look')) { return; }
+    var colour = null;
+    [$('.mat-topbar'), doc.body, root].some(function (el) {
+      colour = el ? barHex(getComputedStyle(el).backgroundColor) : null;
+      return !!colour;
+    });
+    if (!colour) { return; }
+    var metas = $$('meta[name="theme-color"]');
+    if (!metas.length && doc.head) {
+      var meta = doc.createElement('meta');
+      meta.setAttribute('name', 'theme-color');
+      doc.head.appendChild(meta);
+      metas = [meta];
+    }
+    metas.forEach(function (m) { if (m.getAttribute('content') !== colour) { m.setAttribute('content', colour); } });
+  }
+  // once now and once after the colours of the shell have finished their transition
+  function syncBarColourSoon() {
+    syncBarColour();
+    window.setTimeout(syncBarColour, 400);
+  }
+  ['mat:theme', 'mat:scheme', 'mat:accent'].forEach(function (name) { root.addEventListener(name, syncBarColourSoon); });
+  if (window.matchMedia) {
+    var barDark = window.matchMedia('(prefers-color-scheme: dark)');
+    if (barDark.addEventListener) { barDark.addEventListener('change', syncBarColourSoon); } else if (barDark.addListener) { barDark.addListener(syncBarColourSoon); }
   }
 
   // ---------------------------------------------------------------------------------------------- menu drawer (phones)
@@ -8497,7 +8547,7 @@
   if (doc.readyState === 'loading') { doc.addEventListener('DOMContentLoaded', init); } else { init(); }
 
   window.MatUi = {
-    version: '0.13.0',
+    version: '0.13.1',
     dialog: { open: openDialog, close: closeDialog },
     confirm: confirmDialog,
     alert: alertDialog,

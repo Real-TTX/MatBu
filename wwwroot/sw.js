@@ -3,7 +3,7 @@
    - Pages always come from the network: backup states that are old would mislead. Without a network the offline page (offline.html)
      says so and reconnects by itself.
    - The API, the health checks, the downloads and every POST are never cached. */
-const VERSION = 'matbu-v3';
+const VERSION = 'matbu-v4';
 const SHELL = [
   '/offline.html',
   '/js/offline.js',
