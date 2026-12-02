@@ -23,6 +23,7 @@
   <symbol id="mat-i-chevron-right" viewBox="0 0 24 24"><polyline points='9 18 15 12 9 6'/></symbol>
   <symbol id="mat-i-chevron-up" viewBox="0 0 24 24"><polyline points='18 15 12 9 6 15'/></symbol>
   <symbol id="mat-i-circle" viewBox="0 0 24 24"><circle cx='12' cy='12' r='9'/></symbol>
+  <symbol id="mat-i-clipboard" viewBox="0 0 24 24"><rect x='8' y='2' width='8' height='4' rx='1'/><path d='M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2'/></symbol>
   <symbol id="mat-i-clock" viewBox="0 0 24 24"><circle cx='12' cy='12' r='10'/><polyline points='12 6 12 12 16 14'/></symbol>
   <symbol id="mat-i-cloud" viewBox="0 0 24 24"><path d='M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z'/></symbol>
   <symbol id="mat-i-code" viewBox="0 0 24 24"><polyline points='16 18 22 12 16 6'/><polyline points='8 6 2 12 8 18'/></symbol>
@@ -52,6 +53,7 @@
   <symbol id="mat-i-image" viewBox="0 0 24 24"><rect x='3' y='3' width='18' height='18' rx='2'/><circle cx='9' cy='9' r='2'/><path d='m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21'/></symbol>
   <symbol id="mat-i-info" viewBox="0 0 24 24"><circle cx='12' cy='12' r='10'/><line x1='12' y1='16' x2='12' y2='12'/><line x1='12' y1='8' x2='12.01' y2='8'/></symbol>
   <symbol id="mat-i-key" viewBox="0 0 24 24"><path d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3'/></symbol>
+  <symbol id="mat-i-keyboard" viewBox="0 0 24 24"><rect x='2' y='4' width='20' height='16' rx='2'/><path d='M6 8h.01'/><path d='M10 8h.01'/><path d='M14 8h.01'/><path d='M18 8h.01'/><path d='M8 12h.01'/><path d='M12 12h.01'/><path d='M16 12h.01'/><path d='M7 16h10'/></symbol>
   <symbol id="mat-i-layers" viewBox="0 0 24 24"><polygon points='12 2 2 7 12 12 22 7 12 2'/><polyline points='2 17 12 22 22 17'/><polyline points='2 12 12 17 22 12'/></symbol>
   <symbol id="mat-i-link" viewBox="0 0 24 24"><path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71'/><path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'/></symbol>
   <symbol id="mat-i-list" viewBox="0 0 24 24"><line x1='8' y1='6' x2='21' y2='6'/><line x1='8' y1='12' x2='21' y2='12'/><line x1='8' y1='18' x2='21' y2='18'/><line x1='3' y1='6' x2='3.01' y2='6'/><line x1='3' y1='12' x2='3.01' y2='12'/><line x1='3' y1='18' x2='3.01' y2='18'/></symbol>
@@ -71,10 +73,13 @@
   <symbol id="mat-i-network" viewBox="0 0 24 24"><rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/><rect x='9' y='2' width='6' height='6' rx='1'/><path d='M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3'/><path d='M12 12V8'/></symbol>
   <symbol id="mat-i-palette" viewBox="0 0 24 24"><circle cx='13.5' cy='6.5' r='.5' fill='currentColor'/><circle cx='17.5' cy='10.5' r='.5' fill='currentColor'/><circle cx='8.5' cy='7.5' r='.5' fill='currentColor'/><circle cx='6.5' cy='12.5' r='.5' fill='currentColor'/><path d='M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z'/></symbol>
   <symbol id="mat-i-paperclip" viewBox="0 0 24 24"><path d='m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551'/></symbol>
+  <symbol id="mat-i-paste" viewBox="0 0 24 24"><rect x='8' y='2' width='8' height='4' rx='1'/><path d='M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'/><path d='M16 4h2a2 2 0 0 1 2 2v4'/><path d='M21 14H11'/><path d='m15 10-4 4 4 4'/></symbol>
   <symbol id="mat-i-pause" viewBox="0 0 24 24"><rect x='6' y='4' width='4' height='16' rx='1'/><rect x='14' y='4' width='4' height='16' rx='1'/></symbol>
+  <symbol id="mat-i-pin" viewBox="0 0 24 24"><line x1='12' y1='17' x2='12' y2='22'/><path d='M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z'/></symbol>
   <symbol id="mat-i-play" viewBox="0 0 24 24"><polygon points='6 4 20 12 6 20 6 4'/></symbol>
   <symbol id="mat-i-plug" viewBox="0 0 24 24"><path d='M12 22v-5'/><path d='M9 8V2'/><path d='M15 8V2'/><path d='M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z'/></symbol>
   <symbol id="mat-i-plus" viewBox="0 0 24 24"><line x1='12' y1='5' x2='12' y2='19'/><line x1='5' y1='12' x2='19' y2='12'/></symbol>
+  <symbol id="mat-i-power" viewBox="0 0 24 24"><path d='M18.36 6.64a9 9 0 1 1-12.73 0'/><line x1='12' y1='2' x2='12' y2='12'/></symbol>
   <symbol id="mat-i-progress-play" viewBox="0 0 24 24"><circle cx='12' cy='12' r='9.4' stroke-opacity='.3' stroke-width='3.2'/><path d='M12 2.6A9.4 9.4 0 1 1 3.06 14.9' stroke-width='3.2'/><polygon points='9.12 7.29 9.12 16.71 16.98 12' fill='currentColor' stroke-width='1' stroke-linejoin='round'/></symbol>
   <symbol id="mat-i-refresh" viewBox="0 0 24 24"><polyline points='23 4 23 10 17 10'/><polyline points='1 20 1 14 7 14'/><path d='M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'/></symbol>
   <symbol id="mat-i-registry" viewBox="0 0 24 24"><ellipse cx='12' cy='5' rx='9' ry='3'/><path d='M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5'/><path d='M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3'/></symbol>
@@ -108,8 +113,11 @@
   <symbol id="mat-i-user-circle" viewBox="0 0 24 24"><circle cx='12' cy='12' r='10'/><circle cx='12' cy='10' r='3'/><path d='M7 20.66V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.66'/></symbol>
   <symbol id="mat-i-users" viewBox="0 0 24 24"><path d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><path d='M22 21v-2a4 4 0 0 0-3-3.87'/><path d='M16 3.13a4 4 0 0 1 0 7.75'/></symbol>
   <symbol id="mat-i-volume" viewBox="0 0 24 24"><ellipse cx='12' cy='6' rx='8' ry='3'/><path d='M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6'/><path d='M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6'/></symbol>
+  <symbol id="mat-i-vote" viewBox="0 0 24 24"><path d='M4 14h16v5.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19.5z'/><path d='M7 14V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 17 5v9'/><path d='m9.5 8.8 2 2 3.5-3.6'/><path d='M2.5 14h19'/></symbol>
   <symbol id="mat-i-whale" viewBox="0 0 24 24"><path d='M2 13c2 0 2.5-2 4.5-2S9 13 11 13s2.5-2 4.5-2 2.5 2 4.5 2'/><path d='M3 13c0 4 3.5 7 9 7 4.5 0 7-2.5 8-5.5'/><path d='M20 14.5c1-.2 2-1 2-2.5'/><circle cx='8' cy='10' r='.6' fill='currentColor'/></symbol>
   <symbol id="mat-i-wrench" viewBox="0 0 24 24"><path d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z'/></symbol>
   <symbol id="mat-i-x" viewBox="0 0 24 24"><line x1='18' y1='6' x2='6' y2='18'/><line x1='6' y1='6' x2='18' y2='18'/></symbol>
   <symbol id="mat-i-x-circle" viewBox="0 0 24 24"><circle cx='12' cy='12' r='10'/><line x1='15' y1='9' x2='9' y2='15'/><line x1='9' y1='9' x2='15' y2='15'/></symbol>
+  <symbol id="mat-i-zoom-in" viewBox="0 0 24 24"><circle cx='11' cy='11' r='8'/><line x1='21' y1='21' x2='16.65' y2='16.65'/><line x1='11' y1='8' x2='11' y2='14'/><line x1='8' y1='11' x2='14' y2='11'/></symbol>
+  <symbol id="mat-i-zoom-out" viewBox="0 0 24 24"><circle cx='11' cy='11' r='8'/><line x1='21' y1='21' x2='16.65' y2='16.65'/><line x1='8' y1='11' x2='14' y2='11'/></symbol>
 </svg>

@@ -45,7 +45,7 @@ public sealed class BizExceptionMiddleware(RequestDelegate next)
 
     private static string ForbiddenPage(string message) =>
         $"""
-        <!DOCTYPE html><html lang="de" data-app="matbu" data-density="compact"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <!DOCTYPE html><html lang="de" data-app="matbu" data-look="airy" data-density="compact"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="theme-color" content="#0b7f8a" /><title>Keine Berechtigung · MatBu</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <script src="/matui/matui.boot.js"></script><link rel="stylesheet" href="/matui/matui.css" /></head>
         <body><main class="mat-auth" id="main"><div class="mat-auth__card"><div class="mat-auth__brand">

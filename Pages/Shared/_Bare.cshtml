@@ -6,7 +6,7 @@
     var title = ViewData["Title"] as string;
 }
 <!DOCTYPE html>
-<html lang="de" data-app="@Ui.App.Id" data-density="compact"
+<html lang="de" data-app="@Ui.App.Id" data-look="airy" data-density="compact"
       data-msg-required="Bitte ausfüllen." data-msg-type="Bitte einen gültigen Wert eingeben." data-msg-pattern="Das Format passt nicht." data-msg-range="Der Wert liegt außerhalb des erlaubten Bereichs.">
 <partial name="_Head" model="@(string.IsNullOrEmpty(title) ? Ui.App.Name : $"{title} · {Ui.App.Name}")" />
 <body>

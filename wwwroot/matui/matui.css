@@ -1,4 +1,4 @@
-/* MatUi 0.11.0 (bf57b86663) - build local-20261101 - bundled from matui.tokens.css, matui.base.css, matui.shell.css, matui.controls.css, matui.forms.css, matui.pickers.css, matui.lists.css, matui.dialogs.css, matui.layout.css, matui.apps.css */
+/* MatUi 0.13.0 (58b23c3d07) - build local-20261202 - bundled from matui.tokens.css, matui.base.css, matui.shell.css, matui.controls.css, matui.forms.css, matui.pickers.css, matui.lists.css, matui.dialogs.css, matui.layout.css, matui.apps.css */
 /* ==========================================================================
    MatUi · tokens
    The single source of the look of every Mat app. Components use only these custom properties, never a raw colour.
@@ -10,7 +10,8 @@
    - An app sets ONE colour: `--mat-app-accent` (see matui.apps.css, on <html data-app="...">). Everything else (hover,
      tint, text colour, ring) is derived from it, in both modes. The derived accent tokens are declared for
      `:root` AND `[data-app]`, so a preview inside a page (<div data-app="matcad">) gets its own accent.
-   - Colour schemes (`data-scheme` on <html>, opt-in) are at the END of this file: they change surfaces only, never an accent token.
+   - Looks (`data-look` on <html>, opt-in, the app's choice) and colour schemes (`data-scheme` on <html>, opt-in, the user's) are at the
+     END of this file: a look changes depth and shape, a scheme surfaces only; neither sets an accent token.
    ========================================================================== */
 
 :root {
@@ -270,6 +271,130 @@
     --mat-on-accent: #0b1020;
     --mat-focus-ring: 0 0 0 3px color-mix(in srgb, var(--mat-accent) 50%, transparent);
     --mat-selection: color-mix(in srgb, var(--mat-accent) 36%, transparent);
+  }
+}
+
+/* ==========================================================================
+   Looks (COLOR-12). Opt-in: <html data-look="depth|airy">. Absent, "standard" or any other value is the flat look above.
+   - A look is the app's choice, not the user's: it changes depth and shape, the same controls stay. depth: the page and the menu in a cool
+     zinc grey, cards on a soft shadow instead of hardly one, the main button and the logo with a shadow of the accent, fields with an
+     inner shadow, larger radii (8 px for controls, 12 px for cards and dialogs) and a page title a step larger. airy is depth on a page
+     tinted with the accent of the app and a soft glow of it behind the corner of the menu, and with fewer lines: none beside the menu,
+     under the header bar or around a card, and fields filled instead of outlined.
+   - The tokens only a look has: --mat-shadow-primary (the main button), --mat-shadow-logo, --mat-shadow-field and --mat-canvas (airy:
+     the glow behind the page). The rules that use them are at the end of matui.dialogs.css.
+   - The selectors are :root:where([data-look=...]) so that a look weighs as much as :root: a brand (written later, on :root) wins over
+     it, and a colour scheme (:root[data-scheme=...], below) wins over both, so contrast keeps its strong lines and no shadow.
+   - The dark values are written TWICE like every dark set (explicit and system), a unit test keeps the two identical. A look sets in
+     dark every token it sets in light, so no light value of it shows through in dark.
+   ========================================================================== */
+
+/* ---- Looks depth and airy: zinc grey, soft shadows, larger radii ---- */
+:root:where([data-look="depth"], [data-look="airy"]) {
+  --mat-bg: #fafafa;
+  --mat-bg-2: #f1f1f3;
+  --mat-surface-2: #f7f7f8;
+  --mat-surface-3: #f1f1f3;
+  --mat-glass: #fafafa;
+  --mat-nav-bg: #f4f4f5;
+  --mat-border: rgba(24, 24, 27, .10);
+  --mat-border-strong: rgba(24, 24, 27, .26);
+  --mat-shadow-1: 0 1px 2px rgba(24, 24, 27, .05), 0 4px 14px -6px rgba(24, 24, 27, .12);
+  --mat-shadow-2: 0 4px 12px rgba(24, 24, 27, .10), 0 16px 40px -12px rgba(24, 24, 27, .24);
+  --mat-shadow-3: 0 24px 60px -12px rgba(24, 24, 27, .32);
+  --mat-shadow-primary: inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px rgba(24, 24, 27, .16), 0 4px 10px -4px color-mix(in srgb, var(--mat-accent) 55%, transparent);
+  --mat-shadow-logo: inset 0 1px 0 rgba(255, 255, 255, .22), 0 3px 8px -2px color-mix(in srgb, var(--mat-accent) 50%, transparent);
+  --mat-shadow-field: inset 0 1px 2px rgba(24, 24, 27, .05);
+  --mat-canvas: none;
+  --mat-radius: 8px;
+  --mat-radius-lg: 12px;
+  --mat-radius-xl: 16px;
+  --mat-fs-2xl: 1.75rem;
+}
+
+/* ---- Look airy: a page tinted with the accent, a glow behind the menu ---- */
+:root:where([data-look="airy"]) {
+  --mat-bg: color-mix(in oklab, var(--mat-app-accent, #5b5fe6) 6%, #eef0f3);
+  --mat-bg-2: color-mix(in oklab, var(--mat-app-accent, #5b5fe6) 6%, #e5e8ed);
+  --mat-surface-2: #f6f7f9;
+  --mat-surface-3: #eef0f4;
+  --mat-glass: var(--mat-bg);
+  --mat-nav-bg: var(--mat-bg);
+  --mat-border: rgba(15, 23, 42, .08);
+  --mat-border-strong: rgba(15, 23, 42, .18);
+  --mat-shadow-1: 0 1px 2px rgba(15, 23, 42, .05), 0 6px 18px -8px rgba(15, 23, 42, .16);
+  --mat-shadow-2: 0 4px 12px rgba(15, 23, 42, .10), 0 16px 40px -12px rgba(15, 23, 42, .26);
+  --mat-shadow-3: 0 24px 60px -12px rgba(15, 23, 42, .34);
+  --mat-shadow-primary: inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px rgba(15, 23, 42, .16), 0 4px 10px -4px color-mix(in srgb, var(--mat-accent) 55%, transparent);
+  --mat-shadow-field: none;
+  --mat-canvas: radial-gradient(900px 520px at 0 0, color-mix(in srgb, var(--mat-accent) 16%, transparent), transparent 70%);
+}
+
+:root:where([data-look="depth"], [data-look="airy"])[data-theme="dark"] {
+  --mat-bg: #0c0c0e;
+  --mat-bg-2: #111114;
+  --mat-surface: #18181b;
+  --mat-surface-2: #1f1f23;
+  --mat-surface-3: #27272a;
+  --mat-glass: #0c0c0e;
+  --mat-nav-bg: #09090b;
+  --mat-border: rgba(255, 255, 255, .08);
+  --mat-border-strong: rgba(255, 255, 255, .20);
+  --mat-shadow-1: inset 0 1px 0 rgba(255, 255, 255, .04), 0 1px 2px rgba(0, 0, 0, .4), 0 8px 20px -10px rgba(0, 0, 0, .7);
+  --mat-shadow-2: inset 0 1px 0 rgba(255, 255, 255, .05), 0 4px 12px rgba(0, 0, 0, .4), 0 16px 40px -12px rgba(0, 0, 0, .8);
+  --mat-shadow-3: inset 0 1px 0 rgba(255, 255, 255, .06), 0 24px 60px -12px rgba(0, 0, 0, .85);
+  --mat-shadow-primary: inset 0 1px 0 rgba(255, 255, 255, .22), 0 1px 2px rgba(0, 0, 0, .5);
+  --mat-shadow-logo: inset 0 1px 0 rgba(255, 255, 255, .22), 0 1px 2px rgba(0, 0, 0, .5);
+  --mat-shadow-field: inset 0 1px 2px rgba(0, 0, 0, .25);
+  --mat-canvas: none;
+}
+
+:root:where([data-look="airy"])[data-theme="dark"] {
+  --mat-bg: color-mix(in oklab, var(--mat-app-accent, #5b5fe6) 7%, #0e0f12);
+  --mat-bg-2: color-mix(in oklab, var(--mat-app-accent, #5b5fe6) 7%, #121318);
+  --mat-surface: #1a1b20;
+  --mat-surface-2: #202128;
+  --mat-surface-3: #272830;
+  --mat-glass: var(--mat-bg);
+  --mat-nav-bg: var(--mat-bg);
+  --mat-border: rgba(255, 255, 255, .07);
+  --mat-border-strong: rgba(255, 255, 255, .16);
+  --mat-shadow-field: none;
+  --mat-canvas: radial-gradient(900px 520px at 0 0, color-mix(in srgb, var(--mat-accent) 18%, transparent), transparent 70%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where([data-look="depth"], [data-look="airy"]):not([data-theme="light"]):not([data-theme="dark"]) {
+    --mat-bg: #0c0c0e;
+    --mat-bg-2: #111114;
+    --mat-surface: #18181b;
+    --mat-surface-2: #1f1f23;
+    --mat-surface-3: #27272a;
+    --mat-glass: #0c0c0e;
+    --mat-nav-bg: #09090b;
+    --mat-border: rgba(255, 255, 255, .08);
+    --mat-border-strong: rgba(255, 255, 255, .20);
+    --mat-shadow-1: inset 0 1px 0 rgba(255, 255, 255, .04), 0 1px 2px rgba(0, 0, 0, .4), 0 8px 20px -10px rgba(0, 0, 0, .7);
+    --mat-shadow-2: inset 0 1px 0 rgba(255, 255, 255, .05), 0 4px 12px rgba(0, 0, 0, .4), 0 16px 40px -12px rgba(0, 0, 0, .8);
+    --mat-shadow-3: inset 0 1px 0 rgba(255, 255, 255, .06), 0 24px 60px -12px rgba(0, 0, 0, .85);
+    --mat-shadow-primary: inset 0 1px 0 rgba(255, 255, 255, .22), 0 1px 2px rgba(0, 0, 0, .5);
+    --mat-shadow-logo: inset 0 1px 0 rgba(255, 255, 255, .22), 0 1px 2px rgba(0, 0, 0, .5);
+    --mat-shadow-field: inset 0 1px 2px rgba(0, 0, 0, .25);
+    --mat-canvas: none;
+  }
+
+  :root:where([data-look="airy"]):not([data-theme="light"]):not([data-theme="dark"]) {
+    --mat-bg: color-mix(in oklab, var(--mat-app-accent, #5b5fe6) 7%, #0e0f12);
+    --mat-bg-2: color-mix(in oklab, var(--mat-app-accent, #5b5fe6) 7%, #121318);
+    --mat-surface: #1a1b20;
+    --mat-surface-2: #202128;
+    --mat-surface-3: #272830;
+    --mat-glass: var(--mat-bg);
+    --mat-nav-bg: var(--mat-bg);
+    --mat-border: rgba(255, 255, 255, .07);
+    --mat-border-strong: rgba(255, 255, 255, .16);
+    --mat-shadow-field: none;
+    --mat-canvas: radial-gradient(900px 520px at 0 0, color-mix(in srgb, var(--mat-accent) 18%, transparent), transparent 70%);
   }
 }
 
@@ -578,11 +703,13 @@ kbd {
   vertical-align: -.2em;
 }
 
+/* Transitions are 0s, not .01ms: a transition of .01ms still starts on every change of a property, and every element the script measures while it sets up the controls
+   is then measured again with them (a long page on a phone was busy for 32 s instead of 6). Nothing of the toolkit waits for transitionend. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important;
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }
@@ -2611,9 +2738,8 @@ fieldset.mat-rating:not(.is-ready) > .mat-hint, fieldset.mat-rating:not(.is-read
 .mat-search__input:disabled { background: var(--mat-surface-3); color: var(--mat-text-muted); cursor: not-allowed; }
 .mat-search__input::-webkit-search-decoration, .mat-search__input::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; display: none; }
 .mat-field.is-invalid .mat-search__input { border-color: var(--mat-danger); }
-/* with the script the field has room for the magnifier at its left and the clear button and the hint of the key at its right */
+/* with the script the field has room for the magnifier at its left and the clear button at its right (no key is drawn in it: a plain search, not a command palette) */
 .mat-search.is-ready .mat-search__input { padding-left: calc(var(--mat-space-3) + 1.6rem); padding-right: 2.5rem; }
-.mat-search.is-ready:has(.mat-search__key:not([hidden])) .mat-search__input { padding-right: 5rem; }
 .mat-search__lens { position: absolute; left: var(--mat-space-3); top: 50%; transform: translateY(-50%); display: grid; color: var(--mat-text-muted); pointer-events: none; }
 .mat-search__lens > .mat-icon { font-size: 1.1rem; }
 .mat-search__clear {
@@ -2624,10 +2750,6 @@ fieldset.mat-rating:not(.is-ready) > .mat-hint, fieldset.mat-rating:not(.is-read
 .mat-search__clear:hover { background: var(--mat-surface-3); color: var(--mat-text); }
 .mat-search__clear:focus-visible { outline: none; box-shadow: var(--mat-focus-ring); }
 .mat-search__clear[hidden] { display: none; }
-.mat-search__key { position: absolute; top: 50%; right: var(--mat-space-3); transform: translateY(-50%); pointer-events: none; white-space: nowrap; }
-.mat-search__key[hidden] { display: none; }
-.mat-search.is-filled .mat-search__key, .mat-search:focus-within .mat-search__key { display: none; }
-@media (max-width: 900px) { .mat-search__key { display: none; } }
 /* the X of the full-screen panel and the button that opens it in the header bar exist on a phone only */
 .mat-search__close, .mat-search__open { display: none; }
 
@@ -2669,7 +2791,6 @@ fieldset.mat-rating:not(.is-ready) > .mat-hint, fieldset.mat-rating:not(.is-read
 .mat-search__note-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mat-search__note.is-error { color: var(--mat-danger-text); }
 .mat-search__note.is-error .mat-search__icon { color: inherit; }
-.mat-search.is-disabled .mat-search__key { opacity: .5; }
 
 /* ---- A phone: the focused field is the whole screen, the field and the X on top ---- */
 @media (max-width: 640px) {
@@ -3864,6 +3985,32 @@ dialog.mat-dialog--start[open] { animation-name: mat-panel-in-start; }
 @keyframes mat-sheet-in { from { transform: translateY(24px); opacity: 0; } }
 
 /* ==========================================================================
+   Looks (COLOR-12): what the looks depth and airy change beyond their tokens (matui.tokens.css, "Looks"). This is the last part with
+   controls, so a rule here comes after the class it changes, and the look sits inside :where(), so a rule weighs only as much as that
+   class: every state (hover, focus, invalid, disabled, selected) and every modifier that is more specific still wins. Nothing here
+   applies under the colour scheme contrast, which keeps its strong lines and no shadow.
+   ========================================================================== */
+
+/* ---- depth and airy: the main button and the logo on a shadow of the accent, fields with an inner shadow, a heavier page title ---- */
+:where(:root:is([data-look="depth"], [data-look="airy"]):not([data-scheme="contrast"])) .mat-btn--primary { box-shadow: var(--mat-shadow-primary); }
+:where(:root:is([data-look="depth"], [data-look="airy"]):not([data-scheme="contrast"])) .mat-logo { box-shadow: var(--mat-shadow-logo); }
+:where(:root:is([data-look="depth"], [data-look="airy"]):not([data-scheme="contrast"])) :is(.mat-input, .mat-select, .mat-textarea) { box-shadow: var(--mat-shadow-field); }
+:where(:root:is([data-look="depth"], [data-look="airy"]):not([data-scheme="contrast"])) .mat-switcher { background: var(--mat-surface); border-color: transparent; box-shadow: var(--mat-shadow-1); }
+:where(:root:is([data-look="depth"], [data-look="airy"])) h1 { font-weight: 700; letter-spacing: -.02em; }
+
+/* ---- airy: the glow behind the page (fixed, so the header bar shows the same part of it as the page behind), fewer lines (cards and the frames of a list lie on their shadow), filled fields ---- */
+:where(:root[data-look="airy"]:not([data-scheme="contrast"])) :is(body, .mat-app, .mat-topbar) { background-image: var(--mat-canvas); background-attachment: fixed; }
+:where(:root[data-look="airy"]:not([data-scheme="contrast"])) .mat-topbar { border-bottom-color: transparent; }
+:where(:root[data-look="airy"]:not([data-scheme="contrast"])) :is(.mat-card, .mat-toolbar, .mat-table-wrap, .mat-empty--framed) { border-color: transparent; }
+:where(:root[data-look="airy"]:not([data-scheme="contrast"])) .mat-list > .mat-empty { border-color: transparent; }
+:where(:root[data-look="airy"]:not([data-scheme="contrast"])) .mat-stats > .mat-stat { border-color: transparent; }
+:where(:root[data-look="airy"]:not([data-scheme="contrast"])) :is(.mat-input, .mat-select, .mat-textarea) { background-color: var(--mat-surface-3); border-color: transparent; }
+/* The menu lies on the page without a surface of its own; as a drawer (900 px and less) it keeps its solid background. */
+@media (min-width: 901px) {
+  :where(:root[data-look="airy"]:not([data-scheme="contrast"])) .mat-nav { background: transparent; border-right-color: transparent; }
+}
+
+/* ==========================================================================
    MatUi · layout
    Containers, the grid of twelve columns and the utility classes. They come after every component so that a utility wins over the value of a
    component's own simple selector; none of them uses !important, so a component's more specific rule is not beaten (use a utility on an element of
@@ -4346,9 +4493,13 @@ dialog.mat-dialog--start[open] { animation-name: mat-panel-in-start; }
 [data-app="mattiverse"]  { --mat-app-accent: #6164ec; }
 [data-app="matdock"]     { --mat-app-accent: #1d78be; }
 [data-app="matos"]       { --mat-app-accent: #8558ec; }
-[data-app="matcad"]      { --mat-app-accent: #2f6feb; }
+[data-app="matcad"]      { --mat-app-accent: #9a3412; }
 [data-app="matddns"]     { --mat-app-accent: #204db6; }
 [data-app="matfile"]     { --mat-app-accent: #3472d8; }
+[data-app="matdrive"]    { --mat-app-accent: #8e24aa; }
+[data-app="matoffice"]   { --mat-app-accent: #205a8e; }
+[data-app="matcloud"]    { --mat-app-accent: #0369a1; }
+[data-app="matvote"]     { --mat-app-accent: #c2189b; }
 [data-app="matmail"]     { --mat-app-accent: #475569; }
 [data-app="matpaper"]    { --mat-app-accent: #268538; }
 [data-app="matplay"]     { --mat-app-accent: #00819b; }
@@ -4368,6 +4519,7 @@ dialog.mat-dialog--start[open] { animation-name: mat-panel-in-start; }
 [data-app="matdesign"]   { --mat-app-accent: #d6336c; }
 [data-app="matidentity"] { --mat-app-accent: #a21a50; }
 [data-app="matsmtp"]     { --mat-app-accent: #f5b800; --mat-app-on-accent: #0b1020; --mat-app-accent-text: #8a6100; }
+[data-app="matai"]       { --mat-app-accent: #a21caf; }
 
 /* ---- A free choice of colour: matui.js (MatUi.accent.custom) writes --mat-custom-accent and --mat-custom-on-accent ---- */
 [data-accent="custom"] { --mat-app-accent: var(--mat-custom-accent, #5b5fe6); --mat-app-on-accent: var(--mat-custom-on-accent, #ffffff); --mat-app-accent-text: initial; }
