@@ -1,6 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="MatBu">
-  <!-- MatBu favicon, minimal (16/32 px): larger glyph, heavier strokes, no fillets,
-       straight edges on the 32 px pixel grid. -->
-  <rect width="64" height="64" rx="14" fill="#0b7f8a"/>
-  <path fill="#fff" d="M8 8L32 28L56 8V44A8 8 0 0 1 48 52H37.6V56L28 48L37.6 40V44H48V22.67L32 36L16 22.67V36H20.4V32L30 40L20.4 48V44H16V56H8Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- MatBu: ein Laufwerk, auf ihm ein Pfeil im Kreis zurück (Sicherung, Wiederherstellen); darunter die Kopie. Icon system (Matthix.Apps proposals/icon-system): main colour #0B7F8A. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.55" y2="1">
+      <stop offset="0" stop-color="#53AAAE"/>
+      <stop offset="1" stop-color="#0D6C75"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E4F4F5"/>
+    </linearGradient>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#012B30" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#tile)"/>
+  <rect x="70" y="160" width="116" height="44" rx="14" fill="#FFFFFF" fill-opacity="0.4"/>
+  <rect x="52" y="52" width="152" height="124" rx="26" fill="url(#paper)" filter="url(#lift)"/>
+  <path d="M100 98A34 34 0 1 1 98 132" fill="none" stroke="#055860" stroke-width="11" stroke-linecap="round"/>
+  <path d="M94 80V100H114" fill="none" stroke="#055860" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 98V116L140 124" fill="none" stroke="#055860" stroke-opacity="0.4" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="182" cy="154" r="6" fill="#055860" fill-opacity="0.72"/>
 </svg>
