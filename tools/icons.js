@@ -17,8 +17,8 @@
  *
  * How to run (from the repository root). Needs Node and playwright-core, which is NOT a
  * dependency of the repository: install it once into any directory outside the repo and
- * point NODE_PATH at its node_modules. No browser download, the installed Microsoft Edge
- * is used (channel "msedge"; falls back to an installed Google Chrome).
+ * point NODE_PATH at its node_modules. On Windows Playwright's headless shell is used
+ * (npx playwright-core install chromium-headless-shell; never Edge or Chrome there), elsewhere channel "msedge".
  *   once:        mkdir <dir> && cd <dir> && npm init -y && npm i playwright-core
  *   Git Bash:    NODE_PATH=<dir>/node_modules node tools/icons.js
  *   PowerShell:  $env:NODE_PATH="<dir>\node_modules"; node tools/icons.js
@@ -61,7 +61,7 @@ async function launch() {
   try {
     return await chromium.launch({ ...__launchTarget('msedge'), headless: true });
   } catch (err) {
-    console.warn('Microsoft Edge not usable (' + err.message.split('\n')[0] + '), trying Google Chrome.');
+    console.warn('Headless shell not usable (' + err.message.split('\n')[0] + '), trying Google Chrome.');
     return chromium.launch({ ...__launchTarget('chrome'), headless: true });
   }
 }
@@ -93,16 +93,17 @@ async function launch() {
 // On Windows, Playwright's own headless shell instead of Edge/Chrome: at start-up Edge checks whether the
 // Windows account has a blank password by signing in without one, and that counts as a failed logon.
 // Playwright gives every launch a fresh profile, so every run costs one, and ten lock the account.
-// Elsewhere (CI on Linux) and without an installed headless shell the channel stays as it was.
+// Elsewhere (CI on Linux) the channel stays as it was; on Windows without a headless shell it stops.
 function __launchTarget(channel) {
-  if (process.platform !== 'win32') return { channel };
+  if (process.platform !== 'win32') return channel ? { channel } : {};
   const fs = process.getBuiltinModule('fs'), path = process.getBuiltinModule('path');
-  const root = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+  const custom = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const root = custom && custom !== '0' ? custom : path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
   const shells = fs.existsSync(root) ? fs.readdirSync(root).filter(d => d.startsWith('chromium_headless_shell-')) : [];
   shells.sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]));
   for (const d of shells) {
     const exe = path.join(root, d, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe');
     if (fs.existsSync(exe)) return { executablePath: exe };
   }
-  return { channel };
+  throw new Error(`No Playwright headless shell under ${root}: run "npx playwright-core install chromium-headless-shell" (never Edge or Chrome on Windows).`);
 }
