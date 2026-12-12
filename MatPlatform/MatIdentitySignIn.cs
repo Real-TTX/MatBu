@@ -1,4 +1,4 @@
-// MatPlatform 2.4.0 – a copy from MatDesign, do not edit here
+// MatPlatform 2.6.0 – a copy from MatDesign, do not edit here
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -19,7 +19,8 @@ namespace MatPlatform;
 
 /// <summary>A person MatIdentity has signed in, as the app gets it to find or create its local user.</summary>
 /// <param name="Subject">The claim <c>sub</c>: the stable id of the person; match the local user by it first.</param>
-/// <param name="Email">The claim <c>email</c>: an existing local user with this address is linked only after its password (<see cref="MatIdentitySignInResult.LinkRequired"/>).</param>
+/// <param name="Email">The claim <c>email</c>: an existing local user with this address is linked only when MatIdentity confirmed it (<see cref="EmailVerified"/>), and then
+/// by the app's <see cref="IMatIdentityAccountLinks"/> or after the account's password (<see cref="MatIdentitySignInResult.LinkRequired"/>).</param>
 /// <param name="Name">The claim <c>name</c>.</param>
 /// <param name="PreferredUserName">The claim <c>preferred_username</c>.</param>
 /// <param name="Role">The role claim (<see cref="MatIdentitySignInOptions.RoleClaim"/>): one of the app's roles when MatIdentity decides the role, null when the app does.</param>
@@ -32,6 +33,12 @@ public sealed record MatIdentityPerson(string Subject, string? Email, string? Na
     /// that names it ends only that session (<see cref="IMatIdentitySessions"/>). Null when MatIdentity sent none.
     /// </summary>
     public string? SessionId { get; init; }
+
+    /// <summary>
+    /// 2.6.0: the claim <c>email_verified</c>: the person proved <see cref="Email"/> at MatIdentity (a link in a mail, or an administrator vouched for it). Only then may an
+    /// existing local account be linked by its address (<see cref="MatIdentitySignInResult.LinkRequired"/>); false when the claim is missing or not <c>true</c>.
+    /// </summary>
+    public bool EmailVerified { get; init; }
 
     /// <summary>
     /// 2.4.0: the claim <c>entitlements</c>: the person's permissions in this app (those of the role included). Null when MatIdentity does not decide the roles of
@@ -57,10 +64,12 @@ public sealed record MatIdentitySignInResult(bool Succeeded, string? Error = nul
     public static MatIdentitySignInResult Refused(string error) => new(false, error);
 
     /// <summary>
-    /// No local user has the person's <c>sub</c>, but one unlinked, active account matches by its e-mail (or user name). The address in the app proves
-    /// nothing, so the account is not linked and no second one is created: the package keeps a <see cref="MatIdentityPendingLink"/> to
-    /// <paramref name="account"/> (the app's key of it) and sends the browser to the local sign-in (<c>LoginPath?local=1&amp;link=1</c>). The app links the
-    /// account after its password there (<see cref="MatIdentityPendingLink.TakeFor"/>).
+    /// No local user has the person's <c>sub</c>, but one unlinked, active account matches by its e-mail (or user name). No second account is created, and the
+    /// account is linked only when MatIdentity confirmed the address (2.6.0, <see cref="MatIdentityPerson.EmailVerified"/>; else the person is sent to the local sign-in
+    /// with <c>?ssoError=1&amp;unverified=1</c> and nothing is kept). With a confirmed address the package asks the app's <see cref="IMatIdentityAccountLinks"/>, when it has
+    /// one, to link <paramref name="account"/> (the app's key of it) and remember the <c>sub</c>; without one (or when it answers this again) the package keeps a
+    /// <see cref="MatIdentityPendingLink"/> and sends the browser to the local sign-in (<c>LoginPath?local=1&amp;link=1</c>), where the app links the account after its
+    /// password (<see cref="MatIdentityPendingLink.TakeFor"/>).
     /// </summary>
     public static MatIdentitySignInResult LinkRequired(string account)
     {
@@ -79,6 +88,24 @@ public interface IMatIdentityUsers
     /// <see cref="MatIdentityPerson.IdToken"/> for the sign-out), writing it to the activity log. Refused: the person lands on the access-denied page.
     /// </summary>
     Task<MatIdentitySignInResult> SignInAsync(MatIdentityPerson person, HttpContext http, CancellationToken ct);
+}
+
+/// <summary>
+/// Optional (2.6.0): the app links an existing account to a person whose address MatIdentity confirmed, without the account's password. The package calls it only
+/// after <see cref="IMatIdentityUsers.SignInAsync"/> answered <see cref="MatIdentitySignInResult.LinkRequired"/> and only when
+/// <see cref="MatIdentityPerson.EmailVerified"/> is true. Implement it on the class of <see cref="IMatIdentityUsers"/> (<c>AddMatIdentitySignIn</c> registers it then)
+/// or register it yourself. Without it the account is linked after its password, as before.
+/// </summary>
+public interface IMatIdentityAccountLinks
+{
+    /// <summary>
+    /// Links <paramref name="account"/> (the key the app gave to <see cref="MatIdentitySignInResult.LinkRequired"/>) to <see cref="MatIdentityPerson.Subject"/>,
+    /// so the next sign-in finds it by <c>sub</c>, writes it to the activity log and signs the user in like <see cref="IMatIdentityUsers.SignInAsync"/>. Check again that the
+    /// account is still unlinked, active and has the person's address. Answer <see cref="MatIdentitySignInResult.Success"/>,
+    /// <see cref="MatIdentitySignInResult.Refused"/>, or <see cref="MatIdentitySignInResult.LinkRequired"/> when the app wants the password after all (for example
+    /// when the address of the local account was never confirmed in the app).
+    /// </summary>
+    Task<MatIdentitySignInResult> LinkVerifiedAsync(string account, MatIdentityPerson person, HttpContext http, CancellationToken ct);
 }
 
 /// <summary>
@@ -118,6 +145,12 @@ public sealed class MatIdentitySignInOptions
     /// <summary>Where a person ends whose account has to be linked first (<see cref="MatIdentitySignInResult.LinkRequired"/>); default: the local form with <c>?local=1&amp;link=1</c>.</summary>
     public string? LinkRedirect { get; set; }
 
+    /// <summary>
+    /// 2.6.0: where a person ends whose account would have to be linked by an address MatIdentity has not confirmed (<see cref="MatIdentityPerson.EmailVerified"/>);
+    /// default: the local form with <c>?local=1&amp;ssoError=1&amp;unverified=1</c> (a page that knows only <c>ssoError</c> shows its message for a failed sign-in).
+    /// </summary>
+    public string? UnverifiedRedirect { get; set; }
+
     /// <summary>Where a person ends whom <see cref="IMatIdentityUsers"/> refused.</summary>
     public string AccessDeniedPath { get; set; } = "/AccessDenied";
 
@@ -152,6 +185,8 @@ public sealed class MatIdentitySignInOptions
     internal string FailedTarget => FailedRedirect ?? LoginPath + "?local=1&ssoError=1";
 
     internal string LinkTarget => LinkRedirect ?? LoginPath + "?local=1&link=1";
+
+    internal string UnverifiedTarget => UnverifiedRedirect ?? LoginPath + "?local=1&ssoError=1&unverified=1";
 }
 
 /// <summary>
@@ -199,6 +234,12 @@ public static class MatIdentitySignIn
         {
             // The same class ends the sessions; an app that registered its own IMatIdentitySessions keeps it.
             builder.Services.TryAddScoped(sp => (IMatIdentitySessions)sp.GetRequiredService<IMatIdentityUsers>());
+        }
+
+        if (typeof(IMatIdentityAccountLinks).IsAssignableFrom(typeof(TUsers)))
+        {
+            // 2.6.0: the same class links an account whose address MatIdentity confirmed; an app that registered its own keeps it.
+            builder.Services.TryAddScoped(sp => (IMatIdentityAccountLinks)sp.GetRequiredService<IMatIdentityUsers>());
         }
 
         builder.Services.TryAddSingleton<MatIdentityLogoutReplayCache>();
@@ -401,29 +442,33 @@ public static class MatIdentitySignIn
     private static async Task SignInLocallyAsync(TicketReceivedContext context, MatIdentitySignInOptions signIn)
     {
         var http = context.HttpContext;
-        var principal = context.Principal ?? new ClaimsPrincipal();
-
-        string? Claim(string type) => principal.FindFirst(type)?.Value;
-
-        var role = Claim(signIn.RoleClaim);
-        var person = new MatIdentityPerson(
-            Claim("sub") ?? string.Empty,
-            Claim("email"),
-            Claim("name"),
-            Claim("preferred_username"),
-            role,
-            context.Properties?.GetTokenValue("id_token") ?? http.Items[IdTokenItem] as string,
-            principal)
-        {
-            SessionId = Claim("sid"),
-            // 2.4.0: only with a role does MatIdentity decide anything here; without one the app decides as before.
-            Permissions = role is null ? null : MatAccessClaims.PermissionsOf(principal),
-            Quotas = role is null ? new Dictionary<string, long?>() : MatAccessClaims.QuotasOf(principal),
-        };
+        var person = PersonFrom(context.Principal ?? new ClaimsPrincipal(), context.Properties?.GetTokenValue("id_token") ?? http.Items[IdTokenItem] as string, signIn.RoleClaim);
 
         var target = await CompleteSignInAsync(http, person, context.ReturnUri);
         context.HandleResponse();
         context.Response.Redirect(target);
+    }
+
+    /// <summary>
+    /// The person as the claims of MatIdentity describe it (what the callback hands to <see cref="CompleteSignInAsync"/>): <c>sub</c>, <c>email</c>,
+    /// <c>email_verified</c> (2.6.0, true only for <c>true</c>), <c>name</c>, <c>preferred_username</c>, the role, <c>sid</c>, and with a role the permissions and quotas.
+    /// Public so that an app's tests can build the person from claims.
+    /// </summary>
+    public static MatIdentityPerson PersonFrom(ClaimsPrincipal principal, string? idToken, string roleClaim = "role")
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+
+        string? Claim(string type) => principal.FindFirst(type)?.Value;
+
+        var role = Claim(roleClaim);
+        return new MatIdentityPerson(Claim("sub") ?? string.Empty, Claim("email"), Claim("name"), Claim("preferred_username"), role, idToken, principal)
+        {
+            SessionId = Claim("sid"),
+            EmailVerified = bool.TryParse(Claim("email_verified"), out var verified) && verified,
+            // 2.4.0: only with a role does MatIdentity decide anything here; without one the app decides as before.
+            Permissions = role is null ? null : MatAccessClaims.PermissionsOf(principal),
+            Quotas = role is null ? new Dictionary<string, long?>() : MatAccessClaims.QuotasOf(principal),
+        };
     }
 
     /// <summary>
@@ -445,6 +490,24 @@ public static class MatIdentitySignIn
         }
 
         var result = await http.RequestServices.GetRequiredService<IMatIdentityUsers>().SignInAsync(person, http, http.RequestAborted);
+
+        if (result.LinkAccount is not null && !person.EmailVerified)
+        {
+            // 2.6.0: an address MatIdentity has not confirmed links nothing, not even after a password: the person confirms it there first.
+            MatIdentityPendingLink.Clear(http);
+            Logger(http).LogWarning("{Subject} signed in through MatIdentity with an address it has not confirmed; the matching account is not linked", person.Subject);
+            return signIn.UnverifiedTarget;
+        }
+
+        if (result.LinkAccount is { } verified && http.RequestServices.GetService<IMatIdentityAccountLinks>() is { } links)
+        {
+            // 2.6.0: a confirmed address: the app links the account and remembers the sub (or asks for the password after all).
+            result = await links.LinkVerifiedAsync(verified, person, http, http.RequestAborted);
+            if (result.Succeeded)
+            {
+                Logger(http).LogInformation("{Subject} signed in through MatIdentity; the account with the confirmed address was linked", person.Subject);
+            }
+        }
 
         if (result.LinkAccount is { } account)
         {

@@ -160,7 +160,7 @@ public sealed partial class PendingLinkTests
         return site;
     }
 
-    private static MatIdentityPerson Person() => new("sub-victim", "Victim@Example.com", "Victim", "victim", "admin", "id-token-victim", new());
+    private static MatIdentityPerson Person() => new("sub-victim", "Victim@Example.com", "Victim", "victim", "admin", "id-token-victim", new()) { EmailVerified = true };
 
     /// <summary>The victim signs in at MatIdentity (the callback without a running MatIdentity); a browser that keeps what the callback set.</summary>
     private static async Task<(string Target, string SetCookie, HttpClient Browser)> MatIdentitySignInAsync(IdentityFactory site)

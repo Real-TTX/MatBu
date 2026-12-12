@@ -83,7 +83,7 @@ public sealed partial class BackchannelLogoutTests(IdentityFactory site) : IClas
     {
         using var scope = site.Services.CreateScope();
         var http = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
-        var person = new MatIdentityPerson(subject, subject + "@example.com", null, null, "user", "id-token-" + sessionId, new()) { SessionId = sessionId };
+        var person = new MatIdentityPerson(subject, subject + "@example.com", null, null, "user", "id-token-" + sessionId, new()) { SessionId = sessionId, EmailVerified = true };
         var result = await scope.ServiceProvider.GetRequiredService<IMatIdentityUsers>().SignInAsync(person, http, CancellationToken.None);
         Assert.True(result.Succeeded);
 

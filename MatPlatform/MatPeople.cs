@@ -1,4 +1,4 @@
-// MatPlatform 2.4.0 – a copy from MatDesign, do not edit here
+// MatPlatform 2.6.0 – a copy from MatDesign, do not edit here
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;

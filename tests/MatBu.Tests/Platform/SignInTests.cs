@@ -193,7 +193,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     [Fact]
     public async Task A_new_person_becomes_a_user_with_the_role_of_the_claim_and_gets_a_lax_session()
     {
-        var (result, cookie) = await SignInAsync(new MatIdentityPerson("sub-new", "new@example.com", "New Person", "new", "operator", "id-token-new", new()));
+        var (result, cookie) = await SignInAsync(new MatIdentityPerson("sub-new", "new@example.com", "New Person", "new", "operator", "id-token-new", new()) { EmailVerified = true });
         Assert.True(result.Succeeded);
         Assert.Contains("matbu_session=", cookie);
         Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
@@ -206,7 +206,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
         Assert.Equal("id-token-new", Assert.Single(data.UserSessions, s => s.UserId == user.Id).IdToken);
 
         // The next sign-in finds the same user by the subject and follows a changed role.
-        await SignInAsync(new MatIdentityPerson("sub-new", "changed@example.com", "New Person", "new", "admin", "id-token-2", new()));
+        await SignInAsync(new MatIdentityPerson("sub-new", "changed@example.com", "New Person", "new", "admin", "id-token-2", new()) { EmailVerified = true });
         user = Assert.Single(Store().Read().Users, u => u.ExternalSubject == "sub-new");
         Assert.Equal(UserRole.Admin, user.Role);
         Assert.Equal("new@example.com", user.UserName);
@@ -218,7 +218,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
         site.Update(data => data.Users.Add(new AppUser { Id = 9001, UserName = "Linked@Example.com", PasswordHash = PersistentStore.HashPassword("pw"), Role = UserRole.Admin, CreateDate = DateTimeOffset.UtcNow, UpdateDate = DateTimeOffset.UtcNow }));
         var users = Store().Read().Users.Count;
 
-        var (result, cookie) = await SignInAsync(new MatIdentityPerson("sub-linked", "linked@example.com", null, null, null, null, new()));
+        var (result, cookie) = await SignInAsync(new MatIdentityPerson("sub-linked", "linked@example.com", null, null, null, null, new()) { EmailVerified = true });
         Assert.False(result.Succeeded);
         Assert.Equal("9001", result.LinkAccount);
         Assert.DoesNotContain("matbu_session=", cookie);
@@ -231,7 +231,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     [Fact]
     public async Task A_person_without_a_role_claim_gets_the_least_role_and_a_unique_name()
     {
-        var (result, _) = await SignInAsync(new MatIdentityPerson("sub-admin-name", null, null, "admin", null, null, new()));
+        var (result, _) = await SignInAsync(new MatIdentityPerson("sub-admin-name", null, null, "admin", null, null, new()) { EmailVerified = true });
         Assert.True(result.Succeeded);
         var user = Assert.Single(Store().Read().Users, u => u.ExternalSubject == "sub-admin-name");
         Assert.Equal(UserRole.User, user.Role);
@@ -242,14 +242,14 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     [Fact]
     public async Task A_person_without_a_subject_is_refused()
     {
-        var (result, _) = await SignInAsync(new MatIdentityPerson("", "x@example.com", null, null, null, null, new()));
+        var (result, _) = await SignInAsync(new MatIdentityPerson("", "x@example.com", null, null, null, null, new()) { EmailVerified = true });
         Assert.False(result.Succeeded);
     }
 
     [Fact]
     public async Task The_session_of_matidentity_opens_the_ui_and_the_sign_out_ends_it_at_matidentity()
     {
-        var (_, cookie) = await SignInAsync(new MatIdentityPerson("sub-out", "out@example.com", null, null, "user", "id-token-out", new()));
+        var (_, cookie) = await SignInAsync(new MatIdentityPerson("sub-out", "out@example.com", null, null, "user", "id-token-out", new()) { EmailVerified = true });
         var token = Regex.Match(cookie, "matbu_session=([^;]+)").Groups[1].Value;
 
         var cookies = new CookieContainer();
