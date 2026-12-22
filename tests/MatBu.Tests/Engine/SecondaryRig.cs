@@ -1,0 +1,91 @@
+using MatBu.Data;
+using MatBu.Models;
+using MatBu.Services;
+using MatBu.Tests.Platform;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MatBu.Tests.Engine;
+
+/// <summary>A Primary on a real port and one Secondary with its own data folder; the job runs through the executor of the Primary and the worker of the Secondary.</summary>
+internal sealed class SecondaryRig : IDisposable
+{
+    private const string Token = "secondary-test-token";
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "matbu-pair-" + Guid.NewGuid().ToString("N"));
+    private readonly MatBuFactory _primary = new();
+    private readonly ServiceProvider _secondary;
+
+    /// <param name="source">Null: a folder of the Secondary.</param>
+    /// <param name="target">Null: a folder of the Secondary.</param>
+    public SecondaryRig(BackupMethod method, BackupObject? source = null, BackupObject? target = null, (string Username, string Password)? credential = null, TransferSettings? settings = null)
+    {
+        Source = Directory.CreateDirectory(Path.Combine(_root, "source")).FullName;
+        TargetFolder = Path.Combine(_root, "target");
+        _primary.UseKestrel(0);
+        _primary.StartServer();
+        Store = _primary.Services.GetRequiredService<PersistentStore>();
+        Task = new BackupTask { Id = 3, Name = "Prüfjob", SourceId = 1, TargetId = 2, Method = method, ChunkSizeMiB = 4, MaxRetryAttempts = 20 };
+        Store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
+            Store.SetInstanceToken(data, 2, Token);
+            Add(1, "Quelle", source ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = Source });
+            Add(2, "Ziel", target ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = TargetFolder });
+            data.Tasks.Add(Task);
+
+            void Add(long id, string name, BackupObject item)
+            {
+                item.Id = id;
+                item.Name = name;
+                item.InstanceId = 2;
+                data.Objects.Add(item);
+                if (credential is { } value) Store.SetSmbCredential(data, id, value.Username, value.Password);
+            }
+        });
+        var variables = new Dictionary<string, string?>
+        {
+            ["MATBU_INSTANCE_ROLE"] = "Secondary",
+            ["MATBU_PRIMARY_ENDPOINT"] = _primary.ClientOptions.BaseAddress.ToString(),
+            ["MATBU_INSTANCE_TOKEN"] = Token
+        };
+        _secondary = MatBuHost.Create(SecondaryData, variables, settings: settings);
+        _secondary.GetRequiredService<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
+        // The worker reads its role when it starts, not when it is created.
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
+        OnSecondary<SecondaryConnectionWorker>().StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    public string Source { get; }
+    public string TargetFolder { get; }
+    public string SecondaryData => Path.Combine(_root, "secondary");
+    public PersistentStore Store { get; }
+    public BackupTask Task { get; }
+    public T OnPrimary<T>() where T : notnull => _primary.Services.GetRequiredService<T>();
+    public T OnSecondary<T>() where T : notnull => _secondary.GetRequiredService<T>();
+
+    public async Task<TransferJob> RunAsync()
+    {
+        await OnPrimary<BackupTaskExecutor>().ExecuteAsync(Task, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(90));
+        return Store.ReadOverview().TransferJobs.OrderByDescending(job => job.Id).First();
+    }
+
+    public async Task<TransferJob> RunSuccessfullyAsync()
+    {
+        var job = await RunAsync();
+        Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+        return job;
+    }
+
+    public void Dispose()
+    {
+        try { OnSecondary<SecondaryConnectionWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10)); }
+        finally
+        {
+            Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", null);
+            _secondary.Dispose();
+            _primary.Dispose();
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        }
+    }
+}

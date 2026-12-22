@@ -66,7 +66,8 @@ public sealed partial class BackupRetentionService(
             var command = await commands.WaitForCompletionAsync(commandId, cancellationToken);
             if (command.State != "Completed")
                 throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary konnte die Retention nicht anwenden." : command.Error);
-            physical = JsonSerializer.Deserialize<RetentionCleanupResult>(command.ResultJson)
+            // The Secondary writes it in camel case; these options read it in either form.
+            physical = JsonSerializer.Deserialize<RetentionCleanupResult>(command.ResultJson, IncrementalManifestJson.Options)
                 ?? new RetentionCleanupResult(plans.Count, 0, $"{plans.Count} Version(en) auf der Secondary entfernt.");
             await incrementalRepository.DeleteCatalogSnapshotsAsync(task.Token, plans.Select(plan => plan.SnapshotToken), cancellationToken);
         }

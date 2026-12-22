@@ -259,8 +259,10 @@ public sealed class BackupTaskExecutor(
             AppendStep(job.Id, "Gateway", "Queued", $"Nativer PBS-Auftrag #{commandId} wurde über die ausgehende Secondary-Verbindung bereitgestellt.", sourceInstance.Name, source.Location);
             var command = await commands.WaitForCompletionAsync(commandId, TimeSpan.FromMinutes(15), cancellationToken);
             if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary konnte den nativen PBS-Job nicht abschließen." : command.Error);
-            result = JsonSerializer.Deserialize<ProxmoxNativeBackupResult>(command.ResultJson)
-                ?? throw new InvalidDataException("Die Secondary lieferte kein PBS-Ergebnis.");
+            // The Secondary writes it in camel case; these options read it in either form.
+            result = JsonSerializer.Deserialize<ProxmoxNativeBackupResult>(command.ResultJson, IncrementalManifestJson.Options) is { Snapshots: not null } reported
+                ? reported
+                : throw new InvalidDataException("Die Secondary lieferte kein PBS-Ergebnis.");
         }
         else
         {
