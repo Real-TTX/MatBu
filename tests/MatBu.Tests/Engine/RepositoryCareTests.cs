@@ -313,6 +313,34 @@ public sealed class RepositoryCareTests
         static ProxmoxAccessInput Input(string name) => new(name, true, "30 Tage", 3, 0, null);
     }
 
+    [Fact]
+    public async Task A_target_at_a_Secondary_that_has_not_called_yet_waits_for_it_without_an_error()
+    {
+        using var rig = CreateRig();
+        rig.Store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
+            rig.Store.SetInstanceToken(data, 2, "secondary-test-token");
+            data.Objects.First(item => item.Id == 2).InstanceId = 2;
+            data.ProxmoxAccesses.Add(new ProxmoxAccess { Id = 1, ObjectId = 2, Name = "pve-buero", TokenId = "matbu@pbs!pve-buero", SecretHash = "x", Enabled = true });
+        });
+        var worker = rig.Get<ProxmoxAccessWorker>();
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            string Message() => rig.Store.Query(data => data.ProxmoxAccesses.Single().ReceiverMessage);
+            await UntilAsync(() => Message().Contains("noch nicht gemeldet"), Message);
+            // Otherwise the page would show an error for up to an hour after the Secondary has called.
+            Assert.Empty(rig.Get<RepositoryCare>().FindTargets());
+
+            rig.Get<SecondaryCommandService>().LeaseNext("secondary-test-token", "0.9.1", MatBuCapabilities.All);
+            Assert.Equal(2, Assert.Single(rig.Get<RepositoryCare>().FindTargets()).Id);
+            worker.Wake();
+            await UntilAsync(() => Message().StartsWith("Wartet auf"), Message);
+        }
+        finally { await worker.StopAsync(CancellationToken.None); }
+    }
+
     /// <summary>The command with it is run as root on a Proxmox host.</summary>
     [Fact]
     public async Task A_fingerprint_that_is_none_is_not_taken_from_a_Secondary()

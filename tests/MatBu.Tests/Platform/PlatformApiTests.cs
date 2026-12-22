@@ -5,12 +5,26 @@ using MatBu.Data;
 using MatBu.Services;
 using MatPlatform;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace MatBu.Tests.Platform;
 
 /// <summary>The platform contract of MatDesign docs/PLATFORM.md as MatBu answers it on a fresh installation: shapes, status codes, access.</summary>
 public sealed class PlatformApiTests(MatBuFactory site) : IClassFixture<MatBuFactory>
 {
+    /// <summary>A Secondary asks twice a second; with a few lines per request the log of the container would grow by a gigabyte in some weeks.</summary>
+    [Theory]
+    [InlineData("Microsoft.AspNetCore.Hosting.Diagnostics", false)]
+    [InlineData("System.Net.Http.HttpClient.PrimaryConnection.LogicalHandler", false)]
+    [InlineData("MatBu.Services.BackupScheduler", true)]
+    [InlineData("Microsoft.Hosting.Lifetime", true)]
+    public void The_log_says_what_MatBu_does_and_not_every_request(string category, bool isWritten)
+    {
+        var logger = site.Services.GetRequiredService<ILoggerFactory>().CreateLogger(category);
+        Assert.Equal(isWritten, logger.IsEnabled(LogLevel.Information));
+        Assert.True(logger.IsEnabled(LogLevel.Warning));
+    }
+
     private static readonly string[] Protected = ["/api/state", "/api/state/activeTasks", "/api/configure"];
 
     [Fact]

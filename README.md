@@ -95,6 +95,8 @@ Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewal
 docker compose logs -f secondary
 ```
 
+Dort steht „Connected to the Primary“, sobald die Verbindung steht. Einzelne Anfragen schreibt MatBu nicht mit; für die Fehlersuche schaltet sie die Umgebungsvariable `Logging__LogLevel__System.Net.Http.HttpClient=Information` ein, auf der Primary `Logging__LogLevel__Microsoft.AspNetCore=Information`.
+
 Der Healthcheck des Images prüft `/api/health`. SQLite, Sitzungen, verschlüsselte Zugangsdaten und Data-Protection-Schlüssel liegen gemeinsam im Datenvolume des Stacks. Dieses Volume muss selbst regelmäßig gesichert werden und darf nicht auf einem NFS-/SMB-Dateisystem betrieben werden. Vor einer Wiederherstellung des MatBu-Systemvolumes müssen alle MatBu-Container des Stacks gestoppt sein.
 
 Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle über den Docker-Host; `:ro` begrenzt die Docker-API nicht. Der Mount ist für Docker-Volume-Backups und Container-Konsistenzsteuerung vorgesehen. MatBu deshalb nur auf einem dedizierten, vertrauenswürdigen Backup-Host betreiben und den Socket nicht an fremde Container weitergeben.

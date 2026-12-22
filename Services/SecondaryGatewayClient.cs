@@ -27,7 +27,7 @@ public sealed class SecondaryGatewayClient(
             if (command.State != "Completed") return await FailAsync(instance.Id, string.IsNullOrWhiteSpace(command.Error) ? "Secondary konnte den Verbindungstest nicht ausführen." : command.Error);
             var result = JsonSerializer.Deserialize<GatewayObjectTestResult>(command.ResultJson);
             if (result is null) return await FailAsync(instance.Id, "Secondary antwortete ohne Testergebnis.");
-            UpdateInstance(instance.Id, result.Success ? InstanceStatus.Online : InstanceStatus.Online, result.Message);
+            UpdateInstance(instance.Id, InstanceStatus.Online, result.Message);
             return result;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -52,7 +52,8 @@ public sealed class SecondaryGatewayClient(
         store.UpdateInstance(instanceId, instance =>
         {
             instance.Status = status;
-            instance.LastSeenDate = DateTimeOffset.UtcNow;
+            // A test that nobody fetched or that failed is no contact.
+            if (status == InstanceStatus.Online) instance.LastSeenDate = DateTimeOffset.UtcNow;
             instance.LastMessage = message;
             instance.UpdateDate = DateTimeOffset.UtcNow;
         });

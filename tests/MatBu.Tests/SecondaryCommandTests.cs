@@ -6,8 +6,10 @@ using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.Repository;
 using MatBu.Tests.Engine;
+using MatBu.Tests.Repository;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace MatBu.Tests;
 
@@ -58,6 +60,72 @@ public sealed class SecondaryCommandTests : IDisposable
         secondary = store.Query(data => data.Instances.Single(item => item.Id == 2));
         Assert.False(MatBuCapabilities.Has(secondary, MatBuCapabilities.Repository));
         Assert.Contains("zu alt", Assert.Throws<RepositoryException>(() => MatBuCapabilities.Require(secondary, MatBuCapabilities.Repository)).Message);
+    }
+
+    [Fact]
+    public void A_secondary_that_has_not_called_yet_is_not_called_too_old()
+    {
+        using var primary = Primary(out var store, out var commands);
+        MatBuInstance Secondary() => store.Query(data => data.Instances.Single(item => item.Id == 2));
+        string Refusal() => Assert.Throws<RepositoryException>(() => MatBuCapabilities.Require(Secondary(), MatBuCapabilities.ProxmoxReceiver)).Message;
+
+        Assert.True(MatBuCapabilities.IsAwaited(Secondary()));
+        Assert.Contains("noch nicht gemeldet", Refusal());
+        Assert.DoesNotContain("zu alt", Refusal());
+
+        // One that calls and says nothing about itself really is an old one.
+        commands.LeaseNext(Token);
+        Assert.False(MatBuCapabilities.IsAwaited(Secondary()));
+        Assert.Contains("zu alt", Refusal());
+
+        commands.LeaseNext(Token, "0.9.1", MatBuCapabilities.All);
+        Assert.Null(MatBuCapabilities.FindObstacle(Secondary(), MatBuCapabilities.ProxmoxReceiver));
+        Assert.False(MatBuCapabilities.IsAwaited(store.Query(data => data.Instances.Single(item => item.Role == InstanceRole.Primary))));
+    }
+
+    [Fact]
+    public async Task A_test_that_no_secondary_fetched_is_no_contact()
+    {
+        using var primary = Primary(out var store, out _);
+        store.Update(data => data.Instances.Single(item => item.Id == 2).ProtectedToken = "");
+        var secondary = store.Query(data => data.Instances.Single(item => item.Id == 2));
+
+        var result = await ActivatorUtilities.CreateInstance<SecondaryGatewayClient>(primary).TestObjectAsync(secondary, new BackupObject { Kind = ObjectKind.LocalFolder, Location = _root }, null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        secondary = store.Query(data => data.Instances.Single(item => item.Id == 2));
+        Assert.Equal((InstanceStatus.Offline, null), (secondary.Status, secondary.LastSeenDate));
+        Assert.True(MatBuCapabilities.IsAwaited(secondary));
+    }
+
+    [Fact]
+    public async Task Only_a_change_of_the_connection_is_written_to_the_log()
+    {
+        var line = new Line();
+        var log = new CapturingLogger();
+        var variables = new Dictionary<string, string?> { ["MATBU_INSTANCE_ROLE"] = "Secondary", ["MATBU_PRIMARY_ENDPOINT"] = "http://primary.test", ["MATBU_INSTANCE_TOKEN"] = Token };
+        using var secondary = MatBuHost.Create(_root, variables, line);
+        foreach (var (name, value) in variables) Environment.SetEnvironmentVariable(name, value);
+        var worker = ActivatorUtilities.CreateInstance<SecondaryConnectionWorker>(secondary, new Logger<SecondaryConnectionWorker>(log));
+        worker.PollPause = worker.RetryPause = TimeSpan.FromMilliseconds(5);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            foreach (var isUp in new[] { true, false, true })
+            {
+                line.IsUp = isUp;
+                var from = line.Requests;
+                for (var end = DateTime.UtcNow.AddSeconds(20); line.Requests < from + 5; await Task.Delay(5)) Assert.True(DateTime.UtcNow < end, "It does not ask any more.");
+            }
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            foreach (var name in variables.Keys) Environment.SetEnvironmentVariable(name, null);
+        }
+
+        var lines = log.Lines.Where(item => item.StartsWith("Information: Connected") || item.StartsWith("Warning:")).Select(item => item.Split(' ')[1]).ToList();
+        Assert.Equal(["Connected", "No", "Connected"], lines);
     }
 
     [Fact]
@@ -138,6 +206,20 @@ public sealed class SecondaryCommandTests : IDisposable
     {
         SqliteConnection.ClearAllPools();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    /// <summary>A Primary without work that can be cut off.</summary>
+    private sealed class Line : HttpMessageHandler
+    {
+        private int _requests;
+        public volatile bool IsUp = true;
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            return IsUp ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)) : Task.FromException<HttpResponseMessage>(new HttpRequestException("No route to host"));
+        }
     }
 
     /// <summary>Hands out one command until it is answered.</summary>

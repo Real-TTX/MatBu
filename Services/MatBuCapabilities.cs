@@ -15,9 +15,18 @@ public static class MatBuCapabilities
     public static bool Has(MatBuInstance instance, string capability) =>
         instance.Role == InstanceRole.Primary || instance.Capabilities.Split(' ').Contains(capability, StringComparer.Ordinal);
 
+    /// <summary>A Secondary that was set up here and has not called yet: nothing is known about it, so it is not too old for anything.</summary>
+    public static bool IsAwaited(MatBuInstance instance) =>
+        instance.Role == InstanceRole.Secondary && instance.LastSeenDate is null && instance.Capabilities.Length == 0;
+
+    /// <summary>What to do so that this instance can do it; null if it can.</summary>
+    public static string? FindObstacle(MatBuInstance instance, string capability) =>
+        Has(instance, capability) ? null
+        : IsAwaited(instance) ? $"Die Secondary „{instance.Name}“ hat sich noch nicht gemeldet. Bitte MatBu dort starten (Instanzen → Setup & Compose)."
+        : $"Die Secondary „{instance.Name}“ ist zu alt für {(capability == ProxmoxReceiver ? "Sicherungen direkt von Proxmox" : "deduplizierende Backups")}. Bitte dort MatBu aktualisieren.";
+
     public static void Require(MatBuInstance instance, string capability)
     {
-        if (!Has(instance, capability))
-            throw new RepositoryException($"Die Secondary „{instance.Name}“ ist zu alt für {(capability == ProxmoxReceiver ? "Sicherungen direkt von Proxmox" : "deduplizierende Backups")}. Bitte dort MatBu aktualisieren.");
+        if (FindObstacle(instance, capability) is { } obstacle) throw new RepositoryException(obstacle);
     }
 }
