@@ -352,6 +352,31 @@ public sealed class ProxmoxReceiverJobTests
         Assert.Equal(job.TaskToken, failure.TaskToken);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_backup_that_ends_because_MatBu_is_restarted_is_in_the_list_afterwards(long instance)
+    {
+        var (proxmox, rig) = await CreateAsync(1, instance);
+        await using var _ = proxmox;
+        using var __ = rig;
+        var host = instance == 1 ? rig.OnPrimary<ProxmoxReceiverHost>() : rig.OnSecondary<ProxmoxReceiverHost>();
+        var reports = (instance == 1 ? rig.OnPrimary<ReceiverReports>() : rig.OnSecondary<ReceiverReports>()).Folder;
+        var (port, fingerprint) = proxmox.Receiver();
+        await using var client = await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", "vm", "101", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), $"matbu@pbs!{Name}:{Secret}", Name);
+        await client.SendFileAsync("qemu-server.conf.blob", "name: x"u8.ToArray());
+
+        await host.StopAsync(CancellationToken.None);
+        Assert.Single(Directory.GetFiles(reports));
+        Assert.Empty(rig.Store.ReadOverview().TransferJobs);
+        await host.StartAsync(CancellationToken.None);
+
+        await UntilAsync(() => rig.Store.ReadOverview().TransferJobs.Count == 1 && Directory.GetFiles(reports).Length == 0);
+        var job = rig.Store.ReadOverview().TransferJobs.Single();
+        Assert.Equal(("Fehler", "MatBu wurde während der Sicherung beendet."), (job.State, job.Error));
+        Assert.Contains("VM 101", job.TaskName);
+    }
+
     [Fact]
     public async Task Without_an_access_or_a_storage_in_Proxmox_the_job_says_what_to_do()
     {

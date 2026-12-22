@@ -71,6 +71,8 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
     public string? Error { get { lock (_state) return _error; } }
     /// <summary>Set when this side ended the session: running requests are answered with it.</summary>
     public string? AbortReason { get { lock (_state) return _abortReason; } }
+    /// <summary>The other side has ended the connection: what was still running is stopped, and that is no error of its own.</summary>
+    public bool IsLeft => _work.IsCancellationRequested && AbortReason is null;
 
     public abstract Task HandleAsync(ReceiverRequest request);
 
@@ -185,7 +187,7 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
         {
             timeout.CancelAfter(Context.Options.ReceiveTimeout);
             int read;
-            try { read = await request.Context.Request.Body.ReadAsync(buffer, timeout.Token); }
+            try { read = await request.ReadAsync(buffer, timeout.Token); }
             catch (OperationCanceledException) when (!request.Aborted.IsCancellationRequested && !Work.IsCancellationRequested)
             {
                 Abort("Der Proxmox-Host hat mitten in einem Block aufgehört zu senden.");
@@ -198,7 +200,7 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
 
     protected static async Task EnsureEndAsync(ReceiverRequest request)
     {
-        if (await request.Context.Request.Body.ReadAsync(new byte[1], request.Aborted) != 0) throw new ReceiverException("Ein Block von Proxmox ist länger als angekündigt.");
+        if (await request.ReadAsync(new byte[1], request.Aborted) != 0) throw new ReceiverException("Ein Block von Proxmox ist länger als angekündigt.");
     }
 
     protected static async Task DiscardBodyAsync(ReceiverRequest request)

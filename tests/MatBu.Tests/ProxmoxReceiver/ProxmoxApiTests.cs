@@ -258,7 +258,7 @@ public sealed class ProxmoxApiTests
         Assert.Equal(1, fixture.Receiver.SessionCount);
         await fixture.Receiver.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(fixture.Reports.TryDequeue(out var report));
-        Assert.Equal("MatBu wird beendet.", report.Error);
+        Assert.Equal("MatBu wurde während der Sicherung beendet.", report.Error);
         Assert.Equal((false, 0, 0), (fixture.Receiver.IsRunning, fixture.Receiver.SessionCount, fixture.Receiver.Port));
         await Assert.ThrowsAnyAsync<Exception>(() => client.FinishAsync());
         Assert.Empty(await fixture.Repository.VersionsAsync());

@@ -196,34 +196,73 @@ public sealed class ProxmoxReceiverHost(
     }
 }
 
-/// <summary>Brings the reports to the list of runs: at the Primary directly, from a Secondary over HTTPS, again and again until the Primary has it.</summary>
-public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactory clients, ILogger<ReceiverReports> logger)
+/// <summary>
+/// Brings the reports to the list of runs: at the Primary directly, from a Secondary over HTTPS, again and again until the Primary has it. Until then a report
+/// also lies on the disk: a MatBu that is stopped ends its running backups last, and tells of them when it is back.
+/// </summary>
+public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactory clients, string dataPath, ILogger<ReceiverReports> logger)
 {
     private static readonly TimeSpan GiveUpAfter = TimeSpan.FromHours(24);
+    internal string Folder { get; } = Path.Combine(dataPath, "proxmox-receiver", "reports");
     private readonly Channel<ReceiverReport> _waiting = Channel.CreateUnbounded<ReceiverReport>();
     private readonly bool _isSecondary = MatBuRole.IsSecondary;
     private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
     private readonly string _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN") ?? "";
 
-    public void Add(ReceiverReport report) => _waiting.Writer.TryWrite(report);
+    public void Add(ReceiverReport report)
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            File.WriteAllBytes(PathOf(report) + ".new", RepositoryJson.ToBytes(report));
+            File.Move(PathOf(report) + ".new", PathOf(report), overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogWarning(ex, "The report about {Guest} could not be kept", report.Guest); }
+        _waiting.Writer.TryWrite(report);
+    }
+
+    private string PathOf(ReceiverReport report) => Path.Combine(Folder, report.Id + ".json");
+
+    /// <summary>What was still to be delivered when MatBu ended. One that is delivered twice counts once.</summary>
+    private void AddKept()
+    {
+        if (!Directory.Exists(Folder)) return;
+        var kept = new List<ReceiverReport>();
+        foreach (var file in Directory.GetFiles(Folder, "*.json"))
+            try { kept.Add(RepositoryJson.FromBytes<ReceiverReport>(File.ReadAllBytes(file))); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException) { logger.LogWarning(ex, "The report {File} cannot be read", file); }
+        foreach (var report in kept.OrderBy(item => item.Date)) _waiting.Writer.TryWrite(report);
+    }
+
+    private void Drop(ReceiverReport report)
+    {
+        try { File.Delete(PathOf(report)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogDebug(ex, "The report about {Guest} stays on the disk", report.Guest); }
+    }
 
     public async Task RunAsync(CancellationToken stopping)
     {
         try
         {
+            AddKept();
             await foreach (var report in _waiting.Reader.ReadAllAsync(stopping))
                 for (var pause = TimeSpan.FromSeconds(5); ; pause = TimeSpan.FromSeconds(Math.Min(300, pause.TotalSeconds * 2)))
                 {
                     try
                     {
                         await DeliverAsync(report, stopping);
+                        Drop(report);
                         break;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !stopping.IsCancellationRequested)
                     {
                         // A complete version is found by the daily care anyway.
                         logger.LogWarning(ex, "The report about {Guest} could not be delivered", report.Guest);
-                        if (DateTimeOffset.UtcNow - report.Date > GiveUpAfter) break;
+                        if (DateTimeOffset.UtcNow - report.Date > GiveUpAfter)
+                        {
+                            Drop(report);
+                            break;
+                        }
                     }
                     await Task.Delay(pause, stopping);
                 }
