@@ -216,7 +216,7 @@ Alte Versionen löscht MatBu, nicht Proxmox; der Befehl setzt dafür `keep-all=1
 
 Läuft auf dem Rechner bereits ein Proxmox Backup Server, ist Port 8007 belegt. Dann bekommt MatBu über `MATBU_PROXMOX_PORT` einen anderen, und im Compose steht außen wie innen dieselbe Nummer (z. B. `"8017:8017"`).
 
-Geprüft ist das mit dem Proxmox-Backup-Client und mit QEMU aus Proxmox gegen einen echten MatBu-Container, einschließlich bitgleicher Wiederherstellung. Eine VM mit 1 GiB kam beim ersten Mal mit 126 MB aus, nach 6 MiB leicht komprimierbarer Änderung mit unter 1 kB. Der Betrieb an einem vollständigen Proxmox-VE-Server steht noch aus; vor dem Produktiveinsatz deshalb einmal ein Backup **und** eine Wiederherstellung durchführen.
+Geprüft ist das an einem echten Proxmox-VE-Server (9.2) mit laufenden Gästen: eine VM mit 32 GB (erstes Backup unter zwei Minuten, jedes weitere wenige Sekunden), ein Container, eine Platte mit 1 TB, Fleecing, die Rückholung einzelner Dateien und die Live-Wiederherstellung. Die wiederhergestellten Gäste starten, ihr Inhalt ist unverändert. Bricht ein Backup ab, startet MatBu dabei neu oder ist das Ziel voll, ist nur dieser Lauf verloren: Der Gast läuft weiter, der Grund steht in der Liste der Läufe, und das nächste Backup gelingt. Vor dem Produktiveinsatz trotzdem einmal einen eigenen Gast wiederherstellen.
 
 ### Über einen gemeinsamen Dump-Ordner
 
