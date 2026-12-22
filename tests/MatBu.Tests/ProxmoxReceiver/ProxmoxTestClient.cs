@@ -163,6 +163,35 @@ internal sealed class ProxmoxTestClient : IAsyncDisposable
         return SendAsync(HttpMethod.Post, $"/{form}_chunk?wid={writer}&digest={digest ?? Hex(plain)}&size={size ?? plain.Length}&encoded-size={blob.Length}", blob);
     }
 
+    /// <summary>Sends a block in two halves with a pause between them; never the second one if the pause does not end.</summary>
+    public async Task SendSlowlyAsync(long writer, byte[] plain, Task pause)
+    {
+        var blob = Blob(plain, compress: false);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/fixed_chunk?wid={writer}&digest={Hex(plain)}&size={plain.Length}&encoded-size={blob.Length}")
+        {
+            Version = HttpVersion.Version20, VersionPolicy = HttpVersionPolicy.RequestVersionExact, Content = new SlowContent(blob, pause)
+        };
+        using var response = await _http.SendAsync(request);
+        if (response.StatusCode != HttpStatusCode.OK) throw new RefusedException(response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    private sealed class SlowContent(byte[] content, Task pause) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length)
+        {
+            length = content.Length;
+            return true;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync(content.AsMemory(0, content.Length / 2));
+            await stream.FlushAsync();
+            await pause;
+            await stream.WriteAsync(content.AsMemory(content.Length / 2));
+        }
+    }
+
     public Task AppendAsync(string form, long writer, params (string Digest, long Offset)[] blocks) => CallAsync(HttpMethod.Put, $"/{form}_index", new Dictionary<string, object>
     {
         ["wid"] = writer, ["digest-list"] = blocks.Select(block => block.Digest).ToArray(), ["offset-list"] = blocks.Select(block => block.Offset).ToArray()

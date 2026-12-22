@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using MatBu.Services.Repository;
 
 namespace MatBu.Services.ProxmoxReceiver;
@@ -8,6 +9,37 @@ internal sealed record ReceiverContext(IProxmoxReceiverBackend Backend, ProxmoxR
     /// <summary>For repositories that do not lie in this process (see <see cref="ProxmoxReceiverOptions.CacheFolder"/>).</summary>
     public MetadataCache? Cache { get; } = Options.CacheFolder.Length > 0 ? new MetadataCache(Options.CacheFolder) : null;
     public MemoryBudget Memory { get; } = new(Options.MemoryLimit);
+    /// <summary>Whether a repository takes anything at the moment, over all sessions that write into it.</summary>
+    public ConcurrentDictionary<string, StallWatch> Targets { get; } = [];
+}
+
+/// <summary>Notices when things that were begun do not come to an end any more.</summary>
+internal sealed class StallWatch(TimeProvider clock)
+{
+    private readonly Lock _gate = new();
+    private int _open;
+    private long _lastProgress;
+
+    public void Begin()
+    {
+        lock (_gate)
+            if (_open++ == 0) _lastProgress = clock.GetTimestamp();
+    }
+
+    public void End(bool succeeded)
+    {
+        lock (_gate)
+        {
+            _open--;
+            if (succeeded) _lastProgress = clock.GetTimestamp();
+        }
+    }
+
+    /// <summary>Something is open, and for this long nothing has succeeded.</summary>
+    public bool IsStalled(TimeSpan patience)
+    {
+        lock (_gate) return _open > 0 && clock.GetElapsedTime(_lastProgress) > patience;
+    }
 }
 
 /// <summary>
@@ -26,8 +58,8 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
     private Task _watch = Task.CompletedTask;
     private string? _error;
     private string? _abortReason;
-    private int _waiting;
-    private long _lastProgress;
+    private readonly StallWatch _storing = new(context.Options.Clock);
+    private readonly StallWatch _waiting = new(context.Options.Clock);
     private volatile bool _isDone;
 
     protected ReceiverContext Context { get; } = context;
@@ -50,7 +82,16 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
     /// <summary>The version is written: from here on it does not matter any more what becomes of the target or the client.</summary>
     protected void EndWatch() => _isDone = true;
 
-    public void NoteError(string message) { lock (_state) _error ??= message; }
+    /// <summary>True for the first error; everything after it is only a consequence.</summary>
+    public bool NoteError(string message)
+    {
+        lock (_state)
+        {
+            if (_error is not null) return false;
+            _error = message;
+            return true;
+        }
+    }
 
     /// <summary>Ends all work at once, answers what is still open with the reason and closes the connection a moment later.</summary>
     public void Abort(string reason, bool atOnce = false)
@@ -65,30 +106,43 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
         else _connection.CancelAfter(Farewell);
     }
 
-    /// <summary>
-    /// Something waits for the target. If nothing gets through for a while, the connection is given up: on the other side a running guest waits until its old
-    /// blocks are safe, and a failed backup is better than a frozen guest.
-    /// </summary>
-    protected async Task<T> WaitForTargetAsync<T>(Func<Task<T>> action, bool isProgress)
+    /// <summary>What this session writes into; null if it writes nothing.</summary>
+    protected virtual StallWatch? Target => null;
+
+    /// <summary>Gives a block to the target.</summary>
+    protected async Task<T> StoreAsync<T>(Func<Task<T>> action)
     {
-        lock (_state)
-            if (_waiting++ == 0) _lastProgress = Context.Options.Clock.GetTimestamp();
+        _storing.Begin();
+        Target?.Begin();
         var succeeded = false;
         try
         {
             var result = await action();
-            succeeded = isProgress;
+            succeeded = true;
             return result;
         }
         finally
         {
-            lock (_state)
-            {
-                _waiting--;
-                if (succeeded) _lastProgress = Context.Options.Clock.GetTimestamp();
-            }
+            _storing.End(succeeded);
+            Target?.End(succeeded);
         }
     }
+
+    /// <summary>Waits until the next block may be received; a share of the memory for one repository, and most of that for one session.</summary>
+    protected async Task<IDisposable> AcquireMemoryAsync(string owner, long bytes, long ownerLimit, CancellationToken cancellationToken)
+    {
+        _waiting.Begin();
+        IDisposable? memory = null;
+        // A client that dies in the middle of its blocks holds their memory for a while. The rest of the share is for the others.
+        try { return memory = await Context.Memory.AcquireAsync(this, owner, bytes, ownerLimit * 3 / 4, ownerLimit, cancellationToken); }
+        finally { _waiting.End(memory is not null); }
+    }
+
+    /// <summary>
+    /// Nothing of this session gets through to its target. The connection is given up then: on the other side a running guest waits until its old blocks are
+    /// safe, and a failed backup is better than a frozen guest. Waiting for memory alone is not enough; it may also be held by clients on slow lines.
+    /// </summary>
+    private bool IsStalled(TimeSpan patience) => _storing.IsStalled(patience) || _waiting.IsStalled(patience) && Target?.IsStalled(patience) == true;
 
     private async Task WatchAsync()
     {
@@ -102,9 +156,7 @@ internal abstract class ReceiverSession(ReceiverContext context) : IAsyncDisposa
             {
                 await Task.Delay(pause, Context.Options.Clock, Work);
                 if (_isDone) return;
-                bool isStalled;
-                lock (_state) isStalled = _waiting > 0 && Context.Options.Clock.GetElapsedTime(_lastProgress) > patience;
-                if (isStalled)
+                if (IsStalled(patience))
                 {
                     Context.Logger.LogWarning("A Proxmox session is given up: its target has not taken anything for {Time}", patience);
                     Abort($"Das Ziel der Sicherung hat seit {patience.TotalSeconds:0} Sekunden nichts mehr angenommen. Die Sicherung wurde beendet, damit der Gast nicht stehen bleibt.");

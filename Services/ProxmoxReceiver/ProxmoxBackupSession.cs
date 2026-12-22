@@ -49,6 +49,8 @@ internal sealed class ProxmoxBackupSession(ReceiverContext context, IRepositoryS
     private long _readBytes, _newBytes, _storedBytes;
     private Task<SnapshotInfo>? _finish;
 
+    protected override StallWatch Target { get; } = context.Targets.GetOrAdd(target.Datastore, _ => new StallWatch(context.Options.Clock));
+
     public SnapshotInfo? Completed { get; private set; }
 
     /// <summary>Configurations and "index.json" are read back when the next backup starts, while its guest stands still: as metadata they stay on this computer.</summary>
@@ -385,7 +387,7 @@ internal sealed class ProxmoxBackupSession(ReceiverContext context, IRepositoryS
         var isAtStart = Interlocked.Increment(ref _blocks) <= BlocksAtStart;
         // Memory first, then the content: what waits in the meantime waits at the client.
         using var memory = isAtStart || encodedSize <= TinyBlock ? null
-            : await WaitForTargetAsync(() => Context.Memory.AcquireAsync(this, target.Datastore, encodedSize, Context.Options.MemoryLimit / 2, Work), isProgress: false);
+            : await AcquireMemoryAsync(target.Datastore, encodedSize, Context.Options.MemoryLimit / 2, Work);
         var header = new byte[ProxmoxBlob.HeaderLength];
         await ReadExactlyAsync(request, header);
         var (encoding, checksum) = ProxmoxBlob.ReadHeader(header);
@@ -393,21 +395,21 @@ internal sealed class ProxmoxBackupSession(ReceiverContext context, IRepositoryS
         await ReadExactlyAsync(request, data);
         await EnsureEndAsync(request);
         var chunk = ProxmoxBlob.ToChunk(id, encoding, checksum, (int)size, data);
-        Interlocked.Add(ref _readBytes, size);
+        Interlocked.Add(ref _readBytes, encodedSize);
         if (isAtStart) await StoreInBackgroundAsync(chunk);
         else await StoreAsync(chunk);
         lock (_gate) _known[id] = (int)size;
         await request.AnswerAsync(null);
     }
 
-    private Task StoreAsync(StoredChunk chunk) => WaitForTargetAsync(async () =>
+    private Task StoreAsync(StoredChunk chunk) => StoreAsync(async () =>
     {
         var added = await Repository.PutAsync([chunk], Work);
         if (added <= 0) return added;
         Interlocked.Add(ref _newBytes, chunk.RawLength);
         Interlocked.Add(ref _storedBytes, added);
         return added;
-    }, isProgress: true);
+    });
 
     private Task StoreInBackgroundAsync(StoredChunk chunk)
     {
@@ -418,7 +420,11 @@ internal sealed class ProxmoxBackupSession(ReceiverContext context, IRepositoryS
             if (_background.Count >= MaximumInBackground) return StoreAsync(chunk);
             _background.Add(task = Task.Run(() => StoreAsync(chunk)));
         }
-        _ = task.ContinueWith(failed => Abort(DescribeError(failed.Exception!.GetBaseException())), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        _ = task.ContinueWith(failed =>
+        {
+            Context.Logger.LogWarning(failed.Exception!.GetBaseException(), "A block of {Guest} could not be stored", target.Guest);
+            Abort(DescribeError(failed.Exception!.GetBaseException()));
+        }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         return Task.CompletedTask;
     }
 
