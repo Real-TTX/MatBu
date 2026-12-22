@@ -222,4 +222,38 @@ public sealed class RepositoryIndexTests
     [InlineData(11, true)]
     [InlineData(26, true)]
     public void The_index_is_thrown_away_only_when_it_is_damaged(int code, bool isDamage) => Assert.Equal(isDamage, RepositoryIndex.IsDamage(new SqliteException("x", code)));
+
+    // ---- A share the system has mounted -------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task After_an_error_that_went_away_the_packs_are_looked_at_before_a_version_is_called_complete()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        var run = Guid.NewGuid().ToString("N");
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = run }, default))
+        {
+            await session.PutAsync([ChunkCodec.Encode(ChunkKind.Data, RepositoryFixture.Random(500_000, 1))], default);
+            await session.FlushAsync(default);
+            fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+            // The NAS restarts while the next pack is written, and the pack it had confirmed was only in its memory.
+            var lost = Assert.Single(fixture.PackFiles());
+            storage.BeforeWrite = path =>
+            {
+                if (File.Exists(lost))
+                {
+                    storage.TransientFailures = 1;
+                    File.Move(lost, Path.Combine(fixture.Folder, "incoming", "lost.partial"));
+                }
+                return Task.CompletedTask;
+            };
+            var files = new Dictionary<string, byte[]> { ["a"] = RepositoryFixture.Random(500_000, 1), ["b"] = RepositoryFixture.Random(500_000, 2) };
+            await Assert.ThrowsAsync<RepositoryDamagedException>(() => RepositoryFixture.SaveAsync(session, files, "task/a", run));
+            Assert.Empty(await fixture.VersionsAsync());
+            // The same run sends again what is missing.
+            storage.BeforeWrite = null;
+            var version = await RepositoryFixture.SaveAsync(session, files, "task/a", run);
+            Assert.Equal(files["a"], (await fixture.ReadAsync(version.Id))["a"]);
+        }
+    }
 }

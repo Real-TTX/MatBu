@@ -57,6 +57,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private RepositoryOwner? _owner;
     private DateTimeOffset _lastReconcile = DateTimeOffset.MinValue;
     private long _reconciledAtLoss;
+    private long _survivedErrors;
     // Under _gate: packs whose file is being written (how often), and packs whose old file is being taken away.
     private readonly Dictionary<ChunkId, int> _storing = [];
     private readonly Dictionary<ChunkId, TaskCompletionSource> _removing = [];
@@ -515,6 +516,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             try { return await read(); }
             catch (Exception ex) when ((_storage.IsTransient(ex) || _storage.IsUnreadable(ex)) && !cancellationToken.IsCancellationRequested)
             {
+                if (_storage.IsTransient(ex)) Interlocked.Increment(ref _survivedErrors);
                 await RetryAsync(() => EnsurePresentAsync(cancellationToken), cancellationToken);
                 if (left == 0) throw new InvalidDataException($"Die Datei lässt sich nicht lesen ({ex.Message})", ex);
                 _logger.LogWarning("A file of repository {Repository} cannot be read, next try in {Delay}: {Message}", Location, delay, ex.Message);
@@ -897,6 +899,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested && _storage.IsTransient(exception) && _options.Clock.GetElapsedTime(started) + delay < _options.Patience)
             {
+                Interlocked.Increment(ref _survivedErrors);
                 _logger.LogWarning("Repository {Repository} does not answer, next try in {Delay}: {Message}", Location, delay, exception.Message);
                 await Task.Delay(delay, _options.Clock, cancellationToken);
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(30).Ticks));

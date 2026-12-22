@@ -12,9 +12,15 @@ public sealed partial class RepositoryEngine
     /// <summary>Set until the index was compared with what another MatBu has left at the target.</summary>
     private const string TakenOver = "taken-over";
 
+    /// <summary>
+    /// How often the connection to the target was lost. A share the system has mounted does not say so; there an error that went away by itself is all that can be
+    /// seen of a NAS that restarted, and what it had confirmed before may be gone with its memory.
+    /// </summary>
+    private long Losses => _storage.ConnectionLosses + Interlocked.Read(ref _survivedErrors);
+
     /// <summary>Under <c>_exclusive</c>.</summary>
     private Task ReconcileIfOldAsync(CancellationToken cancellationToken) =>
-        Now - _lastReconcile < ReconcileInterval && _storage.ConnectionLosses == _reconciledAtLoss ? Task.CompletedTask : ReconcileAsync(cancellationToken);
+        Now - _lastReconcile < ReconcileInterval && Losses == _reconciledAtLoss ? Task.CompletedTask : ReconcileAsync(cancellationToken);
 
     /// <summary>
     /// Lists every folder of the repository (name and size are enough) and corrects the index: unknown packs are read in, vanished ones are fetched back
@@ -23,7 +29,7 @@ public sealed partial class RepositoryEngine
     /// </summary>
     private async Task ReconcileAsync(CancellationToken cancellationToken)
     {
-        var losses = _storage.ConnectionLosses;
+        var losses = Losses;
         var started = Now;
         if (await DescribeAsync(_storage, cancellationToken) is not { } description)
             throw new RepositoryNotFoundException($"Das Repository in '{Location}' ist nicht da. Ist die Freigabe eingehängt?");
