@@ -49,6 +49,10 @@
     if (hours > 0) return `${hours}Std ${minutes}Min`;
     return minutes > 0 ? `${minutes}Min ${seconds}Sek` : `${seconds}Sek`;
   };
+  // A deduplicated run compares the source with the target and writes only what is new there (Logic/RunFormat.cs).
+  const isDeduplicated = job => job.method === 'Deduplicated';
+  const comparedBytes = job => Math.max(job.bytesTransferred || 0, job.state === 'Completed' ? job.sourceBytes || 0 : 0);
+  const newBytes = job => Math.max(job.bytesWritten || 0, job.storedBytes || 0);
   const share = (value, total) => total > 0 ? Math.min(100, Math.max(0, Math.floor(value * 100 / total))) : 0;
   // The tones of Controls/RunUi.cs: the pill of a run's or a step's state and the point of a step on the timeline.
   const PILL_TONES = ['mat-pill--ok', 'mat-pill--info', 'mat-pill--busy', 'mat-pill--error', 'mat-pill--warn'];
@@ -157,14 +161,15 @@
       // The stage at the front drives the overall bar, each in its own unit: read counts source bytes, transfer and write stored bytes.
       let produced = 0;
       let target = estimate;
-      if (job.bytesWritten > 0) { produced = job.bytesWritten; }
+      if (isDeduplicated(job)) { produced = comparedBytes(job); target = Math.max(produced, job.totalBytes || 0); }
+      else if (job.bytesWritten > 0) { produced = job.bytesWritten; }
       else if (isCross && job.bytesTransferred > 0) { produced = job.bytesTransferred; }
       else if (job.bytesRead > 0) { produced = job.bytesRead; target = job.estimatedSourceBytes || 0; }
 
       const percent = job.state === 'Completed' ? 100 : share(produced, target);
       set('[data-job-overall-percent]', `${percent}%`);
       bar('[data-job-overall-bar]', percent);
-      set('[data-job-overall-bytes]', `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
+      set('[data-job-overall-bytes]', isDeduplicated(job) ? `${formatBytes(produced)} / ${formatBytes(target)}` : `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
 
       // The average of the front stage since the start ("what was written in the time that passed").
       const elapsed = (Date.now() - new Date(job.createDate).getTime()) / 1000;
@@ -214,9 +219,14 @@
       for (const cancel of all('[data-job-actions] .mat-btn--danger, [data-job-actions] .mat-btn-row__spacer, [data-job-cancel]')) cancel.hidden = !cancellable;
 
       overall(job);
-      stage('read', job.bytesRead, job.estimatedSourceBytes, job.readSpeedBytesPerSecond);
-      if (isCross) stage('transfer', job.bytesTransferred, job.estimatedStoredBytes, job.speedBytesPerSecond);
-      stage('write', job.bytesWritten, job.estimatedStoredBytes, job.writeSpeedBytesPerSecond);
+      if (isDeduplicated(job)) {
+        stage('read', job.bytesRead, comparedBytes(job), job.readSpeedBytesPerSecond);
+        stage('write', newBytes(job), comparedBytes(job), job.writeSpeedBytesPerSecond);
+      } else {
+        stage('read', job.bytesRead, job.estimatedSourceBytes, job.readSpeedBytesPerSecond);
+        if (isCross) stage('transfer', job.bytesTransferred, job.estimatedStoredBytes, job.speedBytesPerSecond);
+        stage('write', job.bytesWritten, job.estimatedStoredBytes, job.writeSpeedBytesPerSecond);
+      }
       set('[data-job-updated]', formatTime(job.updateDate));
       set('[data-job-source]', formatBytes(job.sourceBytes));
       set('[data-job-stored]', formatBytes(job.storedBytes));

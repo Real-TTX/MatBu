@@ -92,9 +92,11 @@ public sealed partial class BackupTaskExecutor
             store.Update(data => RepositoryRules.MarkDeleted(data, result.DeletedVersionIds, DateTimeOffset.UtcNow));
             AppendStep(job.Id, "Retention", "Completed", $"{result.DeletedVersionIds.Count} alte Version(en) gelöscht.", targetInstance.Name, target.Location);
         }
+        // Before the first run.
+        catch (RepositoryNotFoundException) { }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            // Before the run there may be no repository yet, and a target that does not answer is reported by the run itself.
+            // A target that does not answer is reported by the run itself.
             logger.LogWarning(ex, "Old versions of task {TaskId} could not be deleted", task.Id);
             if (!isBefore) AppendStep(job.Id, "Retention", "Warning", $"Die Version ist vollständig, alte Versionen konnten aber nicht gelöscht werden: {ex.Message}", targetInstance.Name, target.Location);
         }
@@ -140,6 +142,8 @@ public sealed partial class BackupTaskExecutor
             current.SnapshotId = stored.Id;
             current.SourceBytes = stats.Bytes;
             current.StoredBytes = stats.StoredBytes;
+            // A short run ends before it has reported anything.
+            (current.BytesRead, current.BytesTransferred, current.BytesWritten, current.TotalBytes) = (stats.ReadBytes, stats.Bytes, stats.StoredBytes, stats.Bytes);
             current.ReusedBytes = stored.ReusedBytes;
             current.WarningCount = result.WarningCount;
             // A version an earlier attempt completed is as old as it is, not as new as the attempt that found it.
@@ -183,6 +187,7 @@ public sealed partial class BackupTaskExecutor
     {
         private readonly Lock _gate = new();
         private long _reported;
+        private long _done;
         private long _read;
         private long _sent;
 
@@ -194,8 +199,8 @@ public sealed partial class BackupTaskExecutor
                 var elapsed = _reported == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(_reported, now);
                 if (_reported != 0 && elapsed < TimeSpan.FromSeconds(1)) return;
                 var seconds = Math.Max(0.001, elapsed.TotalSeconds);
-                var (readSpeed, sendSpeed) = _reported == 0 ? (0L, 0L) : ((long)((value.ReadBytes - _read) / seconds), (long)((value.SentBytes - _sent) / seconds));
-                (_reported, _read, _sent) = (now, value.ReadBytes, value.SentBytes);
+                var (speed, readSpeed, sendSpeed) = _reported == 0 ? (0L, 0L, 0L) : (PerSecond(value.Bytes - _done), PerSecond(value.ReadBytes - _read), PerSecond(value.SentBytes - _sent));
+                (_reported, _done, _read, _sent) = (now, value.Bytes, value.ReadBytes, value.SentBytes);
                 store.UpdateJob(jobId, job =>
                 {
                     if (job.State != "Running") return;
@@ -206,11 +211,14 @@ public sealed partial class BackupTaskExecutor
                     job.TotalBytes = Math.Max(value.TotalBytes, value.Bytes);
                     job.StoredBytes = value.StoredBytes;
                     job.ReadSpeedBytesPerSecond = readSpeed;
-                    job.SpeedBytesPerSecond = sendSpeed;
+                    // What is compared decides how long it still takes, not what is sent.
+                    job.SpeedBytesPerSecond = speed;
                     job.WriteSpeedBytesPerSecond = sendSpeed;
                     job.CheckpointPath = value.Current;
                     job.UpdateDate = DateTimeOffset.UtcNow;
                 });
+
+                long PerSecond(long bytes) => (long)(Math.Max(0, bytes) / seconds);
             }
         }
     }

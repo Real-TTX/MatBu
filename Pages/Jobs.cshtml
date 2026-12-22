@@ -74,11 +74,12 @@
                             <div class="matbu-progress">
                                 <div class="matbu-progress__head">
                                     <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@RunUi.StateLabel(job.State)</span>
+                                    <a class="mat-pill mat-pill--warn" data-job-warnings asp-page="/Jobs/Details" asp-route-id="@job.Id" asp-fragment="log" hidden="@(job.WarningCount == 0)">@RunFormat.Warnings(job)</a>
                                     <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
                                     <small class="matbu-phase @(showPhase && job.Phase.Contains("pausiert") ? "is-paused" : null)" data-job-phase hidden="@(!showPhase)">@(showPhase ? job.Phase : "")</small>
                                 </div>
                                 <div class="mat-meter mat-meter--sm" role="progressbar" aria-label="Fortschritt von Ausführung @job.Id" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-bar data-value="@progress" data-tone="@RunUi.MeterTone(job.State)"></div></div>
-                                <small class="mat-muted" data-job-pipeline>Gelesen @RunFormat.Bytes(job.BytesRead) · übertragen @RunFormat.Bytes(job.BytesTransferred) · geschrieben @RunFormat.Bytes(job.BytesWritten)</small>
+                                <small class="mat-muted" data-job-pipeline>@RunFormat.Pipeline(job)</small>
                                 <small class="mat-muted"><span data-job-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span> · <span data-job-remaining>@RunFormat.Remaining(job)</span></small>
                             </div>
                         </td>

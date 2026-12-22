@@ -37,9 +37,13 @@ public static class RunFormat
 
     public static string Percent(double value) => $"{Number(value, 1)}%";
 
-    /// <summary>The bytes that are through the whole pipeline: written, but never more than were transferred.</summary>
+    /// <summary>
+    /// The bytes that are through the whole pipeline: written, but never more than were transferred. A deduplicated run counts what it has compared with the
+    /// target (<see cref="TransferJob.BytesTransferred"/>); of that it writes only what is new, so the written bytes say nothing about how far it is.
+    /// </summary>
     public static long CompletedBytes(TransferJob job) =>
-        job.BytesWritten > 0 ? Math.Min(job.BytesTransferred, job.BytesWritten) : job.BytesTransferred;
+        job.Method == BackupMethod.Deduplicated ? job.BytesTransferred
+        : job.BytesWritten > 0 ? Math.Min(job.BytesTransferred, job.BytesWritten) : job.BytesTransferred;
 
     /// <summary>How far a run is, from 0 to 100 (of its total bytes).</summary>
     public static int Progress(TransferJob job) => Share(CompletedBytes(job), job.TotalBytes);
@@ -51,11 +55,32 @@ public static class RunFormat
     public static int OverallProgress(TransferJob job, bool isCrossInstance)
     {
         if (job.State == "Completed") return 100;
+        if (job.Method == BackupMethod.Deduplicated) return Progress(job);
         var estimate = job.EstimatedStoredBytes > 0 ? job.EstimatedStoredBytes : job.TotalBytes;
         if (job.BytesWritten > 0) return Share(job.BytesWritten, estimate);
         if (isCrossInstance && job.BytesTransferred > 0) return Share(job.BytesTransferred, estimate);
         return job.BytesRead > 0 ? Share(job.BytesRead, job.EstimatedSourceBytes) : 0;
     }
+
+    /// <summary>How much of the source a deduplicated run has compared with the target.</summary>
+    public static long ComparedBytes(TransferJob job) => Math.Max(job.BytesTransferred, job.State == "Completed" ? job.SourceBytes : 0);
+
+    /// <summary>How much of it was new there. Runs that are not finished know it only from their progress.</summary>
+    public static long NewBytes(TransferJob job) => Math.Max(job.BytesWritten, job.StoredBytes);
+
+    /// <summary>The figures of a run in one line.</summary>
+    public static string Pipeline(TransferJob job)
+    {
+        if (job.Method != BackupMethod.Deduplicated) return $"Gelesen {Bytes(job.BytesRead)} · übertragen {Bytes(job.BytesTransferred)} · geschrieben {Bytes(job.BytesWritten)}";
+        if (TransferJobLogic.IsRestore(job)) return $"Wiederhergestellt {Bytes(job.BytesTransferred)}";
+        // Proxmox reads and sends on its own.
+        if (ComparedBytes(job) == 0 && job.SourceObjectKind == nameof(ObjectKind.Proxmox) && job.State != "Completed") return "Proxmox sichert selbst, die Zahlen folgen je Gast";
+        var read = job.BytesRead > 0 ? $" · gelesen {Bytes(job.BytesRead)}" : "";
+        return $"Verglichen {Bytes(ComparedBytes(job))}{read} · neu gespeichert {Bytes(NewBytes(job))}";
+    }
+
+    /// <summary>"3 Hinweise": files a run could not save as they are.</summary>
+    public static string Warnings(TransferJob job) => job.WarningCount == 1 ? "1 Hinweis" : $"{Number(job.WarningCount, 0)} Hinweise";
 
     public static int Share(long value, long total) => total <= 0 ? 0 : (int)Math.Clamp(value * 100 / total, 0, 100);
 

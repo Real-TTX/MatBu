@@ -301,6 +301,26 @@ public sealed class RunsLogicTests : IDisposable
         Assert.Equal(100, RunFormat.OverallProgress(reading, isCrossInstance: false));
     }
 
+    [Fact]
+    public void A_deduplicated_run_counts_what_it_compared_not_what_was_new()
+    {
+        // Almost nothing has changed: three quarters are done although hardly anything was written.
+        var run = Run(1, 1, "x", TransferJobLogic.Running, Now);
+        run.Method = BackupMethod.Deduplicated;
+        (run.TotalBytes, run.BytesTransferred, run.BytesRead, run.BytesWritten, run.SpeedBytesPerSecond) = (4000, 3000, 2048, 10, 100);
+        Assert.Equal(75, RunFormat.Progress(run));
+        Assert.Equal(75, RunFormat.OverallProgress(run, isCrossInstance: true));
+        Assert.Equal("10Sek", RunFormat.Remaining(run));
+        Assert.Equal("Verglichen 2,9 KiB · gelesen 2,0 KiB · neu gespeichert 10 B", RunFormat.Pipeline(run));
+
+        // A version Proxmox has sent on its own has no figures of a transfer.
+        var sent = Run(2, 0, "x", TransferJobLogic.Completed, Now);
+        sent.Method = BackupMethod.Deduplicated;
+        (sent.SourceBytes, sent.StoredBytes, sent.WarningCount) = (4096, 1024, 1);
+        Assert.Equal("Verglichen 4,0 KiB · neu gespeichert 1,0 KiB", RunFormat.Pipeline(sent));
+        Assert.Equal("1 Hinweis", RunFormat.Warnings(sent));
+    }
+
     private TransferJob Job(long id) => _store.Read().TransferJobs.Single(job => job.Id == id);
 
     private static long[] Ids(TransferJobHistory history) => history.Rows.Select(row => row.Job.Id).ToArray();

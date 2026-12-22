@@ -12,9 +12,15 @@
     var isActive = TransferJobLogic.IsActive(job.State);
     var phaseText = string.IsNullOrWhiteSpace(job.Phase) ? job.State : job.Phase;
     var progress = RunFormat.OverallProgress(job, run.IsCrossInstance);
-    var readPercent = RunFormat.Share(job.BytesRead, job.EstimatedSourceBytes);
+    // A deduplicated run compares the source with the target and writes only what is new there; its stages are shares of what it has compared.
+    var isDeduplicated = job.Method == BackupMethod.Deduplicated;
+    var isRestore = TransferJobLogic.IsRestore(job);
+    var compared = RunFormat.ComparedBytes(job);
+    var (readTotal, writeTotal) = isDeduplicated ? (compared, compared) : (job.EstimatedSourceBytes, job.EstimatedStoredBytes);
+    var written = isDeduplicated ? RunFormat.NewBytes(job) : job.BytesWritten;
+    var readPercent = RunFormat.Share(job.BytesRead, readTotal);
     var transferPercent = RunFormat.Share(job.BytesTransferred, job.EstimatedStoredBytes);
-    var writePercent = RunFormat.Share(job.BytesWritten, job.EstimatedStoredBytes);
+    var writePercent = RunFormat.Share(written, writeTotal);
 }
 
 @* data-job-detail: job-detail-live.js updates everything inside while the run is not finished and reloads the page once it ends or resumes. *@
@@ -28,6 +34,13 @@
                 <div class="mat-alert__body"><strong>Fehler.</strong> <span data-job-error>@job.Error</span></div>
             </div>
 
+            @if (job.WarningCount > 0)
+            {
+                <div class="mat-alert mat-alert--warning">
+                    @Ui.Icon("alert")
+                    <div class="mat-alert__body"><strong>@RunFormat.Warnings(job).</strong> Nicht alles ließ sich so sichern, wie es in der Quelle liegt. Welche Dateien das betrifft, steht im Ablaufprotokoll.</div>
+                </div>
+            }
             @if (job.RetentionExpired)
             {
                 <div class="mat-alert mat-alert--warning">
@@ -54,24 +67,24 @@
                             <span class="mat-mono"><span data-job-overall-speed>—</span> · <span data-job-remaining>@(isActive ? "—" : RunFormat.Remaining(job))</span></span>
                         </div>
                         <div class="mat-meter mat-meter--lg" role="progressbar" aria-label="Gesamtfortschritt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-overall-bar data-value="@progress"></div></div>
-                        <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-job-overall-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span>Ø aus geschriebenen Bytes seit Start</span></div>
+                        <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-job-overall-bytes>@(isDeduplicated ? $"{RunFormat.Bytes(compared)} / {RunFormat.Bytes(Math.Max(compared, job.TotalBytes))}" : $"{RunFormat.Bytes(job.BytesWritten)} / {RunFormat.Bytes(job.EstimatedStoredBytes)}")</span><span>@(!isDeduplicated ? "Ø aus geschriebenen Bytes seit Start" : isRestore ? "Wiederhergestellt" : "Mit dem Ziel verglichen")</span></div>
                     </div>
 
-                    <div class="matbu-stages">
+                    <div class="matbu-stages" hidden="@(isDeduplicated && isRestore)">
                         <div class="matbu-stage">
-                            <div class="mat-row mat-row--between"><span>① Lesen und Komprimieren</span><strong class="mat-mono" data-stage-read-percent>@readPercent%</strong></div>
-                            <div class="mat-meter" role="progressbar" aria-label="Lesen und Komprimieren" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@readPercent"><div class="mat-meter__fill" data-stage-read-bar data-value="@readPercent"></div></div>
-                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-read-bytes>@RunFormat.Bytes(job.BytesRead) / @RunFormat.Bytes(job.EstimatedSourceBytes)</span><span class="mat-mono" data-stage-read-speed>@RunFormat.Speed(job.ReadSpeedBytesPerSecond)</span></div>
+                            <div class="mat-row mat-row--between"><span>@(isDeduplicated ? "Davon aus der Quelle gelesen" : "① Lesen und Komprimieren")</span><strong class="mat-mono" data-stage-read-percent>@readPercent%</strong></div>
+                            <div class="mat-meter" role="progressbar" aria-label="@(isDeduplicated ? "Aus der Quelle gelesen" : "Lesen und Komprimieren")" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@readPercent"><div class="mat-meter__fill" data-stage-read-bar data-value="@readPercent"></div></div>
+                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-read-bytes>@RunFormat.Bytes(job.BytesRead) / @RunFormat.Bytes(readTotal)</span><span class="mat-mono" data-stage-read-speed>@RunFormat.Speed(job.ReadSpeedBytesPerSecond)</span></div>
                         </div>
-                        <div class="matbu-stage" data-stage-transfer hidden="@(!run.IsCrossInstance)">
+                        <div class="matbu-stage" data-stage-transfer hidden="@(!run.IsCrossInstance || isDeduplicated)">
                             <div class="mat-row mat-row--between"><span>② Überträgt</span><strong class="mat-mono" data-stage-transfer-percent>@transferPercent%</strong></div>
                             <div class="mat-meter" role="progressbar" aria-label="Überträgt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@transferPercent"><div class="mat-meter__fill" data-stage-transfer-bar data-value="@transferPercent"></div></div>
                             <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-transfer-bytes>@RunFormat.Bytes(job.BytesTransferred) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="mat-mono" data-stage-transfer-speed>@RunFormat.Speed(job.SpeedBytesPerSecond)</span></div>
                         </div>
                         <div class="matbu-stage">
-                            <div class="mat-row mat-row--between"><span>@(run.IsCrossInstance ? "③" : "②") Schreibt Ziel</span><strong class="mat-mono" data-stage-write-percent>@writePercent%</strong></div>
-                            <div class="mat-meter" role="progressbar" aria-label="Schreibt Ziel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@writePercent"><div class="mat-meter__fill" data-stage-write-bar data-value="@writePercent"></div></div>
-                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-write-bytes>@RunFormat.Bytes(job.BytesWritten) / @RunFormat.Bytes(job.EstimatedStoredBytes)</span><span class="mat-mono" data-stage-write-speed>@RunFormat.Speed(job.WriteSpeedBytesPerSecond)</span></div>
+                            <div class="mat-row mat-row--between"><span>@(isDeduplicated ? "Davon neu übertragen und gespeichert" : run.IsCrossInstance ? "③ Schreibt Ziel" : "② Schreibt Ziel")</span><strong class="mat-mono" data-stage-write-percent>@writePercent%</strong></div>
+                            <div class="mat-meter" role="progressbar" aria-label="@(isDeduplicated ? "Neu übertragen und gespeichert" : "Schreibt Ziel")" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@writePercent"><div class="mat-meter__fill" data-stage-write-bar data-value="@writePercent"></div></div>
+                            <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-stage-write-bytes>@RunFormat.Bytes(written) / @RunFormat.Bytes(writeTotal)</span><span class="mat-mono" data-stage-write-speed>@RunFormat.Speed(job.WriteSpeedBytesPerSecond)</span></div>
                         </div>
                     </div>
                 </div>
@@ -125,11 +138,19 @@
                         <dt>Methode</dt><dd>@MatBu.Services.BackupMethodPolicy.Label(job.Method)</dd>
                         <dt>Snapshot-ID</dt><dd class="mat-mono">@RunFormat.SnapshotLabel(job)</dd>
                         <dt>Quelldaten</dt><dd class="mat-mono" data-job-source>@RunFormat.Bytes(job.SourceBytes)</dd>
-                        <dt>Gespeichert</dt><dd class="mat-mono" data-job-stored>@RunFormat.Bytes(job.StoredBytes)</dd>
-                        <dt>Kompression</dt><dd>@RunFormat.CompressionName(job.Compression) <small class="mat-muted">· @(job.SourceBytes > 0 ? $"{RunFormat.CompressionRate(job)} der Quelldaten" : "Keine Messdaten")</small></dd>
-                        <dt>Geschätzte Endgröße</dt><dd class="mat-mono" data-job-estimated>@RunFormat.Bytes(job.EstimatedStoredBytes)</dd>
-                        <dt>Wiederverwendet</dt><dd class="mat-mono">@RunFormat.Bytes(job.ReusedBytes)</dd>
-                        <dt>Effizienzquote</dt><dd><span class="mat-mono">@RunFormat.Efficiency(job)</span> <small class="mat-muted">· Anteil wiederverwendeter Quelldaten</small></dd>
+                        @if (isDeduplicated && !isRestore)
+                        {
+                            <dt>Neu gespeichert</dt><dd class="mat-mono" data-job-stored>@RunFormat.Bytes(job.StoredBytes)</dd>
+                            <dt>Schon vorhanden</dt><dd><span class="mat-mono">@RunFormat.Bytes(job.ReusedBytes)</span> <small class="mat-muted">· @RunFormat.Efficiency(job) der Quelldaten</small></dd>
+                        }
+                        @if (!isDeduplicated)
+                        {
+                            <dt>Gespeichert</dt><dd class="mat-mono" data-job-stored>@RunFormat.Bytes(job.StoredBytes)</dd>
+                            <dt>Kompression</dt><dd>@RunFormat.CompressionName(job.Compression) <small class="mat-muted">· @(job.SourceBytes > 0 ? $"{RunFormat.CompressionRate(job)} der Quelldaten" : "Keine Messdaten")</small></dd>
+                            <dt>Geschätzte Endgröße</dt><dd class="mat-mono" data-job-estimated>@RunFormat.Bytes(job.EstimatedStoredBytes)</dd>
+                            <dt>Wiederverwendet</dt><dd class="mat-mono">@RunFormat.Bytes(job.ReusedBytes)</dd>
+                            <dt>Effizienzquote</dt><dd><span class="mat-mono">@RunFormat.Efficiency(job)</span> <small class="mat-muted">· Anteil wiederverwendeter Quelldaten</small></dd>
+                        }
                     </dl>
                 </div>
             </section>

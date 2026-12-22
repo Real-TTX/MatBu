@@ -111,7 +111,8 @@ public sealed partial class SecondaryConnectionWorker
             var sendSpeed = (long)(Math.Max(0, now.Sent - before.Sent) / seconds);
             var value = now.Value with
             {
-                SpeedBytesPerSecond = sendSpeed,
+                // What is compared decides how long it still takes, not what is sent.
+                SpeedBytesPerSecond = (long)(Math.Max(0, now.Value.BytesTransferred - before.Value.BytesTransferred) / seconds),
                 WriteSpeedBytesPerSecond = sendSpeed,
                 ReadSpeedBytesPerSecond = (long)(Math.Max(0, now.Value.BytesRead - before.Value.BytesRead) / seconds)
             };

@@ -93,7 +93,7 @@ public class RepositoryModel : AppPageModel
         }
         if (saved.Secret is not null) await ShowSecretAsync(saved.Id, saved.Secret, cancellationToken);
         else TempData["Message"] = "Zugang gespeichert.";
-        return RedirectToPage(new { id = Id });
+        return RedirectToPage(null, null, new { id = Id }, "proxmox");
     }
 
     public async Task<IActionResult> OnPostRenewAccess(long accessId, CancellationToken cancellationToken)
@@ -102,7 +102,7 @@ public class RepositoryModel : AppPageModel
         var secret = "";
         if (!TryRun(() => secret = RepositoryLogic.RenewSecret(Biz, Id, accessId))) return Done(false, "");
         await ShowSecretAsync(accessId, secret, cancellationToken);
-        return RedirectToPage(new { id = Id });
+        return RedirectToPage(null, null, new { id = Id }, "proxmox");
     }
 
     public IActionResult OnPostDeleteAccess(long accessId) => Do(() => RepositoryLogic.DeleteAccess(Biz, Id, accessId), "Zugang gelöscht. Seine Versionen bleiben erhalten.");

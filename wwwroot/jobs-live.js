@@ -51,7 +51,17 @@
     if (hours > 0) return `${hours}Std ${minutes}Min`;
     return minutes > 0 ? `${minutes}Min ${seconds}Sek` : `${seconds}Sek`;
   };
-  const completedBytes = job => job.bytesWritten > 0 ? Math.min(job.bytesTransferred, job.bytesWritten) : job.bytesTransferred;
+  // A deduplicated run compares the source with the target and writes only what is new there (Logic/RunFormat.cs).
+  const isDeduplicated = job => job.method === 'Deduplicated';
+  const comparedBytes = job => Math.max(job.bytesTransferred || 0, job.state === 'Completed' ? job.sourceBytes || 0 : 0);
+  const newBytes = job => Math.max(job.bytesWritten || 0, job.storedBytes || 0);
+  const pipeline = job => {
+    if (!isDeduplicated(job)) return `Gelesen ${formatBytes(job.bytesRead)} · übertragen ${formatBytes(job.bytesTransferred)} · geschrieben ${formatBytes(job.bytesWritten)}`;
+    if ((job.sourceObjectKind || '').toLowerCase() === 'backupversion') return `Wiederhergestellt ${formatBytes(job.bytesTransferred)}`;
+    if (comparedBytes(job) === 0 && job.sourceObjectKind === 'Proxmox' && job.state !== 'Completed') return 'Proxmox sichert selbst, die Zahlen folgen je Gast';
+    return `Verglichen ${formatBytes(comparedBytes(job))}${job.bytesRead > 0 ? ` · gelesen ${formatBytes(job.bytesRead)}` : ''} · neu gespeichert ${formatBytes(newBytes(job))}`;
+  };
+  const completedBytes = job => isDeduplicated(job) ? job.bytesTransferred : job.bytesWritten > 0 ? Math.min(job.bytesTransferred, job.bytesWritten) : job.bytesTransferred;
   const share = (value, total) => total > 0 ? Math.min(100, Math.max(0, Math.floor(value * 100 / total))) : 0;
   const formatRemaining = job => {
     if (job.state === 'Fehler' || job.state === 'Failed') return 'Fehlgeschlagen';
@@ -102,7 +112,7 @@
         : `${progress}% (${formatBytes(completedBytes(job))} / ${formatBytes(job.totalBytes)})`;
     }
     set('[data-job-speed]', formatSpeed(job.speedBytesPerSecond));
-    set('[data-job-pipeline]', `Gelesen ${formatBytes(job.bytesRead)} · übertragen ${formatBytes(job.bytesTransferred)} · geschrieben ${formatBytes(job.bytesWritten)}`);
+    set('[data-job-pipeline]', pipeline(job));
     set('[data-job-rates]', `Lesen ${formatSpeed(job.readSpeedBytesPerSecond)} · Schreiben ${formatSpeed(job.writeSpeedBytesPerSecond)}`);
     set('[data-job-remaining]', formatRemaining(job));
     set('[data-job-sizes]', `Quelle ${formatBytes(job.sourceBytes)} · gespeichert ${formatBytes(job.storedBytes)}`);
@@ -115,6 +125,11 @@
       state.className = `mat-pill ${statePill(job.state)}`.trim();
     }
     row.dataset.jobStatus = job.state;
+    const warnings = row.querySelector('[data-job-warnings]');
+    if (warnings) {
+      warnings.textContent = job.warningCount === 1 ? '1 Hinweis' : `${number(job.warningCount || 0, 0)} Hinweise`;
+      warnings.hidden = !job.warningCount;
+    }
 
     const phase = row.querySelector('[data-job-phase]');
     if (phase) {

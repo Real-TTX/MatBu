@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using MailKit.Net.Smtp;
+using MatBu.Logic;
 using MatBu.Models;
 using Microsoft.AspNetCore.DataProtection;
 using MimeKit;
@@ -160,7 +161,7 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, Ma
     {
         var successful = job.State == "Completed";
         var subject = $"MatBu · {(successful ? "Erfolgreich" : "Fehlgeschlagen")} · {job.TaskName}";
-        var body = $"Job #{job.Id}: {job.TaskName}\nStatus: {job.State}\nRoute: {job.SourceInstanceName} / {job.SourceObjectName} → {job.TargetInstanceName} / {job.TargetObjectName}\nÜbertragen: {job.BytesTransferred:N0} Bytes\nZiel: {job.ResolvedDestination}\nFehler: {job.Error}\nZeitpunkt: {job.UpdateDate:O}";
+        var body = $"Job #{job.Id}: {job.TaskName}\nStatus: {job.State}\nRoute: {job.SourceInstanceName} / {job.SourceObjectName} → {job.TargetInstanceName} / {job.TargetObjectName}\n{RunFormat.Pipeline(job)}\n{(job.WarningCount > 0 ? $"{RunFormat.Warnings(job)}, siehe Ablaufprotokoll\n" : "")}Ziel: {job.ResolvedDestination}\nFehler: {job.Error}\nZeitpunkt: {job.UpdateDate:O}";
         return SendEmailAsync(settings, subject, body, cancellationToken);
     }
 
@@ -203,7 +204,7 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, Ma
     {
         source = "MatBu",
         eventType = job.State == "Completed" ? "JobSucceeded" : "JobFailed",
-        job = new { job.Id, job.TaskId, job.TaskName, job.State, job.Attempt, job.BytesTransferred, job.TotalBytes, job.SourceBytes, job.StoredBytes, job.Error },
+        job = new { job.Id, job.TaskId, job.TaskName, job.State, job.Attempt, job.BytesTransferred, job.TotalBytes, job.SourceBytes, job.StoredBytes, job.WarningCount, job.Error },
         route = new { sourceInstance = job.SourceInstanceName, sourceObject = job.SourceObjectName, targetInstance = job.TargetInstanceName, targetObject = job.TargetObjectName, destination = job.ResolvedDestination },
         timestamp = job.UpdateDate
     };
