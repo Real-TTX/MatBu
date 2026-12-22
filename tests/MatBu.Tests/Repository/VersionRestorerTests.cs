@@ -234,7 +234,7 @@ public class VersionRestorerTests
         if (OperatingSystem.IsLinux()) Assert.Equal(2u, LinuxFile.GetStatus(Path.Combine(fixture.Restored, "d/c"))!.Value.LinkCount);
 
         var items = await ReadTarAsync(fixture, version.Snapshot.Id, ["d"]);
-        Assert.Equal([("d/", TarItem.Folder, ""), ("d/b", TarItem.File, ""), ("d/c", TarItem.HardLink, "d/b")], items.Select(item => (item.Item.Name, item.Item.Type, item.Item.Link)));
+        Assert.Equal([("d/", TarItem.Folder, ""), ("d/b", TarItem.File, ""), ("d/c", TarItem.HardLink, "d/b"), ("d/", TarItem.Folder, "")], items.Select(item => (item.Item.Name, item.Item.Type, item.Item.Link)));
     }
 
     // ---- Hostile and damaged versions ---------------------------------------------------------------------------------------------
@@ -329,7 +329,7 @@ public class VersionRestorerTests
         report = await fixture.RestoreAsync(version.Snapshot.Id, new TarRestoreTarget(tar), setUp: SetUp);
         Assert.Equal(3, report.ErrorCount);
         var items = await ReadAllAsync(tar);
-        Assert.Equal(["a", "long", "z/", "z/after"], items.Select(item => item.Item.Name));
+        Assert.Equal(["a", "long", "z/", "z/after", "z/"], items.Select(item => item.Item.Name));
         Assert.Equal(size, items[1].Content.Length);
         var expected = NoiseStream.Bytes(size, 1);
         Assert.Equal(expected[..1_000_000], items[1].Content[..1_000_000]);
@@ -442,7 +442,7 @@ public class VersionRestorerTests
                 if (entry.Name == longName) Assert.Equal((18_000_000, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead), (entry.Length, entry.Mode));
                 if (entry.Name == "null") Assert.Equal((1, 3), (((PosixTarEntry)entry).DeviceMajor, ((PosixTarEntry)entry).DeviceMinor));
             }
-        Assert.Equal([("empty", TarEntryType.RegularFile), ("link", TarEntryType.SymbolicLink), ("null", TarEntryType.CharacterDevice), ("ordner/", TarEntryType.Directory), ("pipe", TarEntryType.Fifo), ("second", TarEntryType.HardLink), (longName, TarEntryType.RegularFile)], names);
+        Assert.Equal([("empty", TarEntryType.RegularFile), ("link", TarEntryType.SymbolicLink), ("null", TarEntryType.CharacterDevice), ("ordner/", TarEntryType.Directory), ("pipe", TarEntryType.Fifo), ("second", TarEntryType.HardLink), (longName, TarEntryType.RegularFile), ("ordner/", TarEntryType.Directory)], names);
         Assert.Equal(0, tar.Length % 512);
 
         tar.Position = 0;

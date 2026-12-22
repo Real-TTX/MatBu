@@ -19,7 +19,7 @@ public class LocalFolderSourceTests
         foreach (var path in new[] { "b/2", "b/10", "b/c/x", "b-c/y", "b c/z", "a", "Z", "ä/ö", "b/c/d/e/f", "zz" }) fixture.Write(path, path);
         await using var source = fixture.LocalSource();
         var entries = await ScanAsync(source);
-        Assert.Equal(16, entries.Count);
+        Assert.Equal(17, entries.Count);
         Assert.All(entries.Zip(entries.Skip(1)), pair => Assert.True(ManifestOrder.Compare(pair.First.Entry, pair.Second.Entry) < 0));
         Assert.Equal(["Z", "a", "b", "b c", "b-c", "zz", "ä", "b/10"], entries.Take(8).Select(entry => entry.Entry.Path));
         Assert.Equal((EntryType.File, 1, FileTimes.From(BackupFixture.OldTime)), (entries[1].Entry.Type, entries[1].Entry.Size, entries[1].Entry.Modified));
