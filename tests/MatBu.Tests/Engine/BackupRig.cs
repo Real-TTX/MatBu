@@ -51,6 +51,7 @@ internal sealed class BackupRig : IDisposable
 
     public async Task<TransferJob> RunAsync()
     {
+        Get<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
         await Get<BackupTaskExecutor>().ExecuteAsync(Task, CancellationToken.None);
         return Store.ReadOverview().TransferJobs.OrderByDescending(job => job.Id).First();
     }

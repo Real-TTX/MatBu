@@ -33,6 +33,10 @@ public static class SourceSelection
         return result.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    /// <summary>For a run whose selection matches nothing (renamed or emptied folders): it must not end as a backup.</summary>
+    public static InvalidDataException NothingFound(IReadOnlyList<string> selectedPaths) =>
+        new($"Die Auswahl des Jobs ({string.Join(", ", selectedPaths.Take(5))}{(selectedPaths.Count > 5 ? ", …" : "")}) enthält keine einzige Datei. Es wurde nichts gesichert; bitte die Auswahl prüfen.");
+
     public static bool Includes(string relativePath, IReadOnlyList<string> selectedPaths)
     {
         if (selectedPaths.Count == 0) return true;

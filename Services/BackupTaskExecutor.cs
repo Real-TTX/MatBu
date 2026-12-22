@@ -367,6 +367,8 @@ public sealed class BackupTaskExecutor(
         }
 
         var manifest = preparation.Manifest;
+        // The scan checks this itself; a Secondary with an older version of MatBu does not.
+        if (selectedPaths.Count > 0 && manifest.Files.Count == 0) throw SourceSelection.NothingFound(selectedPaths);
         MarkJob(job.Id, "Running", manifest.StoredBytes, manifest.TotalBytes, preparation.WorkingDirectory, speed: 0);
         AppendStep(
             job.Id,

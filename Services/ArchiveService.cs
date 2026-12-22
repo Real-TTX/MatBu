@@ -115,27 +115,29 @@ public sealed class ArchiveService(IHostEnvironment environment, SmbClientServic
             storedCounter = new CountingWriteStream(file, () => Report(), BeforeStoredWrite, storedHash);
             await using var compressor = CreateCompressionStream(storedCounter, compression);
             sourceCounter = new CountingWriteStream(compressor, () => Report());
+            var content = selection.Count > 0 ? new TarFileProbe(sourceCounter) : (Stream)sourceCounter;
 
             if (source.Kind == ObjectKind.LocalFolder)
             {
                 if (!Directory.Exists(source.Location)) throw new DirectoryNotFoundException($"Quellordner wurde nicht gefunden: {source.Location}");
-                await Task.Run(() => CreateLocalTar(source.Location, sourceCounter, selection, cancellationToken), cancellationToken);
+                await Task.Run(() => CreateLocalTar(source.Location, content, selection, cancellationToken), cancellationToken);
             }
             else if (source.Kind == ObjectKind.Smb)
             {
-                await smbClient.CreateArchiveAsync(source.Location, credential, sourceCounter, cancellationToken, selection);
+                await smbClient.CreateArchiveAsync(source.Location, credential, content, cancellationToken, selection);
             }
             else if (source.Kind == ObjectKind.DockerVolume)
             {
-                await CreateDockerVolumeArchiveAsync(source.Location, sourceCounter, selection, cancellationToken);
+                await CreateDockerVolumeArchiveAsync(source.Location, content, selection, cancellationToken);
             }
             else if (source.Kind == ObjectKind.Proxmox)
             {
                 var backupFiles = await proxmox.CreateBackupFilesAsync(source.Location, credential?.Username, credential?.Password, selection, cancellationToken);
-                try { await WriteFilesTarAsync(backupFiles, sourceCounter, cancellationToken); }
+                try { await WriteFilesTarAsync(backupFiles, content, cancellationToken); }
                 finally { ProxmoxService.CleanupBackupFiles(backupFiles); }
             }
             else throw new InvalidOperationException($"Der Object-Typ {source.Kind} kann derzeit nicht als Quelle archiviert werden.");
+            if (content is TarFileProbe { HasFile: false }) throw SourceSelection.NothingFound(selection);
 
             await sourceCounter.FlushAsync(cancellationToken);
             var sourceBytes = sourceCounter.BytesWritten;
