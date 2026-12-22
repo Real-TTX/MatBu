@@ -48,4 +48,12 @@ public static class RepositoryRules
             job.UpdateDate = now;
         }
     }
+
+    /// <summary>The other way round: these are in the repository after all, so they appear in the lists again. The caller sets their state.</summary>
+    public static void MarkPresent(AppData data, IReadOnlyList<BackupSnapshot> snapshots, DateTimeOffset now)
+    {
+        foreach (var snapshot in snapshots) (snapshot.State, snapshot.UpdateDate) = ("Completed", now);
+        var jobs = snapshots.Select(item => item.TransferJobId).ToHashSet();
+        foreach (var job in data.TransferJobs.Where(item => jobs.Contains(item.Id) && item.RetentionExpired)) (job.RetentionExpired, job.UpdateDate) = (false, now);
+    }
 }

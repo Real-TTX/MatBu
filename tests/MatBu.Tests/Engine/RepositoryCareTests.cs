@@ -227,6 +227,30 @@ public sealed class RepositoryCareTests
     }
 
     [Fact]
+    public async Task A_version_that_counts_as_deleted_but_is_still_there_is_shown_and_can_be_deleted()
+    {
+        using var rig = CreateRig();
+        var first = await rig.RunSuccessfullyAsync();
+        await rig.RunSuccessfullyAsync();
+        var biz = BizOf(rig);
+        RepositoryLogic.CheckNow(biz, 2);
+        await SettledAsync(biz);
+        var token = rig.Store.Query(data => data.BackupSnapshots.First(item => item.TransferJobId == first.Id).Token);
+        rig.Store.Update(data => RepositoryRules.MarkDeleted(data, [token], DateTimeOffset.UtcNow));
+        Assert.Single(RepositoryLogic.Get(biz, 2)!.Groups.Single().Versions);
+
+        RepositoryLogic.CheckNow(biz, 2);
+        var version = Assert.Single((await SettledAsync(biz)).Groups.Single().Versions, item => item.Id == token);
+        Assert.Equal((first.Id, false), (version.JobId, version.IsDamaged));
+        Assert.False(rig.Store.FindJob(first.Id)!.RetentionExpired);
+
+        await RepositoryLogic.DeleteVersionAsync(biz, 2, token, CancellationToken.None);
+        RepositoryLogic.CheckNow(biz, 2);
+        Assert.DoesNotContain((await SettledAsync(biz)).Groups.Single().Versions, item => item.Id == token);
+        Assert.Equal(1, RepositoryLogic.Get(biz, 2)!.Record!.VersionCount);
+    }
+
+    [Fact]
     public async Task After_the_folder_was_deleted_on_purpose_MatBu_starts_anew_only_when_told()
     {
         using var rig = CreateRig();
