@@ -22,7 +22,7 @@ internal sealed class SessionBridge(ReceiverContext context, string socketPath)
     private static readonly TimeSpan KeyPatience = TimeSpan.FromSeconds(10);
 
     private readonly ConcurrentDictionary<string, ReceiverSession> _expected = [];
-    private readonly ConcurrentDictionary<ReceiverSession, bool> _running = [];
+    private readonly ConcurrentDictionary<ReceiverSession, string> _running = [];
     private volatile bool _isClosing;
 
     public string SocketPath => socketPath;
@@ -51,9 +51,9 @@ internal sealed class SessionBridge(ReceiverContext context, string socketPath)
     }
 
     /// <summary>Switches the connection over and carries its bytes until one side ends it; then the other ends as well.</summary>
-    public async Task RunAsync(HttpContext http, IHttpUpgradeFeature upgrade, string protocol, ReceiverSession session)
+    public async Task RunAsync(HttpContext http, IHttpUpgradeFeature upgrade, string protocol, ReceiverSession session, string datastore)
     {
-        _running[session] = true;
+        _running[session] = datastore;
         try
         {
             if (_isClosing) throw new ReceiverException("MatBu wird gerade beendet.", status: StatusCodes.Status503ServiceUnavailable);
@@ -97,6 +97,12 @@ internal sealed class SessionBridge(ReceiverContext context, string socketPath)
             for (int read; (read = await from.ReadAsync(buffer, cancellationToken)) > 0;) await to.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    public void Abort(string datastore, string reason)
+    {
+        foreach (var (session, used) in _running)
+            if (used == datastore) session.Abort(reason);
     }
 
     /// <summary>Ends every session at once and lets no new one begin.</summary>

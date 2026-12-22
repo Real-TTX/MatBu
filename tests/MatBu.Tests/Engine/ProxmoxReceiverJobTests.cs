@@ -229,6 +229,93 @@ public sealed class ProxmoxReceiverJobTests
         Assert.Equal([101, 102, 101, 102], proxmox.Started);
     }
 
+    [Fact]
+    public async Task A_job_that_is_cancelled_leaves_no_second_run_behind()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        // The test plays the QEMU of this guest: it is still sending.
+        proxmox.Exits[101] = null;
+        using var cancel = new CancellationTokenSource();
+        var run = rig.OnPrimary<BackupTaskExecutor>().ExecuteAsync(rig.Task, cancel.Token);
+        await UntilAsync(() => proxmox.Started.Contains(101));
+        var (port, fingerprint) = proxmox.Receiver();
+        var client = await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", "vm", "101", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), $"matbu@pbs!{Name}:{Secret}", Name);
+        await client.SendFileAsync("qemu-server.conf.blob", "name: x"u8.ToArray());
+
+        var job = rig.Store.ReadOverview().TransferJobs.Single();
+        rig.Store.UpdateJob(job.Id, item => item.CancelRequested = true);
+        cancel.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        await client.DisposeAsync();
+        Assert.Equal([101], proxmox.Stopped);
+
+        // The next backup is reported after the one that was stopped, and it is none of the business of that job.
+        await proxmox.SendToReceiverAsync("lxc", 102);
+        await UntilAsync(() => rig.Store.ReadOverview().TransferJobs.Any(item => item.TaskName.Contains("Container 102")));
+        Assert.Equal(["Abgebrochen", "Completed"], rig.Store.ReadOverview().TransferJobs.OrderBy(item => item.Id).Select(item => item.State));
+    }
+
+    [Fact]
+    public async Task A_Secondary_that_starts_without_its_settings_gets_them_again()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 2);
+        await using var _ = proxmox;
+        using var __ = rig;
+        var before = proxmox.Receiver();
+
+        // MatBu there is started anew, and its data folder is empty.
+        await rig.OnSecondary<ProxmoxReceiverHost>().StopAsync(CancellationToken.None);
+        await rig.OnSecondary<SecondaryRepositoryWorker>().StopAsync(CancellationToken.None);
+        Directory.Delete(Path.Combine(rig.SecondaryData, "proxmox-receiver"), recursive: true);
+        await rig.OnSecondary<ProxmoxReceiverHost>().StartAsync(CancellationToken.None);
+        await rig.OnSecondary<SecondaryRepositoryWorker>().StartAsync(CancellationToken.None);
+
+        await UntilAsync(() =>
+        {
+            rig.OnPrimary<ProxmoxAccessWorker>().Wake();
+            return proxmox.Receiver() != before;
+        }, () => "The Primary did not send the accesses again.");
+        Assert.NotEqual(before.Fingerprint, proxmox.Receiver().Fingerprint);
+        await proxmox.SendToReceiverAsync("qemu", 101);
+    }
+
+    [Fact]
+    public async Task A_new_token_ends_what_is_open_with_the_old_one_and_nothing_else()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        var biz = new Biz(rig.Store, new AppUser { Id = 7, UserName = "test", Role = UserRole.Operator }, rig.OnPrimary<IServiceProvider>());
+        rig.Store.Update(data => data.Objects.First(item => item.Id == 2).Direction = ObjectDirection.Target);
+        var (_, otherSecret) = RepositoryLogic.SaveAccess(biz, 2, null, new ProxmoxAccessInput("pve-werk", true, "30 Tage", 3, 0, null));
+        var (port, fingerprint) = proxmox.Receiver();
+        var other = await OpenOtherAsync();
+        await using var old = await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", "vm", "101", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), $"matbu@pbs!{Name}:{Secret}", Name);
+        await old.SendFileAsync("qemu-server.conf.blob", "name: x"u8.ToArray());
+
+        RepositoryLogic.RenewSecret(biz, 2, 1);
+        await UntilAsync(() => rig.Store.ReadOverview().TransferJobs.Any(job => job.State == "Fehler"), () => "The backup with the old token goes on.");
+        Assert.Contains("geändert", rig.Store.ReadOverview().TransferJobs.Single().Error);
+        await Assert.ThrowsAnyAsync<Exception>(() => old.SendFileAsync("fw.conf.blob", "x"u8.ToArray()));
+
+        await using (other)
+        {
+            await other.SendFileAsync("qemu-server.conf.blob", "name: y"u8.ToArray());
+            await other.FinishAsync();
+        }
+        await UntilAsync(() => rig.Store.ReadOverview().TransferJobs.Any(job => job.State == "Completed" && job.TaskName.StartsWith("pve-werk")));
+
+        // The new access is brought to the receiver in the background.
+        async Task<ProxmoxReceiver.ProxmoxTestClient> OpenOtherAsync()
+        {
+            for (var end = DateTime.UtcNow.AddSeconds(30); ; await Task.Delay(50))
+                try { return await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", "vm", "200", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), $"matbu@pbs!pve-werk:{otherSecret}", "pve-werk"); }
+                catch (ProxmoxReceiver.RefusedException) when (DateTime.UtcNow < end) { }
+        }
+    }
+
     private static BackupTask TaskOf(SecondaryRig rig) => rig.Store.Query(data => data.Tasks.First());
 
     [Theory]

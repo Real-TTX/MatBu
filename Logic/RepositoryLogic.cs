@@ -25,7 +25,7 @@ public sealed record ProxmoxAccessRow(ProxmoxAccess Access, string? CopyTargetNa
     public string StorageName => "matbu-" + Access.Name;
 
     public string CommandFor(string server, string? secret) =>
-        $"pvesm add pbs {StorageName} --server {server} --port {Access.ReceiverPort} --datastore {Access.Name} --username '{Access.TokenId}' --password '{secret ?? "<Token>"}' --fingerprint {Access.ReceiverFingerprint} --content backup --prune-backups keep-all=1";
+        $"pvesm add pbs {StorageName} --server {server} --port {Access.ReceiverPort} --datastore {Access.Name} --username '{Access.TokenId}' --password '{secret ?? "<Token>"}' --fingerprint '{Access.ReceiverFingerprint}' --content backup --prune-backups keep-all=1";
 }
 
 /// <summary>The page of a repository: its state, its versions, the accesses for Proxmox and the jobs whose old versions are held.</summary>
