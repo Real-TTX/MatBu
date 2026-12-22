@@ -326,7 +326,7 @@ internal sealed class RepositoryIndex : IDisposable
         {
             using var command = Command("""
                 INSERT INTO snapshot(id,file,grp,run,created,info,document,packs,state) VALUES($id,$file,$grp,$run,$created,$info,$document,$packs,$state)
-                ON CONFLICT(id) DO UPDATE SET file=excluded.file, info=excluded.info, document=excluded.document, packs=excluded.packs, state=excluded.state;
+                ON CONFLICT(id) DO UPDATE SET file=excluded.file, grp=excluded.grp, run=excluded.run, created=excluded.created, info=excluded.info, document=excluded.document, packs=excluded.packs, state=excluded.state;
                 """, null, ("$id", info.Id), ("$file", fileName), ("$grp", info.Group), ("$run", info.RunId), ("$created", info.CreatedUtc.ToUnixTimeMilliseconds()),
                 ("$info", RepositoryJson.ToBytes(info)), ("$document", file), ("$packs", PackNumbers(packs)), ("$state", (int)state));
             command.ExecuteNonQuery();

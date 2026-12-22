@@ -16,6 +16,8 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
     // A thirtieth of the packs is read again every day; packs that were never checked come first.
     private const int CheckPart = 30;
     private const int AtTheSameTime = 3;
+    // The other site may be away for some hours; after that somebody should hear about it.
+    private const int CopyFailuresUntilAlarm = 6;
     private static readonly TimeSpan CareInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan RetryInterval = TimeSpan.FromHours(1);
     private readonly ConcurrentDictionary<long, bool> _woken = new();
@@ -197,16 +199,26 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
 
     private async Task CopyAsync(BackupObject source, CancellationToken cancellationToken)
     {
+        // Nothing was ever saved here.
+        if (!IsKnown(source.Id)) return;
+        var error = "";
         try { await CopyGroupsAsync(source, cancellationToken); }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
+            error = ex.Message;
             // Unless a run that has ended meanwhile asks for it earlier.
             _copyFrom.TryAdd(source.Id, DateTimeOffset.UtcNow + RetryInterval);
             logger.LogWarning(ex, "The versions of object {Object} ({Name}) could not be copied; trying again in an hour", source.Id, source.Name);
-            Save(source.Id, record => (record.State, record.Message) = ("Fehler", ex.Message));
         }
         finally { _copying.TryRemove(source.Id, out _); }
+        store.Update(data =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var record = FindOrAdd(data, source.Id, now);
+            (record.CopyError, record.CopyFailures) = (error, error.Length == 0 ? 0 : record.CopyFailures + 1);
+            if (record.CopyFailures == CopyFailuresUntilAlarm) data.TransferJobs.Add(NewAlarm(store.NextId(data.TransferJobs.Select(item => item.Id)), "Zweite Kopie", source, error, now));
+        });
     }
 
     private async Task CopyGroupsAsync(BackupObject source, CancellationToken cancellationToken)
@@ -297,21 +309,21 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             ProxmoxRuns.Collect(data, store, target, versions, status.Id, now, atOnce: import);
             if (import) imported = RepositoryImport.Add(data, store, target, versions, status.Id, now);
 
-            if (status.DamagedSnapshots > damagedBefore) data.TransferJobs.Add(NewAlarm(store.NextId(data.TransferJobs.Select(item => item.Id)), target, record.Message, now));
+            if (status.DamagedSnapshots > damagedBefore) data.TransferJobs.Add(NewAlarm(store.NextId(data.TransferJobs.Select(item => item.Id)), "Repository-Prüfung", target, record.Message, now));
         });
         return imported;
     }
 
-    /// <summary>Damage appears in the history like a failed run, and so goes out through the notifications.</summary>
-    private static TransferJob NewAlarm(long id, BackupObject target, string message, DateTimeOffset now) => new()
+    /// <summary>Such a thing appears in the history like a failed run, and so goes out through the notifications.</summary>
+    private static TransferJob NewAlarm(long id, string what, BackupObject target, string message, DateTimeOffset now) => new()
     {
         Id = id,
-        TaskName = $"Repository-Prüfung · {target.Name}",
+        TaskName = $"{what} · {target.Name}",
         TransferId = Guid.NewGuid().ToString("N"),
         State = "Fehler",
         Phase = JobPhase.Failed,
         Method = BackupMethod.Deduplicated,
-        SourceObjectName = "Repository-Prüfung",
+        SourceObjectName = what,
         SourceObjectKind = "Repository",
         TargetObjectId = target.Id,
         TargetObjectName = target.Name,

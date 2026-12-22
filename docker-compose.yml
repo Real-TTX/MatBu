@@ -9,8 +9,9 @@ services:
     restart: unless-stopped
     ports:
       - "9293:9293"
-      # Hierher sichert Proxmox VE (Seite „Repository“ eines Ziels → Zugang für Proxmox). Offen ist der Port erst, wenn es einen Zugang gibt.
-      - "8007:8007"
+      # Soll Proxmox VE hierher sichern (Seite „Repository“ eines Ziels → Zugang für Proxmox), diese Zeile einschalten. Aus ist sie, weil ein
+      # Proxmox Backup Server oder ein zweites MatBu auf demselben Rechner denselben Port belegt und MatBu dann gar nicht startet.
+      # - "8007:8007"
     volumes:
       - web-data:/data
       # Docker-Volumes dieses Hosts sichern (und Container für konsistente Backups pausieren).

@@ -641,6 +641,73 @@ public sealed class RepositoryEngineTests
         var states = (await fixture.VersionsAsync()).ToDictionary(item => item.Id, item => item.State);
         Assert.Equal((SnapshotState.Ok, SnapshotState.Damaged), (states[first.Id], states[second.Id]));
         AssertSame(Files(1), await fixture.ReadAsync(first.Id));
+
+        // Another day the target delivers it after all.
+        storage.Unreadable = null;
+        fixture.Clock.Advance(TimeSpan.FromHours(2));
+        Assert.All(await fixture.VersionsAsync("task/a"), item => Assert.Equal(SnapshotState.Ok, item.State));
+        AssertSame(Files(2), await fixture.ReadAsync(second.Id));
+    }
+
+    [Fact]
+    public async Task A_pack_that_cannot_be_read_at_all_stays_where_it_is_when_the_index_is_lost()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner) { Unreadable = storage?.Unreadable });
+        var version = await fixture.SaveAsync(Files());
+        var pack = fixture.PackFiles().MaxBy(path => new FileInfo(path).Length)!;
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+        storage.Unreadable = Path.GetFileName(pack);
+        await fixture.OpenAsync();
+        Assert.Equal(SnapshotState.Damaged, Assert.Single(await fixture.VersionsAsync()).State);
+        Assert.True(File.Exists(pack));
+
+        storage.Unreadable = null;
+        await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 30 });
+        Assert.Equal(SnapshotState.Ok, Assert.Single(await fixture.VersionsAsync()).State);
+        AssertSame(Files(), await fixture.ReadAsync(version.Id));
+    }
+
+    [Fact]
+    public async Task Nothing_is_written_into_the_empty_folder_a_share_leaves_that_is_no_longer_mounted()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        await fixture.SaveAsync(Files(1));
+        var root = fixture.Engine.Location;
+        Directory.Move(root, root + "-elsewhere");
+        Directory.CreateDirectory(root);
+        var storage = new LocalRepositoryStorage(Path.GetDirectoryName(root)!, Path.GetFileName(root));
+        byte[] content = [1, 2, 3];
+        var error = await Assert.ThrowsAsync<IOException>(() => storage.WriteAsync("packs/ab/x.pack", [content], ChunkId.Of(content), "trash/x", default));
+        // The run waits for the share instead of ending.
+        Assert.True(storage.IsTransient(error));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+        Directory.Delete(root);
+        Directory.Move(root + "-elsewhere", root);
+        await storage.WriteAsync("packs/ab/x.pack", [content], ChunkId.Of(content), "trash/x", default);
+    }
+
+    [Fact]
+    public async Task A_pack_that_was_only_partly_read_in_is_complete_again_after_a_check()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var version = await fixture.SaveAsync(Files());
+        var pack = fixture.PackFiles().MaxBy(path => new FileInfo(path).Length)!;
+        var good = await File.ReadAllBytesAsync(pack);
+        var bad = (byte[])good.Clone();
+        bad.AsSpan(bad.Length / 2).Clear();
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+        await File.WriteAllBytesAsync(pack, bad);
+        await fixture.OpenAsync();
+        Assert.Equal(SnapshotState.Damaged, Assert.Single(await fixture.VersionsAsync()).State);
+
+        // The file system of the NAS has repaired it.
+        await File.WriteAllBytesAsync(pack, good);
+        await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 });
+        Assert.Equal(SnapshotState.Ok, Assert.Single(await fixture.VersionsAsync()).State);
+        AssertSame(Files(), await fixture.ReadAsync(version.Id));
     }
 
     [Fact]

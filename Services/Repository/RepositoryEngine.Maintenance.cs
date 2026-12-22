@@ -26,6 +26,11 @@ public sealed partial class RepositoryEngine
         try
         {
             if (!_options.ReadOnly) await EnsureOwnerAsync(cancellationToken);
+            if (request.CheckPart > 0 && _unreadablePacks.Count > 0)
+            {
+                _unreadablePacks.Clear();
+                await ReconcileAsync(cancellationToken);
+            }
             await ReconcileIfOldAsync(cancellationToken);
             if (!_options.ReadOnly && EnsureClock(messages))
             {
@@ -266,6 +271,8 @@ public sealed partial class RepositoryEngine
     private async Task<(int Packs, long Bytes)> CompactAsync(bool now, List<string> messages, CancellationToken cancellationToken)
     {
         if (!now && _index.GetMetaTime("last-compact") is { } last && Now - last < TimeSpan.FromDays(CompactAfterDays)) return (0, 0);
+        var count = 0;
+        long freed = 0;
         await _exclusive.WaitAsync(cancellationToken);
         try
         {
@@ -291,6 +298,8 @@ public sealed partial class RepositoryEngine
                 try { await FindPacksAsync(snapshot, Seen, cancellationToken); }
                 catch (RepositoryDamagedException)
                 {
+                    // Looked at again even if every pack it names is intact.
+                    _index.UpdateSnapshot(item.Info, SnapshotState.Damaged);
                     await RefreshSnapshotStatesAsync(cancellationToken);
                     return (0, 0);
                 }
@@ -304,8 +313,7 @@ public sealed partial class RepositoryEngine
                 if (small.Count >= SmallPackGroup) sparse.AddRange(small);
             }
 
-            var count = 0;
-            long freed = 0, copied = 0;
+            long copied = 0;
             var unit = new List<PackInfo>();
             long unitBytes = 0;
             foreach (var pack in sparse.OrderBy(pack => pack.Kind).ThenBy(pack => pack.WrittenUtc))
@@ -327,25 +335,23 @@ public sealed partial class RepositoryEngine
                 freed += await RewriteAsync(unit, live, unusedSince, now, cancellationToken);
                 count += unit.Count;
             }
-            if (count > 0) _index.PruneChunks();
             if (now) await EmptyTrashAsync(now: true, cancellationToken);
             _index.SetMetaTime("last-compact", Now);
-            _space = default;
-            return (count, Math.Max(0, freed));
         }
         catch (RepositoryFullException ex)
         {
             messages.Add(ex.Message);
-            return (0, 0);
         }
         catch (RepositoryDamagedException ex)
         {
             // The pack is marked now and will be left out; what was rewritten before it is done.
             _logger.LogError("Packs of repository {Repository} were not written anew: {Message}", Location, ex.Message);
             await RefreshSnapshotStatesAsync(cancellationToken);
-            return (0, 0);
         }
         finally { _exclusive.Release(); }
+        if (count > 0) _index.PruneChunks();
+        _space = default;
+        return (count, Math.Max(0, freed));
     }
 
     /// <summary>Copies the needed blocks of some packs (each checked) to new ones, switches the index over in one step and only then removes the old files.</summary>
@@ -436,7 +442,10 @@ public sealed partial class RepositoryEngine
             if (actual is { } found && found.Hash == pack.Id && found.Length == pack.Size)
             {
                 _index.SetPackChecked(pack.No, Now);
-                if (wasDamaged) lock (_gate) _index.SetPackState(pack.No, PackState.Ok);
+                if (!wasDamaged) continue;
+                // While it was damaged only a part of its blocks may have been read in.
+                var (kind, entries) = await ReadPackTableAsync(pack.Path, pack.Size, cancellationToken);
+                lock (_gate) _index.AddPack(pack.Id, kind, pack.Size, entries, Now);
                 continue;
             }
             if (wasDamaged && actual is not null) continue;
@@ -456,15 +465,15 @@ public sealed partial class RepositoryEngine
         if (_options.ReadOnly) return;
         foreach (var item in _index.Snapshots())
         {
+            // Empty when nobody could ever read it.
+            if (_index.SnapshotFile(item.Info.Id) is not { Length: > 0 } copy) continue;
+            try { if (await ReadTargetFileAsync(() => _storage.HashAsync("snapshots/" + item.FileName, cancellationToken), isKnownAsDamaged: false, cancellationToken) is { } found && found.Hash == ChunkId.Of(copy)) continue; }
+            catch (InvalidDataException) { }
             await _exclusive.WaitAsync(cancellationToken);
             try
             {
-                // Null when it was deleted meanwhile, empty when nobody ever could read it.
-                if (_index.SnapshotFile(item.Info.Id) is not { Length: > 0 } copy) continue;
-                byte[]? content;
-                try { content = await ReadSnapshotFileAsync(item.FileName, cancellationToken); }
-                catch (InvalidDataException) { content = null; }
-                if (content is not null && content.AsSpan().SequenceEqual(copy)) continue;
+                // Deleted meanwhile.
+                if (_index.SnapshotFile(item.Info.Id) is null) continue;
                 await EnsureOwnerAsync(cancellationToken);
                 await RestoreSnapshotFileAsync(item, cancellationToken);
             }

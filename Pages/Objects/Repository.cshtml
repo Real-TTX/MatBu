@@ -25,6 +25,10 @@
 {
     <div class="mat-alert mat-alert--info" role="status" data-repository-copying><icon name="refresh" /><div class="mat-alert__body"><strong>Kopie läuft:</strong> <span>@view.Copying</span></div></div>
 }
+@if (!string.IsNullOrWhiteSpace(record?.CopyError))
+{
+    <div class="mat-alert mat-alert--danger" role="status"><icon name="x-circle" /><div class="mat-alert__body"><strong>Die zweite Kopie ist nicht aktuell.</strong> @record.CopyError</div></div>
+}
 @if (!string.IsNullOrWhiteSpace(record?.Message))
 {
     <div class="mat-alert @(record.State == "Ok" ? "mat-alert--info" : "mat-alert--danger")" role="status"><icon name="@(record.State == "Ok" ? "info" : "x-circle")" /><div class="mat-alert__body">@record.Message</div></div>
@@ -164,7 +168,7 @@ else if (view.Groups.Count > 0)
                             <div class="mat-accordion__body mat-stack">
                                 <pre class="mat-code" id="@commandId"><code>@row.CommandFor(Model.Server, secret)</code></pre>
                                 <div class="mat-row"><button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#@commandId"><icon name="copy" /><span>Befehl kopieren</span></button></div>
-                                <p class="mat-hint">Danach in Proxmox unter „Datacenter → Backup“ den Storage „@row.StorageName“ wählen, oder hier einen Job mit Proxmox als Quelle anlegen. Der Port @access.ReceiverPort muss von Proxmox aus erreichbar sein@(Model.IsOnPrimary ? ", im Compose also unter „ports“ stehen." : ". Das Compose der Secondary (Instanzen → Setup & Compose) enthält ihn, sobald es diesen Zugang gibt; dort einmal neu einspielen.")</p>
+                                <p class="mat-hint">Danach in Proxmox unter „Datacenter → Backup“ den Storage „@row.StorageName“ wählen, oder hier einen Job mit Proxmox als Quelle anlegen. Der Port @access.ReceiverPort muss von Proxmox aus erreichbar sein@(Model.IsOnPrimary ? ": In der docker-compose.yml von MatBu dazu unter „ports“ die Zeile mit diesem Port einschalten und den Container neu starten." : ". Das Compose der Secondary (Instanzen → Setup & Compose) enthält ihn, sobald es diesen Zugang gibt; dort einmal neu einspielen.")</p>
                             </div>
                         </details>
                     }

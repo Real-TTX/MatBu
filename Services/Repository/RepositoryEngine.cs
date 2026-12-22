@@ -60,6 +60,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     // Under _gate: packs whose file is being written (how often), and packs whose old file is being taken away.
     private readonly Dictionary<ChunkId, int> _storing = [];
     private readonly Dictionary<ChunkId, TaskCompletionSource> _removing = [];
+    // Packs of which nothing can be read, not even what they hold. They stay where they are, and the next check asks for them again.
+    private readonly HashSet<ChunkId> _unreadablePacks = [];
     private bool _disposed;
     private (DateTimeOffset At, StorageSpace? Space) _space;
 
@@ -464,7 +466,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     /// <summary>
     /// Reads a file at the target. One that does not answer is waited for. When it does answer and still this one file cannot be read (a bad sector), an
-    /// <see cref="InvalidDataException"/> says so after about a minute: only that file is damaged, and neither a restore nor a check may end because of it.
+    /// <see cref="InvalidDataException"/> with the reason in it says so after about a minute: only that file is damaged, and neither a restore nor a check may end because of it.
     /// </summary>
     private async Task<T> ReadTargetFileAsync<T>(Func<Task<T>> read, bool isKnownAsDamaged, CancellationToken cancellationToken)
     {
@@ -841,16 +843,17 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         if (Now - _space.At > TimeSpan.FromSeconds(30)) _space = (Now, await _storage.GetSpaceAsync(cancellationToken));
         if (_space.Space is not { } space) return;
-        // Enough is left for cleanup (which writes before it deletes) and for whatever else lies on the disk.
+        // Enough is left for cleanup (which writes before it deletes, and may use most of it) and for whatever else lies on the disk.
         var reserve = Math.Clamp(space.TotalBytes / 20, 512L * 1024 * 1024, 5L * 1024 * 1024 * 1024);
-        reserve = mayUseReserve ? 0 : Math.Min(reserve, space.TotalBytes / 4);
+        reserve = Math.Min(reserve, space.TotalBytes / 4);
+        if (mayUseReserve) reserve = Math.Min(reserve, 128L * 1024 * 1024);
         if (space.FreeBytes - length >= reserve)
         {
             _space = (_space.At, space with { FreeBytes = space.FreeBytes - length });
             return;
         }
         _space = default;
-        throw new RepositoryFullException($"Das Ziel ist voll: noch {ByteSize(space.FreeBytes)} frei{(mayUseReserve ? "" : $", {ByteSize(reserve)} hält MatBu als Reserve")}. Unter „Repository“ lassen sich alte Versionen löschen und Speicher freigeben.");
+        throw new RepositoryFullException($"Das Ziel ist voll: noch {ByteSize(space.FreeBytes)} frei, {ByteSize(reserve)} hält MatBu als Reserve. Unter „Repository“ lassen sich alte Versionen löschen und Speicher freigeben.");
     }
 
     private static string ByteSize(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.0} GB" : $"{bytes / (double)(1L << 20):0} MB";

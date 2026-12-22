@@ -371,6 +371,9 @@ public sealed class RepositoryRecord : AuditedEntity
     public DateTimeOffset? LastCheckDate { get; set; }
     /// <summary>The last time the keeper went through everything (retention, cleanup, check).</summary>
     public DateTimeOffset? LastCareDate { get; set; }
+    /// <summary>Why versions do not get to the second target, and how many attempts in a row have failed.</summary>
+    public string CopyError { get; set; } = "";
+    public long CopyFailures { get; set; }
 }
 
 /// <summary>

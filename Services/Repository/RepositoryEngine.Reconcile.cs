@@ -65,7 +65,7 @@ public sealed partial class RepositoryEngine
         foreach (var (id, length) in present)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (_index.FindPack(id) is not null) continue;
+            if (_index.FindPack(id) is not null || _unreadablePacks.Contains(id)) continue;
             changed = true;
             try
             {
@@ -81,7 +81,8 @@ public sealed partial class RepositoryEngine
                     lock (_gate) _index.SetPackState(_index.AddPack(id, rest.Kind, length, rest.Entries, Now).No, PackState.Damaged);
                     continue;
                 }
-                if (mayWrite) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
+                if (ex is InvalidDataException { InnerException: not null }) _unreadablePacks.Add(id);
+                else if (mayWrite) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
             }
         }
 
@@ -166,18 +167,26 @@ public sealed partial class RepositoryEngine
 
         foreach (var (id, file) in files)
         {
-            if (known.TryGetValue(id, out var item) && (item.State == SnapshotState.Damaged || _index.SnapshotFile(id)?.Length == file.Length)) continue;
-            changed = true;
+            var item = known.GetValueOrDefault(id);
+            var copy = item is null ? null : _index.SnapshotFile(id);
+            // Unknown, or known only by its name because nobody could read it so far.
+            var isUnread = copy is not { Length: > 0 };
+            if (!isUnread && (item!.State == SnapshotState.Damaged || copy!.Length == file.Length)) continue;
             if (item is null) _index.SetMeta(marksRead, "");
             try
             {
-                var content = await ReadSnapshotFileAsync(file.Name, cancellationToken) ?? [];
+                var content = await ReadTargetFileAsync(() => _storage.ReadFileAsync("snapshots/" + file.Name, MaximumSnapshotFile, cancellationToken), isKnownAsDamaged: item is not null && isUnread, cancellationToken) ?? [];
                 var snapshot = DecodeSnapshot(content);
                 if (snapshot.Id != id) throw new InvalidDataException("Die Datei der Version trägt einen falschen Namen.");
-                if (item is null) _index.AddSnapshot(Describe(snapshot), file.Name, content, [], SnapshotState.Damaged); // RefreshSnapshotStatesAsync finds its packs
+                if (!isUnread) continue;
+                // RefreshSnapshotStatesAsync finds its packs.
+                _index.AddSnapshot(Describe(snapshot) with { Notes = item?.Info.Notes ?? "", Protected = item?.Info.Protected ?? false }, file.Name, content, [], SnapshotState.Damaged);
+                changed = true;
             }
             catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
             {
+                if (item is not null && isUnread) continue;
+                changed = true;
                 _logger.LogError("Version file {File} of repository {Repository} is damaged: {Message}", file.Name, Location, ex.Message);
                 if (item is null) _index.AddSnapshot(new SnapshotInfo { Id = id, Name = file.Name, CreatedUtc = ParseTime(file.Name) }, file.Name, [], [], SnapshotState.Damaged);
                 else if (mayWrite) await RestoreSnapshotFileAsync(item, cancellationToken);
@@ -201,9 +210,6 @@ public sealed partial class RepositoryEngine
         }
         return changed;
     }
-
-    private Task<byte[]?> ReadSnapshotFileAsync(string name, CancellationToken cancellationToken) =>
-        ReadTargetFileAsync(() => _storage.ReadFileAsync("snapshots/" + name, MaximumSnapshotFile, cancellationToken), isKnownAsDamaged: false, cancellationToken);
 
     private async Task RestoreSnapshotFileAsync(IndexedSnapshot item, CancellationToken cancellationToken)
     {

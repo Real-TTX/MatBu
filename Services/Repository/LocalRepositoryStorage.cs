@@ -75,8 +75,9 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
     {
         var final = Resolve(path);
-        // Only what lies directly in the repository may create its folder: a share that is not mounted leaves an empty one, and nothing must be written beside it.
-        if (path.Contains('/') && !Directory.Exists(_root)) throw new IOException($"Der Ordner '{_root}' ist nicht da. Ist der Datenträger oder die Freigabe eingehängt?");
+        // Only what lies directly in the repository may create its folder. A share that is no longer mounted leaves the empty folder below it, and what were
+        // written there would count as saved although the target does not have it.
+        if (path.Contains('/') && !File.Exists(Path.Combine(_root, "repository.json"))) throw new IOException($"Das Repository in '{_root}' ist nicht da. Ist der Datenträger oder die Freigabe eingehängt?");
         if (await HasContentAsync(path, hash, cancellationToken)) return;
 
         var partialPath = $"{Incoming}/{Guid.NewGuid():N}.partial";
