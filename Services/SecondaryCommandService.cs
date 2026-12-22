@@ -183,11 +183,17 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         return ended;
     }
 
+    /// <summary>Whether the command was given to the Secondary with this token. The ids are consecutive, so any other one could guess them.</summary>
+    public bool IsOwnCommand(string token, long commandId) => FindInstance(token) is { } instance && Get(commandId)?.InstanceId == instance.Id;
+
+    /// <summary>Whether the Secondary with this token has or had a command for this transfer.</summary>
+    public bool IsOwnTransfer(string token, string transferId) => FindInstance(token) is { } instance && store.HasCommand(instance.Id, transferId);
+
     public bool IsCancelRequested(long id) => Get(id)?.CancelRequested == true;
 
     public bool Complete(string token, long commandId, bool success, string resultJson, string error)
     {
-        if (FindInstance(token) is null) return false;
+        if (!IsOwnCommand(token, commandId)) return false;
         _silentLeases.TryRemove(commandId, out _);
         return store.UpdateCommand(commandId, command =>
         {
@@ -202,8 +208,7 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
 
     public bool UpdateProgress(string token, long commandId, SecondaryCommandProgress progress)
     {
-        var instance = FindInstance(token);
-        if (instance is null) return false;
+        if (!IsOwnCommand(token, commandId) || FindInstance(token) is not { } instance) return false;
         var now = DateTimeOffset.UtcNow;
         // While a Secondary runs a long command it reports progress instead of polling for the next one: that is contact too, or the
         // dashboard would show it without connection 30 seconds into every long transfer. At most every 10 seconds, like a heartbeat.
