@@ -25,4 +25,10 @@ public interface IProxmoxReceiverBackend
 
     /// <summary>A backup came in (or failed), for the list of runs and for notifications.</summary>
     Task ReportAsync(string datastore, string guest, SnapshotInfo? snapshot, string? error, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The log of the backup job at the Proxmox host (up to about 1 MiB of text). It arrives after the version is complete, which is why it cannot be part of
+    /// it: it belongs to the run <see cref="ReportAsync"/> has announced. Without an own implementation it is dropped.
+    /// </summary>
+    Task StoreLogAsync(string datastore, string snapshotId, string log, CancellationToken cancellationToken) => Task.CompletedTask;
 }
