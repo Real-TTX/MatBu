@@ -570,6 +570,31 @@ public class SnapshotBuilderTests
         Assert.Contains("„lost“: Der ausgewählte Pfad ist nicht da", Assert.Single(result.Warnings));
     }
 
+    [Fact]
+    public async Task ASelectionOfWhichNothingIsThereMakesNoVersion()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("other/a", "a");
+        fixture.Write("disk/b", "b");
+        Directory.CreateDirectory(Path.Combine(fixture.Source, "empty", "deep"));
+        async Task<string> FailAsync(params string[] selection)
+        {
+            await using var source = fixture.LocalSource(selection);
+            return (await Assert.ThrowsAsync<SnapshotSourceException>(() => fixture.BackupAsync(source))).Message;
+        }
+        Assert.EndsWith("(gone/deep, away) enthält keine einzige Datei. Es wurde nichts gesichert; bitte die Auswahl prüfen. „away“: Der ausgewählte Pfad ist nicht da.", await FailAsync("gone/deep", "away"));
+        Assert.EndsWith("bitte die Auswahl prüfen.", await FailAsync("empty"));
+
+        // Nor when an earlier version has it: its old content would look like a new backup every night.
+        await using (var source = fixture.LocalSource("disk")) await fixture.BackupAsync(source);
+        Directory.Move(Path.Combine(fixture.Source, "disk"), Path.Combine(fixture.Source, "renamed"));
+        Assert.Contains("„disk“: Der ausgewählte Pfad ist nicht da", await FailAsync("disk"));
+        Assert.Single(await fixture.Repository.VersionsAsync());
+        Directory.Move(Path.Combine(fixture.Source, "renamed"), Path.Combine(fixture.Source, "disk"));
+        await using var again = fixture.LocalSource("disk");
+        Assert.Empty((await fixture.BackupAsync(again)).Warnings);
+    }
+
     // ---- Files in motion ----------------------------------------------------------------------------------------------------------
 
     [Fact]

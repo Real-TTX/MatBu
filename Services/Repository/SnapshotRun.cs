@@ -37,7 +37,8 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private ManifestEntry? _last;
     private long _started;
     private int _finishedParts;
-    private bool _isScanned;
+    private bool _isScanned, _hasFound;
+    private string? _firstError;
     private long _lastCheckpoint = Stopwatch.GetTimestamp(), _lastReport;
     private long _files, _folders, _bytes, _readBytes, _warningCount, _parentFiles, _goneFiles;
 
@@ -89,6 +90,9 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         var parentFiles = Math.Max(_parentFiles, Parent?.Stats.Files ?? 0);
         if (_files == 0 && parentFiles > 0)
             throw new SnapshotSourceException($"Die Quelle ist leer, aber die letzte Version enthielt {parentFiles} Dateien. Ist der Datenträger oder die Freigabe eingehängt? Es wurde keine neue Version angelegt.");
+        // What the last version had is kept, so without this a renamed folder would be "saved" every night.
+        if (!_hasFound && _source.Info.Selection.Count > 0)
+            throw new SnapshotSourceException($"{SourceSelection.NothingFound(_source.Info.Selection).Message} {_firstError}".TrimEnd());
 
         await _manifest.FinishAsync(_cancellationToken);
         await _blocks.DrainAsync();
@@ -205,6 +209,8 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private async Task ProcessAsync(SourceEntry item)
     {
         var entry = item.Entry;
+        if (item.Error is { } reason) _firstError ??= $"„{entry.Path}“: {reason}.";
+        else if (entry.Type != EntryType.Folder) _hasFound = true;
         if (_last is not null && ManifestOrder.Compare(entry, _last) <= 0)
         {
             if (item.Error is null || entry.Type != EntryType.Folder) throw new InvalidOperationException($"The source is not in order: '{entry.Path}' after '{_last.Path}'.");
