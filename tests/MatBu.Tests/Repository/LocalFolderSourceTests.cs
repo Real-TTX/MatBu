@@ -55,6 +55,31 @@ public class LocalFolderSourceTests
         Assert.Equal("Der ausgewählte Pfad ist nicht da", Assert.Single(entries, entry => entry.Error is not null).Error);
     }
 
+    /// <summary>Another system or program wrote them; Windows itself cuts off the dot and the blank, and would look for another file.</summary>
+    [Fact]
+    public async Task NamesThatEndWithADotOrABlankAreReadAsTheyAre()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var root = OperatingSystem.IsWindows() ? @"\\?\" + fixture.Source : fixture.Source;
+        fixture.Write("Angebot", "without");
+        await File.WriteAllTextAsync(Path.Join(root, "Angebot."), "with a dot");
+        Directory.CreateDirectory(Path.Join(root, "Bilder "));
+        await File.WriteAllTextAsync(Path.Join(root, "Bilder ", "a.jpg"), "a");
+        try
+        {
+            var result = await fixture.BackupAsync();
+            Assert.Empty(result.Warnings);
+            Assert.Equal(["Angebot", "Angebot.", "Bilder ", "Bilder /a.jpg"], await fixture.PathsAsync(result.Snapshot.Id));
+            Assert.Equal("with a dot", Encoding.UTF8.GetString(await fixture.ContentAsync(result.Snapshot.Id, "Angebot.")));
+            Assert.Equal("without", Encoding.UTF8.GetString(await fixture.ContentAsync(result.Snapshot.Id, "Angebot")));
+        }
+        finally
+        {
+            File.Delete(Path.Join(root, "Angebot."));
+            Directory.Delete(Path.Join(root, "Bilder "), recursive: true);
+        }
+    }
+
     [Fact]
     public async Task AFileInUseIsAWarning()
     {
