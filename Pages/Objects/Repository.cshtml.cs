@@ -62,7 +62,7 @@ public class RepositoryModel : AppPageModel
     }
 
     /// <summary>For the page while something is running.</summary>
-    public IActionResult OnGetActivity() => Load() ? new JsonResult(new { activity = View.Activity }) : NotFound();
+    public IActionResult OnGetActivity() => Load() ? new JsonResult(new { activity = View.Activity, copying = View.Copying }) : NotFound();
 
     public IActionResult OnPostCheck() => Do(() => RepositoryLogic.CheckNow(Biz, Id), "Die Prüfung läuft im Hintergrund.");
     public IActionResult OnPostFree() => Do(() => RepositoryLogic.FreeNow(Biz, Id), "Der Speicher wird im Hintergrund freigegeben.");

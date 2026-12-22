@@ -102,7 +102,8 @@ internal sealed class RepositoryIndex : IDisposable
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
-            var pack = InsertPack(transaction, id, kind, size, entries, now, takeOver: false);
+            var (pack, movedFrom) = InsertPack(transaction, id, kind, size, entries, now, replaced: []);
+            UpdatePacksOfVersions(transaction, [(pack, movedFrom)], removed: []);
             transaction.Commit();
             Remember(pack);
             return pack;
@@ -112,7 +113,8 @@ internal sealed class RepositoryIndex : IDisposable
     /// <summary>
     /// The blocks that are still needed were copied from <paramref name="oldPacks"/> to <paramref name="newPacks"/>: in one step the blocks are found in
     /// the new packs, every version that used an old pack uses the new ones, and the old packs are forgotten. In several steps a crash could leave a
-    /// new pack that no version seems to need, and the next cleanup would delete it.
+    /// new pack that no version seems to need, and the next cleanup would delete it. The new packs may also hold copies from packs that stay after all;
+    /// those blocks are still found where they were.
     /// </summary>
     public void ReplacePacks(IReadOnlyList<(ChunkId Id, ChunkKind Kind, long Size, IReadOnlyList<PackEntry> Entries)> newPacks, IReadOnlyCollection<int> oldPacks, DateTimeOffset now)
     {
@@ -120,28 +122,39 @@ internal sealed class RepositoryIndex : IDisposable
         {
             var old = oldPacks.ToHashSet();
             using var transaction = _connection.BeginTransaction();
-            var added = newPacks.Select(pack => InsertPack(transaction, pack.Id, pack.Kind, pack.Size, pack.Entries, now, takeOver: true)).ToList();
+            var added = newPacks.Select(pack => InsertPack(transaction, pack.Id, pack.Kind, pack.Size, pack.Entries, now, replaced: old)).ToList();
             // A pack whose blocks are all needed is replaced by itself and must not be forgotten.
-            old.ExceptWith(added.Select(pack => pack.No));
-            var lists = new List<(string Id, int[] Packs)>();
-            using (var command = Command("SELECT id, packs FROM snapshot;", transaction))
-            using (var reader = command.ExecuteReader())
-                while (reader.Read())
-                {
-                    var packs = PackNumbers((byte[])reader[1]);
-                    if (packs.Any(old.Contains)) lists.Add((reader.GetString(0), [.. packs.Where(no => !old.Contains(no)).Union(added.Select(pack => pack.No)).Order()]));
-                }
-            foreach (var (id, packs) in lists)
-                using (var command = Command("UPDATE snapshot SET packs=$packs WHERE id=$id;", transaction, ("$packs", PackNumbers(packs)), ("$id", id)))
-                    command.ExecuteNonQuery();
+            old.ExceptWith(added.Select(item => item.Pack.No));
+            UpdatePacksOfVersions(transaction, added, removed: old);
             foreach (var no in old)
                 using (var command = Command("DELETE FROM pack WHERE no=$no;", transaction, ("$no", no)))
                     command.ExecuteNonQuery();
             transaction.Commit();
             foreach (var no in old)
                 if (_packs.Remove(no, out var gone)) _packNumbers.Remove(gone.Id);
-            foreach (var pack in added) Remember(pack);
+            foreach (var (pack, _) in added) Remember(pack);
         }
+    }
+
+    /// <summary>
+    /// Cleanup keeps the packs the versions name. So wherever a block is found from now on, every version that names the pack it was found in before has to name
+    /// the new one as well.
+    /// </summary>
+    private void UpdatePacksOfVersions(SqliteTransaction transaction, IReadOnlyList<(PackInfo Pack, HashSet<int> MovedFrom)> added, HashSet<int> removed)
+    {
+        if (removed.Count == 0 && added.All(item => item.MovedFrom.Count == 0)) return;
+        var changed = new List<(string Id, IEnumerable<int> Packs)>();
+        using (var command = Command("SELECT id, packs FROM snapshot;", transaction))
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+            {
+                var before = PackNumbers((byte[])reader[1]);
+                var after = before.Where(no => !removed.Contains(no)).Union(added.Where(item => before.Any(item.MovedFrom.Contains)).Select(item => item.Pack.No)).Order().ToArray();
+                if (!after.SequenceEqual(before)) changed.Add((reader.GetString(0), after));
+            }
+        foreach (var (id, packs) in changed)
+            using (var command = Command("UPDATE snapshot SET packs=$packs WHERE id=$id;", transaction, ("$packs", PackNumbers([.. packs])), ("$id", id)))
+                command.ExecuteNonQuery();
     }
 
     /// <summary>Forgets packs no version needs. The rows of their blocks stay until <see cref="PruneChunks"/> and are not found any more.</summary>
@@ -166,7 +179,11 @@ internal sealed class RepositoryIndex : IDisposable
         _nextPackNo = Math.Max(_nextPackNo, pack.No + 1);
     }
 
-    private PackInfo InsertPack(SqliteTransaction transaction, ChunkId id, ChunkKind kind, long size, IReadOnlyList<PackEntry> entries, DateTimeOffset now, bool takeOver)
+    /// <summary>
+    /// A block another intact pack holds stays there, unless that one is being <paramref name="replaced"/>. Also says which packs the other blocks were found in before.
+    /// </summary>
+    private (PackInfo Pack, HashSet<int> MovedFrom) InsertPack(
+        SqliteTransaction transaction, ChunkId id, ChunkKind kind, long size, IReadOnlyList<PackEntry> entries, DateTimeOffset now, HashSet<int> replaced)
     {
         if (!_packNumbers.TryGetValue(id, out var no))
         {
@@ -182,10 +199,12 @@ internal sealed class RepositoryIndex : IDisposable
             """, transaction, ("$no", no), ("$id", id.ToArray()), ("$kind", (int)kind), ("$size", size), ("$count", entries.Count),
             ("$written", now.ToUnixTimeSeconds()), ("$touched", pack.TouchedDay)))
             insert.ExecuteNonQuery();
-        var keep = takeOver ? "" : " WHERE chunk.pack=excluded.pack OR NOT EXISTS(SELECT 1 FROM pack WHERE pack.no=chunk.pack AND pack.state=0)";
-        using var add = Command($"""
+        var movedFrom = new HashSet<int>();
+        using var find = Command("SELECT pack FROM chunk WHERE hash=$hash;", transaction);
+        var known = find.Parameters.Add("$hash", SqliteType.Blob);
+        using var add = Command("""
             INSERT INTO chunk(hash,pack,slot,offset,raw,stored,encoding) VALUES($hash,$pack,$slot,$offset,$raw,$stored,$encoding)
-            ON CONFLICT(hash) DO UPDATE SET pack=excluded.pack, slot=excluded.slot, offset=excluded.offset, raw=excluded.raw, stored=excluded.stored, encoding=excluded.encoding{keep};
+            ON CONFLICT(hash) DO UPDATE SET pack=excluded.pack, slot=excluded.slot, offset=excluded.offset, raw=excluded.raw, stored=excluded.stored, encoding=excluded.encoding;
             """, transaction);
         var hash = add.Parameters.Add("$hash", SqliteType.Blob);
         add.Parameters.AddWithValue("$pack", no);
@@ -198,7 +217,13 @@ internal sealed class RepositoryIndex : IDisposable
         foreach (var index in Enumerable.Range(0, entries.Count).OrderBy(index => entries[index].Id))
         {
             var entry = entries[index];
-            hash.Value = entry.Id.ToArray();
+            known.Value = hash.Value = entry.Id.ToArray();
+            if (find.ExecuteScalar() is long before && before != no)
+            {
+                var holder = (int)before;
+                if (_packs.TryGetValue(holder, out var other) && other.State == PackState.Ok && !replaced.Contains(holder)) continue;
+                movedFrom.Add(holder);
+            }
             slot.Value = index;
             offset.Value = entry.Offset;
             raw.Value = entry.RawLength;
@@ -206,7 +231,7 @@ internal sealed class RepositoryIndex : IDisposable
             encoding.Value = (int)entry.Encoding;
             add.ExecuteNonQuery();
         }
-        return pack;
+        return (pack, movedFrom);
     }
 
     public void SetPackState(int no, PackState state)

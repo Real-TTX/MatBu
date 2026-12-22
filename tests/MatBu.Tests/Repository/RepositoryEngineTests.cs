@@ -532,6 +532,233 @@ public sealed class RepositoryEngineTests
         Assert.False(Assert.Single(await session.MissingAsync([chunk.Id], default)));
     }
 
+    [Fact]
+    public async Task A_group_with_nothing_to_copy_does_not_stop_the_cleanup()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        async Task LookAsync()
+        {
+            // What the copier does first for every group.
+            await using var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/still", RunId = "copy", IsCopy = true }, default);
+        }
+        await fixture.SaveAsync(Files(1), group: "task/still");
+        await LookAsync();
+        fixture.Clock.Advance(TimeSpan.FromDays(2));
+        var other = await fixture.SaveAsync(Files(2), group: "task/other");
+        await DeleteAsync(fixture, other.Id);
+        for (var day = 0; day < 40; day++)
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            await LookAsync();
+        }
+        Assert.True((await fixture.MaintainAsync(new MaintenanceRequest { Cleanup = true })).RemovedPacks > 0);
+    }
+
+    [Fact]
+    public async Task A_version_names_the_pack_its_block_was_moved_to()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "matbu-index-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var index = new RepositoryIndex(Path.Combine(folder, "index.db"));
+            var block = ChunkId.Of("Block"u8);
+            var other = ChunkId.Of("Anderer"u8);
+            PackEntry Entry(ChunkId id) => new(id, 16, 5, 5, ChunkEncoding.Raw);
+            IReadOnlyList<int> Packs() => index.Snapshots().Single().Packs;
+            var first = index.AddPack(ChunkId.Of("1"u8), ChunkKind.Data, 100, [Entry(block)], DateTimeOffset.UnixEpoch);
+            var second = index.AddPack(ChunkId.Of("2"u8), ChunkKind.Data, 100, [Entry(other)], DateTimeOffset.UnixEpoch);
+            index.AddSnapshot(new SnapshotInfo { Id = new string('a', 32), Group = "task/a", RunId = "r" }, "a.json", [1], [first.No, second.No], SnapshotState.Ok);
+
+            // Someone relied on the first pack while it was copied, so only the second one is replaced: what the first holds is still found there.
+            index.ReplacePacks([(ChunkId.Of("3"u8), ChunkKind.Data, 90, [Entry(block), Entry(other)])], [second.No], DateTimeOffset.UnixEpoch);
+            var third = index.FindPack(ChunkId.Of("3"u8))!.No;
+            Assert.Equal((first.No, third), (index.Find(block)!.Value.Pack.No, index.Find(other)!.Value.Pack.No));
+            Assert.Equal([first.No, third], Packs());
+
+            // The first is damaged, a later backup sends its block again, and then the first turns out to be fine after all.
+            index.SetPackState(first.No, PackState.Damaged);
+            var fourth = index.AddPack(ChunkId.Of("4"u8), ChunkKind.Data, 100, [Entry(block)], DateTimeOffset.UnixEpoch);
+            index.SetPackState(first.No, PackState.Ok);
+            Assert.Equal(fourth.No, index.Find(block)!.Value.Pack.No);
+            Assert.Equal([first.No, third, fourth.No], Packs());
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public async Task The_protection_of_a_version_survives_an_interrupted_reading_in()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        await fixture.SaveAsync(Files(1));
+        var second = await fixture.SaveAsync(Files(2));
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Manage }, default)) await session.MarkSnapshotAsync(second.Id, null, true, default);
+        await WaitAsync(() => Directory.Exists(Path.Combine(fixture.Folder, "marks")) && Directory.GetFiles(Path.Combine(fixture.Folder, "marks")).Length == 1);
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+
+        // The first attempt got only as far as the first version.
+        var file = fixture.SnapshotFiles().Single(path => path.Contains(second.Id));
+        var away = Path.Combine(fixture.Root, "weg.json");
+        File.Move(file, away);
+        await fixture.OpenAsync();
+        await fixture.Engine.DisposeAsync();
+        File.Move(away, file);
+        await fixture.OpenAsync();
+
+        Assert.True((await fixture.VersionsAsync()).Single(item => item.Id == second.Id).Protected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Checking_repairs_a_damaged_version_file(bool isUnreadable)
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        await fixture.SaveAsync(Files());
+        var file = Assert.Single(fixture.SnapshotFiles());
+        var good = await File.ReadAllBytesAsync(file);
+        var bad = (byte[])good.Clone();
+        bad[bad.Length / 3] ^= 1;
+        await File.WriteAllBytesAsync(file, bad);
+        if (isUnreadable) storage.Unreadable = Path.GetFileName(file);
+        await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 });
+        Assert.Equal(good, await File.ReadAllBytesAsync(file));
+        Assert.Equal(SnapshotState.Ok, Assert.Single(await fixture.VersionsAsync()).State);
+    }
+
+    [Fact]
+    public async Task A_version_file_that_cannot_be_read_costs_only_this_version_when_the_index_is_lost()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner) { Unreadable = storage?.Unreadable });
+        var first = await fixture.SaveAsync(Files(1));
+        var second = await fixture.SaveAsync(Files(2));
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+        storage.Unreadable = second.Id + ".json";
+        await fixture.OpenAsync();
+        var states = (await fixture.VersionsAsync()).ToDictionary(item => item.Id, item => item.State);
+        Assert.Equal((SnapshotState.Ok, SnapshotState.Damaged), (states[first.Id], states[second.Id]));
+        AssertSame(Files(1), await fixture.ReadAsync(first.Id));
+    }
+
+    [Fact]
+    public async Task Space_can_be_freed_at_a_full_target()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        var kept = new Dictionary<string, byte[]> { ["a.bin"] = RepositoryFixture.Random(100_000, 1) };
+        var all = new Dictionary<string, byte[]>(kept) { ["b.bin"] = RepositoryFixture.Random(200_000, 2), ["c.bin"] = RepositoryFixture.Random(200_000, 3) };
+        var first = await fixture.SaveAsync(all, group: "task/a");
+        var second = await fixture.SaveAsync(kept, group: "task/b");
+        await DeleteAsync(fixture, first.Id);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        storage.Space = new StorageSpace(5L << 30, 100L << 30); // just what MatBu itself leaves free
+        var result = await fixture.MaintainAsync(new MaintenanceRequest { FreeNow = true });
+        Assert.Empty(result.Messages);
+        Assert.True(fixture.PackFiles().Sum(path => new FileInfo(path).Length) < 200_000);
+        AssertSame(kept, await fixture.ReadAsync(second.Id));
+    }
+
+    [Fact]
+    public async Task Packs_that_went_into_the_folder_below_a_lost_mount_do_not_count_as_present()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var mount = Path.Combine(fixture.Target, "MatBu");
+        var away = Path.Combine(fixture.Root, "weg");
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "lauf" }, default))
+        {
+            Directory.Move(mount, away);
+            await Assert.ThrowsAnyAsync<IOException>(() => RepositoryFixture.SaveAsync(session, Files(), "task/a", "lauf"));
+        }
+        if (Directory.Exists(mount)) Directory.Delete(mount, recursive: true);
+        Directory.Move(away, mount);
+
+        // The run is repeated, as the executor does it.
+        SnapshotInfo? version = null;
+        for (var attempt = 0; attempt < 3 && version is null; attempt++)
+            try { version = await fixture.SaveAsync(Files(), run: "lauf"); }
+            catch (RepositoryDamagedException) { }
+        AssertSame(Files(), await fixture.ReadAsync(version!.Id));
+    }
+
+    [Fact]
+    public async Task A_MatBu_that_lost_the_repository_does_not_bring_deleted_versions_back()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var version = await fixture.SaveAsync(Files());
+        var first = fixture.Engine;
+        try
+        {
+            await fixture.OpenAsync("instance-b", takeOver: true, dataFolder: Path.Combine(fixture.Root, "data-b"));
+            await DeleteAsync(fixture, version.Id);
+            Assert.Empty(fixture.SnapshotFiles());
+            fixture.Clock.Advance(TimeSpan.FromHours(2));
+            await using (await first.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Manage }, default)) { }
+            Assert.Empty(fixture.SnapshotFiles());
+        }
+        finally { await first.DisposeAsync(); }
+    }
+
+    [Fact]
+    public void A_version_that_is_damaged_in_the_copy_is_copied_again()
+    {
+        var now = new DateTimeOffset(2026, 12, 22, 1, 0, 0, TimeSpan.Zero);
+        var version = new SnapshotInfo { Id = new string('a', 32), Group = "task/a", RunId = "r", CreatedUtc = now.AddDays(-1) };
+        Assert.Empty(RepositoryCopier.Select([version], [version], [], new RetentionRule(30, 1), now));
+        Assert.Equal([version.Id], RepositoryCopier.Select([version], [version with { State = SnapshotState.Damaged }], [], new RetentionRule(30, 1), now).Select(item => item.Id));
+    }
+
+    [Fact]
+    public async Task Whoever_backs_up_or_restores_sees_only_what_belongs_to_that()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var own = await fixture.SaveAsync(Files(1), group: "task/a");
+        var foreign = await fixture.SaveAsync(Files(2), group: "task/b");
+        var requests = new[]
+        {
+            new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "neu" },
+            new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = own.Id }
+        };
+        foreach (var request in requests)
+        {
+            await using var session = await fixture.Engine.OpenSessionAsync(request, default);
+            Assert.Equal(own.Id, Assert.Single(await session.ListSnapshotsAsync(null, default)).Id);
+            Assert.Empty(await session.ListSnapshotsAsync("task/b", default));
+            Assert.Null(await session.GetSnapshotAsync(foreign.Id, default));
+            Assert.NotNull(await session.GetSnapshotAsync(own.Id, default));
+        }
+    }
+
+    [Fact]
+    public async Task Whoever_backs_up_cannot_replace_the_version_of_another_job()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var foreign = await fixture.SaveAsync(Files(), group: "task/b");
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "neu" }, default))
+        {
+            var added = await session.CommitAsync(new SnapshotDocument { Id = foreign.Id, Group = "task/a", Imported = true, CreatedUtc = DateTimeOffset.UnixEpoch }, default);
+            Assert.NotEqual(foreign.Id, added.Id);
+            Assert.True(added.CreatedUtc >= foreign.CreatedUtc);
+        }
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "kopie", IsCopy = true }, default))
+            await Assert.ThrowsAsync<RepositoryException>(() => session.CommitAsync(new SnapshotDocument { Id = foreign.Id, Group = "task/a", Imported = true }, default));
+        AssertSame(Files(), await fixture.ReadAsync(foreign.Id));
+
+        // Not even a second file with the same id, however it got there, may lock the repository.
+        var file = fixture.SnapshotFiles().Single(path => path.Contains(foreign.Id));
+        File.Copy(file, Path.Combine(Path.GetDirectoryName(file)!, "20300101T000000Z-" + foreign.Id + ".json"));
+        await fixture.ReopenAsync();
+        AssertSame(Files(), await fixture.ReadAsync(foreign.Id));
+    }
+
+    private static async Task DeleteAsync(RepositoryFixture fixture, string snapshotId)
+    {
+        await using var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Manage }, default);
+        await session.DeleteSnapshotsAsync([snapshotId], default);
+    }
+
     private static async Task WaitAsync(Func<bool> condition)
     {
         for (var attempt = 0; attempt < 200 && !condition(); attempt++) await Task.Delay(25);

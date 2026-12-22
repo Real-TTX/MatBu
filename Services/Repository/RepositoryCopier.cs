@@ -23,7 +23,7 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
             var versions = await source.ListSnapshotsAsync(group, cancellationToken);
             if (versions.Count == 0) return 0;
             // The first copy creates the second repository, so it is opened like a backup.
-            await using var target = await openTarget(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "copy" });
+            await using var target = await openTarget(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "copy", IsCopy = true });
             if (target.Info.RepositoryId == source.Info.RepositoryId) throw new RepositoryException("Quelle und Ziel der Kopie sind dasselbe Repository.");
             wanted = Select(versions, await target.ListSnapshotsAsync(group, cancellationToken), await target.ListDeletedSnapshotsAsync(cancellationToken), rule, DateTimeOffset.UtcNow);
         }
@@ -35,7 +35,7 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
             cancellationToken.ThrowIfCancellationRequested();
             await using var source = await openSource(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Id });
             if (await source.GetSnapshotAsync(version.Id, cancellationToken) is not { } document) continue; // deleted meanwhile
-            await using var target = await openTarget(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = document.RunId });
+            await using var target = await openTarget(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = document.RunId, IsCopy = true });
             await CopyBlocksAsync(document, source, target, bytes =>
             {
                 sent += bytes;
@@ -54,7 +54,8 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
     /// </summary>
     internal static IReadOnlyList<SnapshotInfo> Select(IReadOnlyList<SnapshotInfo> source, IReadOnlyList<SnapshotInfo> target, IReadOnlyList<string> deleted, RetentionRule rule, DateTimeOffset now)
     {
-        var present = target.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        // One that is damaged there is sent again: the blocks it lacks are still here.
+        var present = target.Where(item => item.State == SnapshotState.Ok).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var gone = deleted.ToHashSet(StringComparer.Ordinal);
         var candidates = source.Where(item => item.State == SnapshotState.Ok && !gone.Contains(item.Id)).ToList();
         var newest = candidates.Concat(target.Where(item => candidates.All(candidate => candidate.Id != item.Id)))

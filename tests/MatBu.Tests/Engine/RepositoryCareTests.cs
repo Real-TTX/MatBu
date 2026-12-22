@@ -126,6 +126,24 @@ public sealed class RepositoryCareTests
     }
 
     [Fact]
+    public async Task A_target_that_was_deleted_and_created_again_brings_its_versions_along()
+    {
+        using var rig = CreateRig();
+        var content = rig.SourceContent();
+        await rig.RunSuccessfullyAsync();
+        rig.Store.Update(data =>
+        {
+            var old = data.Objects.First(item => item.Id == 2);
+            data.Objects.Remove(old);
+            data.Objects.Add(new BackupObject { Id = 40, InstanceId = 1, Name = "Neu angelegt", Kind = old.Kind, Direction = old.Direction, Location = old.Location });
+        });
+        var biz = BizOf(rig);
+        RepositoryLogic.TakeOver(biz, 40);
+        var version = Assert.Single((await SettledAsync(biz, 40)).Groups).Newest;
+        await AssertRestorableAsync(rig, rig.Store.FindJob(version.JobId)!, content);
+    }
+
+    [Fact]
     public async Task Checking_finds_damage_and_says_so_like_a_failed_run()
     {
         using var rig = CreateRig();

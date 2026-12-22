@@ -43,7 +43,11 @@ public sealed partial class RepositoryEngine
             freed += bytes;
             if (messages.Count == 0) _index.SetMetaTime("last-cleanup", Now);
         }
-        if (request.CheckPart > 0) (checkedPacks, damaged) = await CheckPacksAsync(request.CheckPart, cancellationToken);
+        if (request.CheckPart > 0)
+        {
+            (checkedPacks, damaged) = await CheckPacksAsync(request.CheckPart, cancellationToken);
+            await CheckSnapshotFilesAsync(cancellationToken);
+        }
         // Also when nothing new was found: a restore may have met the damage before, or a later backup may have brought back what a damaged version was missing.
         await _exclusive.WaitAsync(cancellationToken);
         try { await RefreshSnapshotStatesAsync(cancellationToken); }
@@ -353,7 +357,8 @@ public sealed partial class RepositoryEngine
         {
             if (builder.Count == 0) return;
             var (content, id, length) = builder.Finish();
-            await StorePackAsync(content, id, length, cancellationToken);
+            // The room that is kept free is there for this. Not in the daily run: what that removes lies in the trash for three days, so it gives nothing back at first.
+            await StorePackAsync(content, id, length, cancellationToken, mayUseReserve: now);
             written.Add((id, builder.Kind, length, builder.Entries));
             builder = new PackBuilder(unit[0].Kind);
         }
@@ -393,13 +398,14 @@ public sealed partial class RepositoryEngine
         lock (_gate)
         {
             // A pack someone has relied on meanwhile keeps its place with all of its blocks; the copy of the needed ones does no harm.
-            old = [.. unit.Where(pack => IsUnused(pack, unusedSince))];
+            old = now && HasOpenBackup() ? [] : [.. unit.Where(pack => IsUnused(pack, unusedSince))];
             // The same blocks in the same order give the same file: then there is nothing to remove.
             gone = [.. old.Where(pack => written.All(item => item.Id != pack.Id))];
             BeginRemoving(gone);
             _index.ReplacePacks(written, [.. old.Select(pack => pack.No)], Now);
         }
         await RemovePackFilesAsync(gone, now, cancellationToken);
+        _space = default;
         return old.Sum(pack => pack.Size) - written.Sum(pack => pack.Size);
     }
 
@@ -421,7 +427,7 @@ public sealed partial class RepositoryEngine
             cancellationToken.ThrowIfCancellationRequested();
             (long Length, ChunkId Hash)? actual;
             var wasDamaged = pack.State == PackState.Damaged;
-            try { actual = await ReadPackFileAsync(() => _storage.HashAsync(pack.Path, cancellationToken), pack.State, cancellationToken); }
+            try { actual = await ReadTargetFileAsync(() => _storage.HashAsync(pack.Path, cancellationToken), wasDamaged, cancellationToken); }
             catch (InvalidDataException) { actual = (-1, default); }
             // Cleaned up while this was running.
             if (_index.FindPack(pack.No) is null) continue;
@@ -439,6 +445,31 @@ public sealed partial class RepositoryEngine
         }
         _index.SetMetaTime("last-check", Now);
         return (count, damaged);
+    }
+
+    /// <summary>
+    /// A version is worth nothing without its file, and the comparison with the target only looks at the length. As long as the index is there it can write a
+    /// damaged one again; once the server is lost it cannot.
+    /// </summary>
+    private async Task CheckSnapshotFilesAsync(CancellationToken cancellationToken)
+    {
+        if (_options.ReadOnly) return;
+        foreach (var item in _index.Snapshots())
+        {
+            await _exclusive.WaitAsync(cancellationToken);
+            try
+            {
+                // Null when it was deleted meanwhile, empty when nobody ever could read it.
+                if (_index.SnapshotFile(item.Info.Id) is not { Length: > 0 } copy) continue;
+                byte[]? content;
+                try { content = await ReadSnapshotFileAsync(item.FileName, cancellationToken); }
+                catch (InvalidDataException) { content = null; }
+                if (content is not null && content.AsSpan().SequenceEqual(copy)) continue;
+                await EnsureOwnerAsync(cancellationToken);
+                await RestoreSnapshotFileAsync(item, cancellationToken);
+            }
+            finally { _exclusive.Release(); }
+        }
     }
 
     private async Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken)

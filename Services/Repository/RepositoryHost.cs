@@ -69,8 +69,8 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
             if (place.Engine is { } engine)
             {
                 // New credentials take effect once no run uses the old ones any more.
-                if (mode != RepositoryOpenMode.TakeOver && (place.Credential == credential || engine.SessionCount > 0)) return engine;
-                if (engine.SessionCount > 0) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
+                if (mode != RepositoryOpenMode.TakeOver && (place.Credential == credential || engine.IsBusy)) return engine;
+                if (engine.IsBusy) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
                 place.Engine = null;
                 await engine.DisposeAsync();
             }
@@ -95,7 +95,7 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
         await place.Gate.WaitAsync(cancellationToken);
         try
         {
-            if (place.Engine is { SessionCount: > 0 }) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
+            if (place.Engine is { IsBusy: true }) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
             if (place.Engine is { } engine) await engine.DisposeAsync();
             place.Engine = null;
             Change(known => known.Remove(key));

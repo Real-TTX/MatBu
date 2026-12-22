@@ -21,6 +21,8 @@ public sealed record SessionRequest
     public string SnapshotId { get; init; } = "";
     /// <summary>Backup: do not look at the target while opening (a Proxmox guest stands still during that time); the last look is good enough and the commit looks again.</summary>
     public bool Quick { get; init; }
+    /// <summary>Backup: brings versions of another repository with their id and time. Without this the repository gives both itself, whatever it is told.</summary>
+    public bool IsCopy { get; init; }
 }
 
 public sealed record SessionInfo

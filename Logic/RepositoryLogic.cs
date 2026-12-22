@@ -34,6 +34,7 @@ public sealed record RepositoryView(
     MatBuInstance Instance,
     RepositoryRecord? Record,
     string Activity,
+    string Copying,
     IReadOnlyList<RepositoryGroup> Groups,
     IReadOnlyList<ProxmoxAccessRow> Accesses,
     IReadOnlyList<BackupTask> HeldTasks,
@@ -71,7 +72,7 @@ public static partial class RepositoryLogic
             .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var accesses = data.ProxmoxAccesses.Where(item => item.ObjectId == objectId).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Select(item => new ProxmoxAccessRow(item, data.Objects.FirstOrDefault(copy => copy.Id == item.CopyTargetId)?.Name)).ToList();
-        return new RepositoryView(target, instance, record, care.Activity(objectId), groups, accesses,
+        return new RepositoryView(target, instance, record, care.Activity(objectId), care.Copying(objectId), groups, accesses,
             [.. data.Tasks.Where(item => item.RetentionHold && item.Method == BackupMethod.Deduplicated && (item.TargetId == objectId || item.CopyTargetId == objectId))],
             [.. data.Objects.Where(item => item.Id != objectId && CanHoldRepository(item)).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)]);
     }

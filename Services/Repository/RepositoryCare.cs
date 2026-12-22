@@ -9,16 +9,20 @@ namespace MatBu.Services.Repository;
 /// <summary>
 /// Looks after every repository once a day, also those behind a Secondary: deletes what is too old, frees the space, reads a part of the packs again and
 /// brings versions to the second target. After a run it does the copy at once. Runs beside the jobs; one repository that does not answer holds nobody else up.
+/// A copy to another site may take weeks, so it runs beside the care of its source.
 /// </summary>
 public sealed class RepositoryCare(PersistentStore store, RepositoryAccess access, RepositoryCopier copier, ILogger<RepositoryCare> logger) : BackgroundService
 {
     // A thirtieth of the packs is read again every day; packs that were never checked come first.
     private const int CheckPart = 30;
+    private const int AtTheSameTime = 3;
     private static readonly TimeSpan CareInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan RetryInterval = TimeSpan.FromHours(1);
     private readonly ConcurrentDictionary<long, bool> _woken = new();
     private readonly ConcurrentDictionary<long, DateTimeOffset> _failedAt = new();
     private readonly ConcurrentDictionary<long, string> _busy = new();
+    private readonly ConcurrentDictionary<long, DateTimeOffset> _copyFrom = new();
+    private readonly ConcurrentDictionary<long, string> _copying = new();
     private readonly SemaphoreSlim _signal = new(0);
 
     /// <summary>A run has just written into the repository of this object.</summary>
@@ -31,34 +35,50 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
     /// <summary>What is being done with the repository right now, for the page ("" = nothing).</summary>
     public string Activity(long objectId) => _busy.GetValueOrDefault(objectId, "");
 
+    /// <summary>How far the copy to the second target is ("" = none is running). It is in nobody's way.</summary>
+    public string Copying(long objectId) => _copying.GetValueOrDefault(objectId, "");
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // The worker of a split installation shares the data folder with the web process, and a repository has only one engine per folder.
         if (MatBuRole.IsSecondary || MatBuRole.IsTransferWorker) return;
         EndInterruptedRestores();
         var running = new Dictionary<long, Task>();
+        var copies = new Dictionary<long, Task>();
+        // A copy the last end of MatBu has interrupted goes on.
+        foreach (var source in FindTargets()) _copyFrom[source.Id] = DateTimeOffset.UtcNow;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                foreach (var ended in running.Where(item => item.Value.IsCompleted).Select(item => item.Key).ToList()) running.Remove(ended);
+                foreach (var tasks in new[] { running, copies })
+                    foreach (var ended in tasks.Where(item => item.Value.IsCompleted).Select(item => item.Key).ToList()) tasks.Remove(ended);
                 foreach (var target in FindTargets())
                 {
-                    if (running.Count >= 3 || running.ContainsKey(target.Id)) continue;
+                    if (copies.Count < AtTheSameTime && !copies.ContainsKey(target.Id) && _copyFrom.TryGetValue(target.Id, out var from) && from <= DateTimeOffset.UtcNow)
+                    {
+                        _copyFrom.TryRemove(target.Id, out _);
+                        Begin(copies, target.Id, () => CopyAsync(target, stoppingToken));
+                    }
+                    if (running.Count >= AtTheSameTime || running.ContainsKey(target.Id)) continue;
                     var woken = _woken.TryRemove(target.Id, out _);
                     var due = IsDue(target.Id);
-                    if (!woken && !due) continue;
-                    running[target.Id] = Task.Run(() => LookAfterAsync(target, due, stoppingToken), stoppingToken);
-                    // A run that ended meanwhile has asked for the same repository, and one that did not fit in is waiting for its turn.
-                    _ = running[target.Id].ContinueWith(_ => _signal.Release(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    if (woken || due) Begin(running, target.Id, () => LookAfterAsync(target, due, stoppingToken));
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogError(ex, "Looking after the repositories failed"); }
             try { await _signal.WaitAsync(TimeSpan.FromMinutes(1), stoppingToken); }
             catch (OperationCanceledException) { break; }
         }
-        try { await Task.WhenAll(running.Values); }
+        try { await Task.WhenAll(running.Values.Concat(copies.Values)); }
         catch (OperationCanceledException) { }
+
+        void Begin(Dictionary<long, Task> tasks, long objectId, Func<Task> work)
+        {
+            tasks[objectId] = Task.Run(work, stoppingToken);
+            // A run that ended meanwhile has asked for the same repository, and one that did not fit in is waiting for its turn.
+            _ = tasks[objectId].ContinueWith(_ => _signal.Release(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
     }
 
     /// <summary>A restore runs in this process alone; what still counts as running at the start is none any more.</summary>
@@ -119,7 +139,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
 
     private async Task LookAfterAsync(BackupObject target, bool due, CancellationToken cancellationToken)
     {
-        if (!_busy.TryAdd(target.Id, due ? "Aufräumen und Prüfen" : "Kopieren"))
+        if (!_busy.TryAdd(target.Id, due ? "Aufräumen und Prüfen" : "Nachsehen"))
         {
             _woken[target.Id] = true;
             return;
@@ -138,7 +158,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
                 else if ((await session.GetStatusAsync(cancellationToken)).DamagedSnapshots > 0) await session.MaintainAsync(new MaintenanceRequest(), cancellationToken);
                 await RefreshAsync(target, session, result, cancellationToken);
             }
-            await CopyAsync(target, cancellationToken);
+            _copyFrom[target.Id] = DateTimeOffset.UtcNow;
             _failedAt.TryRemove(target.Id, out _);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -177,6 +197,20 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
 
     private async Task CopyAsync(BackupObject source, CancellationToken cancellationToken)
     {
+        try { await CopyGroupsAsync(source, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            // Unless a run that has ended meanwhile asks for it earlier.
+            _copyFrom.TryAdd(source.Id, DateTimeOffset.UtcNow + RetryInterval);
+            logger.LogWarning(ex, "The versions of object {Object} ({Name}) could not be copied; trying again in an hour", source.Id, source.Name);
+            Save(source.Id, record => (record.State, record.Message) = ("Fehler", ex.Message));
+        }
+        finally { _copying.TryRemove(source.Id, out _); }
+    }
+
+    private async Task CopyGroupsAsync(BackupObject source, CancellationToken cancellationToken)
+    {
         var (tasks, guests, objects) = store.Query(data => (
             data.Tasks.Where(task => task.Method == BackupMethod.Deduplicated && task.TargetId == source.Id && task.CopyTargetId > 0).ToList(),
             data.ProxmoxAccesses.Where(item => item.ObjectId == source.Id && item.CopyTargetId > 0).ToList(),
@@ -197,11 +231,11 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             if (target is null) continue;
             try
             {
-                _busy[source.Id] = $"Kopieren nach „{target.Name}“";
+                _copying[source.Id] = $"nach „{target.Name}“";
                 var count = await copier.RunAsync(group, rule,
                     request => access.OpenAsync(source, request, cancellationToken),
                     request => access.OpenAsync(target, request, cancellationToken),
-                    new CopyActivity(value => _busy[source.Id] = $"Kopieren nach „{target.Name}“: Version {value.Version} von {value.Versions}, {Logic.RunFormat.Bytes(value.SentBytes)} gesendet"),
+                    new CopyActivity(value => _copying[source.Id] = $"nach „{target.Name}“: Version {value.Version} von {value.Versions}, {Logic.RunFormat.Bytes(value.SentBytes)} gesendet"),
                     cancellationToken);
                 if (count > 0) Wake(target.Id);
             }
@@ -215,7 +249,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
         if (errors.Count > 0) throw new RepositoryException(string.Join(" ", errors.Distinct()));
     }
 
-    // Not Progress<T>: that one reports later on another thread, and an activity written after the end would block the repository for good.
+    // Not Progress<T>: that one reports later on another thread, and what is written after the end would stay on the page for good.
     private sealed class CopyActivity(Action<CopyProgress> show) : IProgress<CopyProgress>
     {
         public void Report(CopyProgress value) => show(value);
@@ -253,6 +287,10 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
 
             var rows = data.BackupSnapshots.Where(item => item.Method == BackupMethod.Deduplicated && item.RootPath == status.Id && item.State != RepositoryRules.Expired).ToList();
             RepositoryRules.MarkDeleted(data, rows.Where(item => !states.ContainsKey(item.Token)).Select(item => item.Token), now);
+            // An object that was deleted and created again for the same folder: the runs of the old one go to the new one, or nothing in them could be opened.
+            var runs = rows.Select(row => row.TransferJobId).ToHashSet();
+            foreach (var job in data.TransferJobs.Where(job => job.TargetObjectId != target.Id && runs.Contains(job.Id) && data.Objects.All(item => item.Id != job.TargetObjectId)))
+                (job.TargetObjectId, job.TargetObjectName, job.TargetObjectKind, job.TargetLocation, job.TargetInstanceId) = (target.Id, target.Name, target.Kind.ToString(), target.Location, target.InstanceId);
             foreach (var row in rows)
                 if (states.TryGetValue(row.Token, out var state)) row.State = state == SnapshotState.Ok ? "Completed" : "Damaged";
 

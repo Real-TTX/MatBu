@@ -154,6 +154,19 @@ public sealed class RepositoryHostTests : IDisposable
     }
 
     [Fact]
+    public async Task The_session_that_answers_Proxmox_does_not_hold_back_new_credentials()
+    {
+        var target = NewTarget("ziel");
+        await using var host = NewHost();
+        await SaveAsync(host, At(target, "alt"));
+        var before = _opened;
+        await using var kept = await host.OpenSessionAsync(At(target, "alt"), new SessionRequest { Purpose = SessionPurpose.Manage, Quick = true }, default);
+        await ListAsync(host, At(target, "neu"));
+        Assert.Equal(before + 1, _opened);
+        await Assert.ThrowsAnyAsync<Exception>(() => kept.ListSnapshotsAsync(null, default));
+    }
+
+    [Fact]
     public async Task Many_callers_at_once_get_one_engine()
     {
         var target = NewTarget("ziel");

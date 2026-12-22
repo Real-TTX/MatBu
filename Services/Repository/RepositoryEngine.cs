@@ -77,6 +77,11 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     public RepositoryDescription Description => _description;
     public string Location => _storage.Location;
     public int SessionCount { get { lock (_gate) return _sessions.Count; } }
+    /// <summary>
+    /// Somebody works with the repository. The session the questions of Proxmox hosts are answered through does not count: they ask every few seconds, so it is almost
+    /// always there, and it is opened again when it is lost.
+    /// </summary>
+    public bool IsBusy { get { lock (_gate) return _sessions.Any(session => session.Request is not { Purpose: SessionPurpose.Manage, Quick: true }); } }
 
     // ---- Opening ------------------------------------------------------------------------------------------------------------------
 
@@ -208,6 +213,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         lock (_gate)
         {
             session.ThrowIfUnusable();
+            session.RememberRun();
             for (var index = 0; index < ids.Count; index++) missing[index] = !IsPresent(session, ids[index], today);
         }
         return missing;
@@ -249,6 +255,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             lock (_gate)
             {
                 session.ThrowIfUnusable();
+                session.RememberRun();
                 if (IsPresent(session, chunk.Id, today)) continue;
                 if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind));
                 pack.Add(chunk);
@@ -340,9 +347,9 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (--_storing[id] == 0) _storing.Remove(id);
     }
 
-    private async Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, CancellationToken cancellationToken)
+    private async Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, CancellationToken cancellationToken, bool mayUseReserve = false)
     {
-        await EnsureSpaceAsync(length, cancellationToken);
+        await EnsureSpaceAsync(length, mayUseReserve, cancellationToken);
         await RetryAsync(() => _storage.WriteAsync(PackInfo.PathOf(id), content, id, TrashPath($"{id}.damaged"), cancellationToken), cancellationToken);
     }
 
@@ -444,7 +451,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     private async Task ReadPackAsync(PackInfo pack, long offset, Memory<byte> buffer, ChunkId id, CancellationToken cancellationToken)
     {
-        try { await ReadPackFileAsync(async () => { await _storage.ReadRangeAsync(pack.Path, offset, buffer, cancellationToken); return true; }, pack.State, cancellationToken); }
+        try { await ReadTargetFileAsync(async () => { await _storage.ReadRangeAsync(pack.Path, offset, buffer, cancellationToken); return true; }, pack.State != PackState.Ok, cancellationToken); }
         catch (Exception ex) when (ex is FileNotFoundException or EndOfStreamException or InvalidDataException)
         {
             if (_index.FindPack(pack.No) is null) throw new PackReplacedException();
@@ -456,20 +463,20 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     }
 
     /// <summary>
-    /// Reads from the file of a pack. A target that does not answer is waited for. When it does answer and still this one file cannot be read (a bad sector), an
-    /// <see cref="InvalidDataException"/> says so after about a minute: only the pack is damaged, and neither a restore nor a check may end because of it.
+    /// Reads a file at the target. One that does not answer is waited for. When it does answer and still this one file cannot be read (a bad sector), an
+    /// <see cref="InvalidDataException"/> says so after about a minute: only that file is damaged, and neither a restore nor a check may end because of it.
     /// </summary>
-    private async Task<T> ReadPackFileAsync<T>(Func<Task<T>> read, PackState state, CancellationToken cancellationToken)
+    private async Task<T> ReadTargetFileAsync<T>(Func<Task<T>> read, bool isKnownAsDamaged, CancellationToken cancellationToken)
     {
         var delay = _options.FirstRetryDelay;
-        for (var left = state == PackState.Ok ? 5 : 0; ; left--)
+        for (var left = isKnownAsDamaged ? 0 : 5; ; left--)
         {
             try { return await read(); }
             catch (Exception ex) when (_storage.IsTransient(ex) && !cancellationToken.IsCancellationRequested)
             {
                 await RetryAsync(() => EnsurePresentAsync(cancellationToken), cancellationToken);
-                if (left == 0) throw new InvalidDataException($"Die Blockdatei lässt sich nicht lesen ({ex.Message})", ex);
-                _logger.LogWarning("A pack of repository {Repository} cannot be read, next try in {Delay}: {Message}", Location, delay, ex.Message);
+                if (left == 0) throw new InvalidDataException($"Die Datei lässt sich nicht lesen ({ex.Message})", ex);
+                _logger.LogWarning("A file of repository {Repository} cannot be read, next try in {Delay}: {Message}", Location, delay, ex.Message);
                 await Task.Delay(delay, _options.Clock, cancellationToken);
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(30).Ticks));
             }
@@ -513,6 +520,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         if (snapshot.Group.Length == 0 || snapshot.Group != session.Request.Group) throw new RepositoryException("Die Version gehört nicht zu dieser Sicherung.");
         snapshot = snapshot with { RunId = session.Request.RunId };
+        if (!session.Request.IsCopy) snapshot = snapshot with { Id = "", Imported = false };
         await FlushAsync(session, cancellationToken);
         await _exclusive.WaitAsync(cancellationToken);
         try
@@ -524,13 +532,15 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             await ReconcileIfOldAsync(cancellationToken);
             await EnsureOwnerAsync(cancellationToken);
 
+            if (snapshot.Id.Length > 0 && (!SnapshotId().IsMatch(snapshot.Id) || _index.SnapshotFile(snapshot.Id) is not null))
+                throw new RepositoryException("Die Kennung der kopierten Version ist ungültig oder schon vergeben.");
             var newest = _index.Snapshots(snapshot.Group).FirstOrDefault()?.Info.CreatedUtc;
             // In whole seconds, and never the same one twice in a group: the time says which version is the newest.
             var created = DateTimeOffset.FromUnixTimeSeconds(Now.ToUnixTimeSeconds());
             if (newest >= created) created = newest.Value.AddSeconds(1);
             snapshot = snapshot with
             {
-                Id = snapshot.Id.Length == 32 ? snapshot.Id : Guid.NewGuid().ToString("N"),
+                Id = snapshot.Id.Length > 0 ? snapshot.Id : Guid.NewGuid().ToString("N"),
                 RepositoryId = RepositoryId,
                 CreatedUtc = snapshot.Imported ? snapshot.CreatedUtc : created
             };
@@ -702,7 +712,6 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                     // The packs of the parent are relied on from the first moment, not only when its blocks are asked for.
                     foreach (var no in parent.Packs) _index.Touch(no, Today);
                 }
-                RememberRun(request.Group, request.RunId);
             }
             session.Info = info;
             _sessions.Add(session);
@@ -731,12 +740,32 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         private Exception? _failure;
         private bool _closed;
+        private bool _isRemembered;
 
         public SessionRequest Request => request;
         public SessionInfo Info { get; set; } = new();
         public string ParentId { get; set; } = "";
 
         public void Fail(Exception exception) => _failure ??= exception;
+
+        /// <summary>
+        /// Only from the first block on: a session that just looks (whether there is something to copy) relies on nothing, and must not hold back cleanup every day
+        /// anew. A backup of Proxmox cannot be continued, so nothing has to be kept for it.
+        /// </summary>
+        public void RememberRun()
+        {
+            if (_isRemembered || request.Purpose != SessionPurpose.Backup || request.Quick) return;
+            _isRemembered = true;
+            engine.RememberRun(request.Group, request.RunId);
+        }
+
+        /// <summary>Whoever backs up or restores sees only what belongs to that: such a session may be in the hands of another computer.</summary>
+        private bool MaySee(string id, string group) => request.Purpose switch
+        {
+            SessionPurpose.Backup => group == request.Group,
+            SessionPurpose.Read => request.SnapshotId.Length == 0 || id == request.SnapshotId,
+            _ => true
+        };
 
         public void ThrowIfUnusable()
         {
@@ -751,9 +780,10 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         public Task<SnapshotInfo> CommitAsync(SnapshotDocument snapshot, CancellationToken cancellationToken) => Task.Run(() => engine.CommitAsync(this, snapshot, cancellationToken), cancellationToken);
         public Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => Task.Run(() => engine.ReadAsync(ids, cancellationToken), cancellationToken);
         public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(string? group, CancellationToken cancellationToken) =>
-            Task.Run<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info)], cancellationToken);
+            Task.Run<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info).Where(item => MaySee(item.Id, item.Group))], cancellationToken);
         public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => Task.Run(engine._index.DeletedSnapshots, cancellationToken);
-        public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => Task.Run(() => engine.LoadSnapshot(snapshotId), cancellationToken);
+        public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => 
+            Task.Run(() => engine.LoadSnapshot(snapshotId) is { } snapshot && MaySee(snapshotId, snapshot.Group) ? snapshot : null, cancellationToken);
         public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => Task.Run(() => engine.DeleteByHandAsync(snapshotIds, cancellationToken), cancellationToken);
         public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => Task.Run(() => engine.MarkSnapshot(snapshotId, notes, isProtected), cancellationToken);
         public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => Task.Run(() => engine.GetStatusAsync(cancellationToken), cancellationToken);
@@ -807,20 +837,20 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         }
     }
 
-    private async Task EnsureSpaceAsync(long length, CancellationToken cancellationToken)
+    private async Task EnsureSpaceAsync(long length, bool mayUseReserve, CancellationToken cancellationToken)
     {
         if (Now - _space.At > TimeSpan.FromSeconds(30)) _space = (Now, await _storage.GetSpaceAsync(cancellationToken));
         if (_space.Space is not { } space) return;
         // Enough is left for cleanup (which writes before it deletes) and for whatever else lies on the disk.
         var reserve = Math.Clamp(space.TotalBytes / 20, 512L * 1024 * 1024, 5L * 1024 * 1024 * 1024);
-        reserve = Math.Min(reserve, space.TotalBytes / 4);
+        reserve = mayUseReserve ? 0 : Math.Min(reserve, space.TotalBytes / 4);
         if (space.FreeBytes - length >= reserve)
         {
             _space = (_space.At, space with { FreeBytes = space.FreeBytes - length });
             return;
         }
         _space = default;
-        throw new RepositoryFullException($"Das Ziel ist voll: noch {ByteSize(space.FreeBytes)} frei, {ByteSize(reserve)} hält MatBu als Reserve. Unter „Repository“ lassen sich alte Versionen löschen und Speicher freigeben.");
+        throw new RepositoryFullException($"Das Ziel ist voll: noch {ByteSize(space.FreeBytes)} frei{(mayUseReserve ? "" : $", {ByteSize(reserve)} hält MatBu als Reserve")}. Unter „Repository“ lassen sich alte Versionen löschen und Speicher freigeben.");
     }
 
     private static string ByteSize(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.0} GB" : $"{bytes / (double)(1L << 20):0} MB";

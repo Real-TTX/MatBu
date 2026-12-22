@@ -36,7 +36,11 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public long ConnectionLosses { get; set; }
     public Task<bool> TargetExistsAsync(CancellationToken cancellationToken) => inner.TargetExistsAsync(cancellationToken);
     public Task<IReadOnlyList<StorageEntry>> ListAsync(string folder, CancellationToken cancellationToken) => inner.ListAsync(folder, cancellationToken);
-    public Task<byte[]?> ReadFileAsync(string path, int maximumLength, CancellationToken cancellationToken) => inner.ReadFileAsync(path, maximumLength, cancellationToken);
+    public async Task<byte[]?> ReadFileAsync(string path, int maximumLength, CancellationToken cancellationToken)
+    {
+        EnsureReadable(path);
+        return await inner.ReadFileAsync(path, maximumLength, cancellationToken);
+    }
 
     public async Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken)
     {

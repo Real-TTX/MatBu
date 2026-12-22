@@ -21,6 +21,10 @@
 {
     <div class="mat-alert mat-alert--info" role="status" data-repository-activity="@view.Activity"><icon name="refresh" /><div class="mat-alert__body"><strong>Läuft gerade:</strong> <span>@view.Activity</span></div></div>
 }
+@if (view.Copying.Length > 0)
+{
+    <div class="mat-alert mat-alert--info" role="status" data-repository-copying><icon name="refresh" /><div class="mat-alert__body"><strong>Kopie läuft:</strong> <span>@view.Copying</span></div></div>
+}
 @if (!string.IsNullOrWhiteSpace(record?.Message))
 {
     <div class="mat-alert @(record.State == "Ok" ? "mat-alert--info" : "mat-alert--danger")" role="status"><icon name="@(record.State == "Ok" ? "info" : "x-circle")" /><div class="mat-alert__body">@record.Message</div></div>
