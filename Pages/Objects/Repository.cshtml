@@ -54,7 +54,7 @@
             }
             else
             {
-                <dt>Versionen</dt><dd>@record.VersionCount.ToString("N0")@(record.DamagedVersions > 0 ? $", davon {record.DamagedVersions:N0} beschädigt" : "")</dd>
+                <dt>Versionen</dt><dd>@RunFormat.Count(record.VersionCount)@(record.DamagedVersions > 0 ? $", davon {RunFormat.Count(record.DamagedVersions)} beschädigt" : "")</dd>
                 <dt>Belegt</dt><dd><span class="mat-mono">@RunFormat.Bytes(record.StoredBytes)</span></dd>
                 <dt>Alle Versionen zusammen</dt><dd><span class="mat-mono">@RunFormat.Bytes(record.VersionBytes)</span>@if (record.StoredBytes > 0 && record.VersionBytes >= record.StoredBytes * 1.1) { <small class="mat-muted"> · das @((record.VersionBytes / (double)record.StoredBytes).ToString("0.#"))-Fache des belegten Platzes</small> }</dd>
                 @if (record.TotalBytes > 0)
@@ -62,7 +62,7 @@
                     <dt>Frei am Ziel</dt><dd><span class="mat-mono">@RunFormat.Bytes(record.FreeBytes)</span> <small class="mat-muted">von @RunFormat.Bytes(record.TotalBytes)</small></dd>
                 }
                 <dt>Zuletzt aufgeräumt</dt><dd class="mat-mono">@When(record.LastCleanupDate)</dd>
-                <dt>Zuletzt geprüft</dt><dd><span class="mat-mono">@When(record.LastCheckDate)</span> <small class="mat-muted">· jeden Tag ein Teil, in einem Monat alles@(record.UncheckedPacks > 0 ? $"; {record.UncheckedPacks:N0} neue Blockdateien stehen noch aus" : "")</small></dd>
+                <dt>Zuletzt geprüft</dt><dd><span class="mat-mono">@When(record.LastCheckDate)</span> <small class="mat-muted">· jeden Tag ein Teil, in einem Monat alles@(record.UncheckedPacks > 0 ? $"; {RunFormat.Count(record.UncheckedPacks)} neue Blockdateien stehen noch aus" : "")</small></dd>
             }
         </dl>
         @if (Model.HasFailed && Model.CanEdit)

@@ -1,3 +1,5 @@
+using MatBu.Logic;
+
 namespace MatBu.Services.Repository;
 
 /// <summary>
@@ -19,7 +21,7 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
 
     public int Parallelism => 4;
     public Action<ManifestEntry, long>? Advanced { get; set; }
-    public IReadOnlyList<string> Notes => _links == 0 ? [] : [$"{_links:N0} symbolische Links, Pipes oder Geräte wurden ausgelassen: Eine Freigabe kann sie nicht aufnehmen."];
+    public IReadOnlyList<string> Notes => _links == 0 ? [] : [$"{RunFormat.Count(_links)} symbolische Links, Pipes oder Geräte wurden ausgelassen: Eine Freigabe kann sie nicht aufnehmen."];
 
     /// <summary>Without its target there is no point in going on; an error of one file is only that.</summary>
     private static async Task<T> AskAsync<T>(Func<Task<T>> action)

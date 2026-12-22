@@ -39,7 +39,6 @@ public sealed partial class BackupTaskExecutor
             SourceName = source.Name,
             Group = RepositoryRules.GroupOf(task),
             RunId = transferId,
-            RunNumber = job.Id,
             Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast }
         };
         // The figures of this attempt; those of a Secondary only ever grow.
@@ -162,13 +161,13 @@ public sealed partial class BackupTaskExecutor
         var stats = version.Stats;
         const int shown = 20;
         foreach (var warning in result.Warnings.Take(shown)) AppendStep(job.Id, "Hinweis", "Warning", warning, sourceInstance.Name, job.SourceLocation);
-        if (result.WarningCount > shown) AppendStep(job.Id, "Hinweis", "Warning", $"Insgesamt gibt es {result.WarningCount:N0} Hinweise; nur die ersten stehen hier.", sourceInstance.Name, job.SourceLocation);
+        if (result.WarningCount > shown) AppendStep(job.Id, "Hinweis", "Warning", $"Insgesamt gibt es {RunFormat.Count(result.WarningCount)} Hinweise; nur die ersten stehen hier.", sourceInstance.Name, job.SourceLocation);
 
         MarkJob(job.Id, "Completed", stats.Bytes, stats.Bytes, destination, speed: 0, resolvedDestination: destination);
-        var saved = $"{stats.Files:N0} Dateien, {RunFormat.Bytes(stats.Bytes)}. Gelesen: {RunFormat.Bytes(stats.ReadBytes)}, neu gespeichert: {RunFormat.Bytes(stats.StoredBytes)}.";
+        var saved = $"{RunFormat.Count(stats.Files)} Dateien, {RunFormat.Bytes(stats.Bytes)}. Gelesen: {RunFormat.Bytes(stats.ReadBytes)}, neu gespeichert: {RunFormat.Bytes(stats.StoredBytes)}.";
         AppendStep(job.Id, "Sicherung", "Completed", saved, targetInstance.Name, destination, stats.StoredBytes, stats.Bytes);
         if (result.SourceShrank)
-            AppendStep(job.Id, "Retention", "Warning", $"Die Quelle ist stark geschrumpft (vorher {result.ParentFiles:N0} Dateien, jetzt {stats.Files:N0}). Alte Versionen bleiben deshalb erhalten, bis die Aufbewahrung im Job wieder freigegeben wird.", sourceInstance.Name, job.SourceLocation);
+            AppendStep(job.Id, "Retention", "Warning", $"Die Quelle ist stark geschrumpft (vorher {RunFormat.Count(result.ParentFiles)} Dateien, jetzt {RunFormat.Count(stats.Files)}). Alte Versionen bleiben deshalb erhalten, bis die Aufbewahrung im Job wieder freigegeben wird.", sourceInstance.Name, job.SourceLocation);
 
         // The connection was gone for so long that this version is not the backup this start was meant to make.
         if (result.WasCompletedBefore && DateTimeOffset.UtcNow - version.CreatedUtc > TimeSpan.FromHours(1))

@@ -92,6 +92,9 @@ public static class RunFormat
     /// <summary>"3 Hinweise": files a run could not save as they are.</summary>
     public static string Warnings(TransferJob job) => job.WarningCount == 1 ? "1 Hinweis" : $"{Number(job.WarningCount, 0)} Hinweise";
 
+    /// <summary>"15.003", whatever the culture is.</summary>
+    public static string Count(long value) => Number(value, 0);
+
     public static int Share(long value, long total) => total <= 0 ? 0 : (int)Math.Clamp(value * 100 / total, 0, 100);
 
     /// <summary>What is left of a run: its end for a finished one, else the time at the current speed.</summary>

@@ -90,8 +90,8 @@ public static partial class RepositoryLogic
     {
         var result = await session.MaintainAsync(new MaintenanceRequest { CheckPart = 1 }, cancellationToken);
         return result.DamagedPacks == 0
-            ? $"Alles gelesen und geprüft: {result.CheckedPacks:N0} Blockdateien, kein Schaden."
-            : $"{result.DamagedPacks:N0} von {result.CheckedPacks:N0} Blockdateien sind beschädigt.";
+            ? $"Alles gelesen und geprüft: {RunFormat.Count(result.CheckedPacks)} Blockdateien, kein Schaden."
+            : $"{RunFormat.Count(result.DamagedPacks)} von {RunFormat.Count(result.CheckedPacks)} Blockdateien sind beschädigt.";
     });
 
     /// <summary>Frees what nobody needs at once, without the days for which it otherwise could be fetched back.</summary>

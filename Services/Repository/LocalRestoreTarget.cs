@@ -26,7 +26,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
     private readonly RestoreNames _names = new();
     private bool? _ignoresCase;
 
-    public int Parallelism => 4;
+    /// <summary>Every file is forced onto the disk before it counts. A disk does that for many files in the time it takes for one, so many are on their way at once.</summary>
+    public int Parallelism => 32;
     public Action<ManifestEntry, long>? Advanced { get; set; }
     public IReadOnlyList<string> Notes { get { lock (_gate) return [.. _notes]; } }
 
@@ -194,7 +195,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
                 var handle = output.SafeFileHandle;
                 await RestoreContent.WriteAsync(entry, reader, existing is null ? null : (ReadExisting, length), (offset, content, token) => RandomAccess.WriteAsync(handle, content, offset, token), writing, cancellationToken);
                 RandomAccess.SetLength(handle, entry.Size);
-                output.Flush(flushToDisk: true);
+                // On a thread of its own: it waits for the disk, and so many waiting at once would leave none for the pages of MatBu.
+                await Task.Factory.StartNew(() => output.Flush(flushToDisk: true), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 PosixFile.DropFromCache(handle);
                 if (!await RestoreContent.IsSameAsync(entry, reader, (offset, buffer, token) => ReadAsync(handle, offset, buffer, token), readingBack, cancellationToken))
                     throw new IOException("Die Datei kam nicht so am Ziel an, wie sie geschrieben wurde");

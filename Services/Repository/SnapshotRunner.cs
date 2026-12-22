@@ -9,7 +9,6 @@ public sealed record SnapshotOrder
     public string SourceName { get; init; } = "";
     public string Group { get; init; } = "";
     public string RunId { get; init; } = "";
-    public long RunNumber { get; init; }
     public SnapshotTaskInfo Task { get; init; } = new();
     /// <summary>The repository is elsewhere: the session the Primary has opened for this run.</summary>
     public string SessionId { get; init; } = "";

@@ -202,10 +202,10 @@ public sealed class RepositoryRestoreService(
         {
             var report = await RestoreAsync(jobId, repository, instance, order, transferId, stop.Token);
             foreach (var error in report.Errors) store.AppendStep(jobId, "Hinweis", "Warning", error, instance.Name, destination, userId: userId);
-            var summary = $"{report.Files:N0} Datei(en) mit {RunFormat.Bytes(report.Bytes)} nach '{destination}' wiederhergestellt" +
-                (report.UnchangedFiles > 0 ? $", {report.UnchangedFiles:N0} davon lagen schon dort" : "") + ".";
+            var summary = $"{RunFormat.Count(report.Files)} Datei(en) mit {RunFormat.Bytes(report.Bytes)} nach '{destination}' wiederhergestellt" +
+                (report.UnchangedFiles > 0 ? $", {RunFormat.Count(report.UnchangedFiles)} davon lagen schon dort" : "") + ".";
             // Someone who restores wants everything back: one missing file is a failure they have to see, although the others are there.
-            if (report.ErrorCount > 0) throw new IOException($"{report.ErrorCount:N0} Eintrag/Einträge konnten nicht wiederhergestellt werden, siehe Protokoll. {summary}");
+            if (report.ErrorCount > 0) throw new IOException($"{RunFormat.Count(report.ErrorCount)} Eintrag/Einträge konnten nicht wiederhergestellt werden, siehe Protokoll. {summary}");
             End(jobId, TransferJobLogic.Completed, JobPhase.Completed, "", report.Bytes, destination);
             store.AppendStep(jobId, "Restore", "Completed", summary, instance.Name, destination, report.Bytes, report.Bytes, userId);
             store.AppendStep(version.Id, "Restore", "Completed", $"Restore Job #{jobId}: {summary}", instance.Name, destination, report.Bytes, report.Bytes, userId);

@@ -133,7 +133,7 @@ public static class RepositoryCommandLine
             await output.WriteLineAsync($"{group.First().Name}  ({group.Key})");
             foreach (var version in group)
                 await output.WriteLineAsync($"  {version.Id}  {version.CreatedUtc:yyyy-MM-dd HH:mm} UTC  {RunFormat.Bytes(version.Stats.Bytes),10}" +
-                    (version.Kind == SnapshotDocument.FilesKind ? $"  {version.Stats.Files:N0} Datei(en)" : "") + (version.Protected ? "  geschützt" : "") + (version.State == SnapshotState.Ok ? "" : "  BESCHÄDIGT"));
+                    (version.Kind == SnapshotDocument.FilesKind ? $"  {RunFormat.Count(version.Stats.Files)} Datei(en)" : "") + (version.Protected ? "  geschützt" : "") + (version.State == SnapshotState.Ok ? "" : "  BESCHÄDIGT"));
         }
         if (versions.Count == 0) await output.WriteLineAsync("Das Repository enthält keine Version.");
         return Done;
@@ -164,7 +164,7 @@ public static class RepositoryCommandLine
         await session.MaintainAsync(new MaintenanceRequest { CheckPart = 1 }, cancellationToken);
         var status = await session.GetStatusAsync(cancellationToken);
         var damaged = (await session.ListSnapshotsAsync(null, cancellationToken)).Where(version => version.State != SnapshotState.Ok).ToList();
-        await output.WriteLineAsync($"{status.PackCount:N0} Blockdatei(en) mit {RunFormat.Bytes(status.StoredBytes)} gelesen, {status.DamagedPacks:N0} davon beschädigt oder nicht da. {status.SnapshotCount:N0} Version(en), {damaged.Count:N0} davon beschädigt.");
+        await output.WriteLineAsync($"{RunFormat.Count(status.PackCount)} Blockdatei(en) mit {RunFormat.Bytes(status.StoredBytes)} gelesen, {RunFormat.Count(status.DamagedPacks)} davon beschädigt oder nicht da. {RunFormat.Count(status.SnapshotCount)} Version(en), {RunFormat.Count(damaged.Count)} davon beschädigt.");
         foreach (var version in damaged) await output.WriteLineAsync($"  {version.Id}  {version.CreatedUtc:yyyy-MM-dd HH:mm} UTC  {version.Name}");
         return status.DamagedPacks == 0 && damaged.Count == 0 ? Done : Incomplete;
     }
@@ -194,9 +194,9 @@ public static class RepositoryCommandLine
         await using var target = new LocalRestoreTarget(options.To);
         var report = await new VersionRestorer(NullLogger<VersionRestorer>.Instance).RunAsync(snapshot, reader, options.Paths, target, new Progress(error), cancellationToken);
         foreach (var message in report.Errors) await error.WriteLineAsync(message);
-        await output.WriteLineAsync($"{report.Files:N0} Datei(en) mit {RunFormat.Bytes(report.Bytes)} nach '{options.To}' wiederhergestellt" + (report.UnchangedFiles > 0 ? $", {report.UnchangedFiles:N0} davon lagen schon dort." : "."));
+        await output.WriteLineAsync($"{RunFormat.Count(report.Files)} Datei(en) mit {RunFormat.Bytes(report.Bytes)} nach '{options.To}' wiederhergestellt" + (report.UnchangedFiles > 0 ? $", {RunFormat.Count(report.UnchangedFiles)} davon lagen schon dort." : "."));
         if (report.ErrorCount == 0) return Done;
-        await error.WriteLineAsync($"{report.ErrorCount:N0} Eintrag/Einträge konnten nicht wiederhergestellt werden.");
+        await error.WriteLineAsync($"{RunFormat.Count(report.ErrorCount)} Eintrag/Einträge konnten nicht wiederhergestellt werden.");
         return Incomplete;
     }
 
@@ -242,7 +242,7 @@ public static class RepositoryCommandLine
                     position += block.Length;
                     advanced(position);
                 }
-                if (position != length) throw new RepositoryDamagedException($"Es fehlt ein Teil des Inhalts ({position:N0} von {length:N0} Byte).");
+                if (position != length) throw new RepositoryDamagedException($"Es fehlt ein Teil des Inhalts ({RunFormat.Count(position)} von {RunFormat.Count(length)} Byte).");
                 file.SetLength(length);
                 file.Flush(flushToDisk: true);
             }

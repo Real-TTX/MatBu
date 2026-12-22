@@ -25,6 +25,8 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
     private const int ErrorsInReport = 100;
     /// <summary>A longer file is written alone, so the memory for blocks stays that of one file.</summary>
     private const long SmallFile = 4 * 1024 * 1024;
+    /// <summary>So much of the content of small files may be on its way at once.</summary>
+    private const long SmallFilesBytes = 16 * 1024 * 1024;
     private const int RememberedLinks = 100_000;
     private static readonly TimeSpan ReportInterval = TimeSpan.FromMilliseconds(500);
 
@@ -52,7 +54,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
         // Where the first copy of a file lies whose own name is not restored: its other names become links to that copy.
         private readonly Dictionary<string, string> _copies = new(StringComparer.Ordinal);
         private Exception? _fatal;
-        private long _files, _folders, _bytes, _unchanged, _written, _position, _errorCount, _totalBytes, _lastReport;
+        private long _files, _folders, _bytes, _unchanged, _written, _position, _errorCount, _totalBytes, _lastReport, _runningBytes;
 
         public async Task<RestoreReport> ExecuteAsync()
         {
@@ -200,9 +202,10 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
                 return;
             }
             Task[] running;
-            while ((running = Running()).Length >= parallelism) await Task.WhenAny(running);
+            while ((running = Running()).Length >= parallelism || running.Length > 0 && Interlocked.Read(ref _runningBytes) + entry.Size > SmallFilesBytes) await Task.WhenAny(running);
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_gate) _running.Add(completion.Task);
+            Interlocked.Add(ref _runningBytes, entry.Size);
             _ = Task.Run(async () =>
             {
                 try { await RestoreFileAsync(entry); }
@@ -210,6 +213,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
                 catch (Exception ex) { _fatal ??= ex; }
                 finally
                 {
+                    Interlocked.Add(ref _runningBytes, -entry.Size);
                     lock (_gate) _running.Remove(completion.Task);
                     completion.SetResult();
                 }

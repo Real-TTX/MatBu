@@ -43,7 +43,7 @@ public static class RestoreContent
         await foreach (var chunk in reader.ContentAsync(entry, cancellationToken))
         {
             if (offset + chunk.Length > entry.Size) return false;
-            if (buffer.Length < chunk.Length) buffer = new byte[Math.Max(chunk.Length, FastCdc.Normal)];
+            if (buffer.Length < chunk.Length) buffer = new byte[Math.Max(chunk.Length, Math.Min(entry.Size, FastCdc.Normal))];
             await read(offset, buffer.AsMemory(0, chunk.Length), cancellationToken);
             if (ChunkId.Of(buffer.AsSpan(0, chunk.Length)) != chunk.Id) return false;
             offset += chunk.Length;
@@ -70,7 +70,7 @@ public static class RestoreContent
             if (chunk.Length == FastCdc.Maximum && chunk.Id == ZeroBlock) continue;
             if (old is { } existing && offset <= existing.Length)
             {
-                if (buffer.Length < chunk.Length) buffer = new byte[Math.Max(chunk.Length, FastCdc.Normal)];
+                if (buffer.Length < chunk.Length) buffer = new byte[Math.Max(chunk.Length, Math.Min(entry.Size, FastCdc.Normal))];
                 var piece = buffer.AsMemory(0, chunk.Length);
                 await existing.Read(place, piece, cancellationToken);
                 if (ChunkId.Of(piece.Span) == chunk.Id)
