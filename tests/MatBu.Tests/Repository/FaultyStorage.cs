@@ -1,0 +1,67 @@
+using MatBu.Services.Repository;
+
+namespace MatBu.Tests.Repository;
+
+/// <summary>A target that fails: from the n-th change on (a crash, a power failure) or for a while (a NAS that restarts).</summary>
+internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStorage
+{
+    private int _changes;
+    /// <summary>The change with this number and all later ones fail for good; half of the content of a write may have arrived.</summary>
+    public int? FailFrom { get; set; }
+    /// <summary>So many changes fail, then the target is back.</summary>
+    public int TransientFailures { get; set; }
+    public StorageSpace? Space { get; set; }
+    public int Changes => _changes;
+    public Func<string, Task>? BeforeMove { get; set; }
+
+    private void Change()
+    {
+        if (TransientFailures > 0)
+        {
+            TransientFailures--;
+            throw new IOException("NAS antwortet nicht");
+        }
+        if (FailFrom is { } limit && Interlocked.Increment(ref _changes) > limit) throw new UnauthorizedAccessException("Stromausfall");
+        if (FailFrom is null) Interlocked.Increment(ref _changes);
+    }
+
+    public string Location => inner.Location;
+    public long ConnectionLosses { get; set; }
+    public Task<bool> TargetExistsAsync(CancellationToken cancellationToken) => inner.TargetExistsAsync(cancellationToken);
+    public Task<IReadOnlyList<StorageEntry>> ListAsync(string folder, CancellationToken cancellationToken) => inner.ListAsync(folder, cancellationToken);
+    public Task<byte[]?> ReadFileAsync(string path, int maximumLength, CancellationToken cancellationToken) => inner.ReadFileAsync(path, maximumLength, cancellationToken);
+    public Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken) => inner.ReadRangeAsync(path, offset, buffer, cancellationToken);
+    public Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken) => inner.HashAsync(path, cancellationToken);
+
+    public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
+    {
+        try { Change(); }
+        catch (UnauthorizedAccessException)
+        {
+            // What a crash leaves behind: an unfinished file.
+            var folder = Path.Combine(inner.Location, "incoming");
+            Directory.CreateDirectory(folder);
+            await File.WriteAllBytesAsync(Path.Combine(folder, Guid.NewGuid().ToString("N") + ".partial"), content[0].ToArray(), cancellationToken);
+            throw;
+        }
+        await inner.WriteAsync(path, content, hash, replacedTo, cancellationToken);
+    }
+
+    public async Task<bool> MoveAsync(string from, string to, CancellationToken cancellationToken)
+    {
+        if (BeforeMove is not null) await BeforeMove(from);
+        Change();
+        return await inner.MoveAsync(from, to, cancellationToken);
+    }
+
+    public Task DeleteFileAsync(string path, CancellationToken cancellationToken)
+    {
+        Change();
+        return inner.DeleteFileAsync(path, cancellationToken);
+    }
+
+    public Task DeleteFolderAsync(string folder, CancellationToken cancellationToken) => inner.DeleteFolderAsync(folder, cancellationToken);
+    public Task<StorageSpace?> GetSpaceAsync(CancellationToken cancellationToken) => Space is null ? inner.GetSpaceAsync(cancellationToken) : Task.FromResult(Space);
+    public bool IsTransient(Exception exception) => exception.Message == "NAS antwortet nicht" || inner.IsTransient(exception);
+    public void Dispose() => inner.Dispose();
+}

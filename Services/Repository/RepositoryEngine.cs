@@ -1,0 +1,794 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace MatBu.Services.Repository;
+
+public sealed record RepositoryOptions
+{
+    /// <summary>The folder of this repository on this computer (index, cache of manifests). Everything in it can be rebuilt.</summary>
+    public required string DataFolder { get; init; }
+    /// <summary>The MatBu that works on the repository; stays the same over restarts.</summary>
+    public required string InstanceId { get; init; }
+    public string InstanceName { get; init; } = "";
+    /// <summary>The name a new repository gets.</summary>
+    public string Name { get; init; } = "";
+    /// <summary>Another MatBu has worked here last: take the repository over instead of refusing.</summary>
+    public bool TakeOver { get; init; }
+    /// <summary>Only look (command line, reading in): nothing is written to the target.</summary>
+    public bool ReadOnly { get; init; }
+    /// <summary>False when a repository is known to have been here: a missing one is then an error, never an empty new one.</summary>
+    public bool AllowCreate { get; init; } = true;
+    /// <summary>How long a write to a target that does not answer is repeated.</summary>
+    public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(10);
+    public TimeSpan FirstRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+}
+
+/// <summary>
+/// The store of one repository: exactly one per repository and process, shared by every session. It collects blocks in packs, writes them, remembers where
+/// they lie and makes versions out of them.
+/// <para>The order that keeps data safe: pack written → read back and compared → named → index; only when every block a version names lies in such a pack
+/// is the version file written, by the same rule. A crash at any point leaves at most packs nobody needs. No finished file is ever changed.</para>
+/// <para>Two locks: <c>_gate</c> (short, in memory) decides whether a block is there, <c>_exclusive</c> (long) lets only one of commit, deletion, cleanup and
+/// comparison with the target run at a time, so nothing disappears between the check of a version and its file.</para>
+/// </summary>
+public sealed partial class RepositoryEngine : IAsyncDisposable
+{
+    private const int PacksInWork = 2;
+    private const int ReadAnswerLimit = 8 * 1024 * 1024;
+    private const int MaximumSnapshotFile = 256 * 1024 * 1024;
+    private static readonly TimeSpan ReconcileInterval = TimeSpan.FromHours(1);
+
+    private readonly IRepositoryStorage _storage;
+    private readonly RepositoryOptions _options;
+    private readonly ILogger _logger;
+    private readonly RepositoryIndex _index;
+    private readonly MetadataCache _cache;
+    private readonly FileStream _dataLock;
+    private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _exclusive = new(1, 1);
+    private readonly SemaphoreSlim _writerSlots = new(PacksInWork, PacksInWork);
+    private readonly Dictionary<ChunkKind, PackBuilder> _open = [];
+    private readonly Dictionary<PackBuilder, Task> _writing = [];
+    private readonly HashSet<Session> _sessions = [];
+    private readonly CancellationTokenSource _closing = new();
+    private readonly string _startId = Guid.NewGuid().ToString("N");
+    private RepositoryDescription _description = new();
+    private RepositoryOwner? _owner;
+    private DateTimeOffset _lastReconcile = DateTimeOffset.MinValue;
+    private long _reconciledAtLoss;
+    private bool _disposed;
+    private (DateTimeOffset At, StorageSpace? Space) _space;
+
+    private RepositoryEngine(IRepositoryStorage storage, RepositoryOptions options, ILogger logger, RepositoryIndex index, FileStream dataLock)
+    {
+        _storage = storage;
+        _options = options;
+        _logger = logger;
+        _index = index;
+        _dataLock = dataLock;
+        _cache = new MetadataCache(Path.Combine(options.DataFolder, "metadata"));
+    }
+
+    public string RepositoryId => _description.Id;
+    public RepositoryDescription Description => _description;
+    public string Location => _storage.Location;
+    public int SessionCount { get { lock (_gate) return _sessions.Count; } }
+
+    // ---- Opening ------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>Reads "repository.json" without opening the repository; null when there is none.</summary>
+    public static async Task<RepositoryDescription?> DescribeAsync(IRepositoryStorage storage, CancellationToken cancellationToken)
+    {
+        var file = await storage.ReadFileAsync("repository.json", 64 * 1024, cancellationToken);
+        if (file is null) return null;
+        RepositoryDescription description;
+        try { description = RepositoryJson.FromBytes<RepositoryDescription>(file); }
+        catch (System.Text.Json.JsonException ex) { throw new RepositoryException($"'{storage.Location}/repository.json' ist beschädigt.", ex); }
+        if (description.Format != RepositoryDescription.FormatName || description.Id.Length != 32) throw new RepositoryException($"In '{storage.Location}' liegt kein Repository von MatBu.");
+        if (description.MinReaderVersion > RepositoryDescription.CurrentVersion || description.Chunker != FastCdc.Name)
+            throw new RepositoryException("Dieses Repository wurde von einer neueren MatBu-Version angelegt. Bitte MatBu aktualisieren.");
+        return description;
+    }
+
+    /// <summary>Creates "repository.json" and the note for people who find the folder one day.</summary>
+    public static async Task<RepositoryDescription> CreateAsync(IRepositoryStorage storage, string name, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var description = new RepositoryDescription { Id = Guid.NewGuid().ToString("N"), Name = name, CreatedUtc = now };
+        await WriteSmallAsync(storage, "LIESMICH.txt", Encoding.UTF8.GetBytes(ReadMe), cancellationToken);
+        await WriteSmallAsync(storage, "repository.json", RepositoryJson.ToBytes(description), cancellationToken);
+        return description;
+    }
+
+    public static async Task<RepositoryEngine> OpenAsync(IRepositoryStorage storage, RepositoryDescription description, RepositoryOptions options, ILogger logger, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(options.DataFolder);
+        FileStream dataLock;
+        try { dataLock = new FileStream(Path.Combine(options.DataFolder, "engine.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException ex) { throw new RepositoryException("Dieses Repository ist bereits in einem anderen MatBu-Prozess auf diesem Computer geöffnet.", ex); }
+
+        RepositoryIndex index;
+        var indexPath = Path.Combine(options.DataFolder, "index.db");
+        try
+        {
+            try { index = new RepositoryIndex(indexPath); }
+            catch (Microsoft.Data.Sqlite.SqliteException ex)
+            {
+                logger.LogWarning(ex, "The index of repository {Repository} is damaged and is built again from the target", description.Id);
+                foreach (var file in new[] { indexPath, indexPath + "-wal", indexPath + "-shm" }) File.Delete(file);
+                index = new RepositoryIndex(indexPath);
+            }
+        }
+        catch
+        {
+            dataLock.Dispose();
+            throw;
+        }
+
+        var engine = new RepositoryEngine(storage, options, logger, index, dataLock) { _description = description };
+        try
+        {
+            if (index.GetMeta("repository") is { } known && known != description.Id) throw new RepositoryException("Der lokale Index gehört zu einem anderen Repository.");
+            index.SetMeta("repository", description.Id);
+            await engine.BecomeOwnerAsync(cancellationToken);
+            if (!options.ReadOnly) await engine.RemoveUnfinishedFilesAsync(cancellationToken);
+            await engine.ReconcileAsync(cancellationToken);
+            return engine;
+        }
+        catch
+        {
+            await engine.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task BecomeOwnerAsync(CancellationToken cancellationToken)
+    {
+        if (_options.ReadOnly) return;
+        var latest = await FindOwnerAsync(cancellationToken);
+        if (latest is not null && latest.InstanceId != _options.InstanceId && !_options.TakeOver)
+            throw new RepositoryOwnershipException(
+                $"Dieses Repository gehört zu MatBu „{latest.InstanceName}“ (zuletzt geöffnet {latest.OpenedUtc:dd.MM.yyyy HH:mm} UTC). Zwei MatBu dürfen nicht gleichzeitig hineinschreiben. Wenn das andere nicht mehr läuft, das Repository übernehmen.");
+        _owner = new RepositoryOwner
+        {
+            Epoch = (latest?.Epoch ?? 0) + 1,
+            InstanceId = _options.InstanceId,
+            InstanceName = _options.InstanceName,
+            StartId = _startId,
+            OpenedUtc = Now
+        };
+        await WriteSmallAsync(_storage, $"owner/{_owner.Epoch:D8}-{_startId}.json", RepositoryJson.ToBytes(_owner), cancellationToken);
+        await EnsureOwnerAsync(cancellationToken);
+        foreach (var entry in await _storage.ListAsync("owner", cancellationToken))
+            if (EpochOf(entry.Name) is { } epoch && epoch < _owner.Epoch - 5) await _storage.DeleteFileAsync("owner/" + entry.Name, cancellationToken);
+    }
+
+    /// <summary>Before every version, deletion and cleanup: nobody else may have opened the repository since.</summary>
+    private async Task EnsureOwnerAsync(CancellationToken cancellationToken)
+    {
+        if (_options.ReadOnly || _owner is null) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
+        var latest = await FindOwnerAsync(cancellationToken) ?? throw new RepositoryNotFoundException($"Das Repository in '{Location}' ist nicht mehr da. Ist die Freigabe eingehängt?");
+        if (latest.StartId == _startId) return;
+        throw new RepositoryOwnershipException(latest.InstanceId == _options.InstanceId
+            ? "Eine zweite Kopie dieses MatBu (gleiche Kennung, z. B. eine geklonte VM) hat das Repository geöffnet. Diese hier schreibt nicht mehr hinein. Bitte eine der beiden beenden und die andere neu starten."
+            : $"MatBu „{latest.InstanceName}“ hat dieses Repository übernommen. Diese Instanz schreibt nicht mehr hinein.");
+    }
+
+    private async Task<RepositoryOwner?> FindOwnerAsync(CancellationToken cancellationToken)
+    {
+        var files = (await _storage.ListAsync("owner", cancellationToken)).Where(entry => EpochOf(entry.Name) is not null).OrderByDescending(entry => entry.Name, StringComparer.Ordinal);
+        foreach (var entry in files)
+        {
+            if (await _storage.ReadFileAsync("owner/" + entry.Name, 64 * 1024, cancellationToken) is not { } content) continue;
+            try { return RepositoryJson.FromBytes<RepositoryOwner>(content); }
+            catch (System.Text.Json.JsonException) { _logger.LogWarning("Unreadable owner file {File} in {Repository}", entry.Name, Location); }
+        }
+        return null;
+    }
+
+    private static long? EpochOf(string name) =>
+        name.Length > 9 && name[8] == '-' && name.EndsWith(".json", StringComparison.Ordinal) && long.TryParse(name.AsSpan(0, 8), out var epoch) ? epoch : null;
+
+    private async Task RemoveUnfinishedFilesAsync(CancellationToken cancellationToken)
+    {
+        // Nobody else writes here (BecomeOwnerAsync), so whatever lies in "incoming" is left over from a crash.
+        foreach (var entry in await _storage.ListAsync("incoming", cancellationToken))
+            if (!entry.IsFolder && entry.Name.EndsWith(".partial", StringComparison.Ordinal)) await _storage.DeleteFileAsync("incoming/" + entry.Name, cancellationToken);
+    }
+
+    // ---- Blocks -------------------------------------------------------------------------------------------------------------------
+
+    private bool[] FindMissing(Session session, IReadOnlyList<ChunkId> ids)
+    {
+        var missing = new bool[ids.Count];
+        var today = Today;
+        lock (_gate)
+        {
+            session.ThrowIfUnusable();
+            for (var index = 0; index < ids.Count; index++) missing[index] = !IsPresent(session, ids[index], today);
+        }
+        return missing;
+    }
+
+    /// <summary>Under <c>_gate</c>. Whoever hears "present" relies on it: the pack is touched, or the session waits for it with the others.</summary>
+    private bool IsPresent(Session session, ChunkId id, int today)
+    {
+        if (FindPending(id) is { } pending)
+        {
+            pending.Pack.Contributors.Add(session);
+            return true;
+        }
+        if (_index.Find(id) is not { } found || found.Pack.State != PackState.Ok) return false;
+        _index.Touch(found.Pack.No, today);
+        return true;
+    }
+
+    private (PackBuilder Pack, StoredChunk Chunk)? FindPending(ChunkId id)
+    {
+        foreach (var pack in _open.Values)
+            if (pack.Find(id) is { } chunk) return (pack, chunk);
+        foreach (var pack in _writing.Keys)
+            if (pack.Find(id) is { } chunk) return (pack, chunk);
+        return null;
+    }
+
+    private async Task<long> PutAsync(Session session, IReadOnlyList<StoredChunk> chunks, bool verify, CancellationToken cancellationToken)
+    {
+        if (_options.ReadOnly) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
+        long added = 0;
+        var today = Today;
+        foreach (var chunk in chunks)
+        {
+            if (verify) ChunkCodec.Decode(chunk);
+            await WaitForRoomAsync(cancellationToken);
+            lock (_gate)
+            {
+                session.ThrowIfUnusable();
+                if (IsPresent(session, chunk.Id, today)) continue;
+                if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind));
+                pack.Add(chunk);
+                pack.Contributors.Add(session);
+                added += chunk.Data.Length;
+                if (pack.IsFull) Seal(pack);
+            }
+        }
+        return added;
+    }
+
+    /// <summary>Under <c>_gate</c>: nothing more goes into the pack, and it is written in the background.</summary>
+    private void Seal(PackBuilder pack)
+    {
+        _open.Remove(pack.Kind);
+        _writing.Add(pack, Task.Run(() => WritePackAsync(pack)));
+    }
+
+    /// <summary>The brake: at most two full packs wait for the target, so a slow one never fills the memory.</summary>
+    private async Task WaitForRoomAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task[] writing;
+            lock (_gate)
+            {
+                if (_writing.Count <= PacksInWork) return;
+                writing = [.. _writing.Values];
+            }
+            await Task.WhenAny(writing).WaitAsync(cancellationToken);
+        }
+    }
+
+    private async Task WritePackAsync(PackBuilder pack)
+    {
+        try
+        {
+            await _writerSlots.WaitAsync(_closing.Token);
+            try
+            {
+                var (content, id, length) = pack.Finish();
+                await StorePackAsync(content, id, length, _closing.Token);
+                _index.AddPack(id, pack.Kind, length, pack.Entries, Now);
+            }
+            finally { _writerSlots.Release(); }
+            lock (_gate) _writing.Remove(pack);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "A pack of repository {Repository} could not be written", Location);
+            lock (_gate)
+            {
+                _writing.Remove(pack);
+                foreach (var session in pack.Contributors.OfType<Session>()) session.Fail(exception);
+            }
+        }
+    }
+
+    private async Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, CancellationToken cancellationToken)
+    {
+        await EnsureSpaceAsync(length, cancellationToken);
+        await RetryAsync(() => _storage.WriteAsync(PackInfo.PathOf(id), content, id, TrashPath($"{id}.damaged"), cancellationToken), cancellationToken);
+    }
+
+    /// <summary>The session's blocks are at the target, or the session has failed.</summary>
+    private async Task FlushAsync(Session session, CancellationToken cancellationToken)
+    {
+        Task[] writing;
+        lock (_gate)
+        {
+            session.ThrowIfUnusable();
+            foreach (var pack in _open.Values.Where(pack => pack.Contributors.Contains(session)).ToList()) Seal(pack);
+            writing = [.. _writing.Where(pair => pair.Key.Contributors.Contains(session)).Select(pair => pair.Value)];
+        }
+        await Task.WhenAll(writing).WaitAsync(cancellationToken);
+        lock (_gate) session.ThrowIfUnusable();
+        _index.SaveTouches();
+    }
+
+    private async Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await ReadOnceAsync(ids, cancellationToken); }
+            // Cleanup has written the pack anew between the look into the index and the read; the index now names the new place.
+            catch (PackReplacedException) when (attempt < 5) { }
+        }
+    }
+
+    private sealed class PackReplacedException() : IOException("Der Block wurde gerade umgelagert.");
+
+    private async Task<IReadOnlyList<StoredChunk>> ReadOnceAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
+    {
+        // As many of the blocks, in their order, as fit in one answer.
+        var result = new List<StoredChunk?>();
+        var wanted = new List<(int Position, ChunkId Id, ChunkLocation Location, PackInfo Pack)>();
+        long bytes = 0;
+        foreach (var id in ids)
+        {
+            StoredChunk? chunk;
+            (ChunkLocation Location, PackInfo Pack)? found = null;
+            lock (_gate)
+            {
+                chunk = FindPending(id)?.Chunk;
+                if (chunk is null) found = _index.Find(id);
+            }
+            chunk ??= found is { Pack.Kind: ChunkKind.Metadata } ? _cache.TryGet(id) : null;
+            if (chunk is null && found is null) throw new RepositoryDamagedException($"Im Repository fehlt der Block {id}.", [id]);
+            var length = chunk?.Data.Length ?? found!.Value.Location.StoredLength;
+            if (result.Count > 0 && bytes + length > ReadAnswerLimit) break;
+            bytes += length;
+            if (chunk is null) wanted.Add((result.Count, id, found!.Value.Location, found.Value.Pack));
+            result.Add(chunk);
+        }
+
+        foreach (var pack in wanted.GroupBy(item => item.Pack.No))
+        {
+            var items = pack.OrderBy(item => item.Location.Offset).ToList();
+            for (var start = 0; start < items.Count;)
+            {
+                // Neighbours are read in one go.
+                var end = start;
+                var from = items[start].Location.Offset;
+                var to = End(items[start].Location);
+                while (end + 1 < items.Count && items[end + 1].Location.Offset - to <= 64 * 1024 && End(items[end + 1].Location) - from <= 2 * ReadAnswerLimit) to = Math.Max(to, End(items[++end].Location));
+                var buffer = new byte[to - from];
+                await ReadPackAsync(items[start].Pack, from, buffer, items[start].Id, cancellationToken);
+                for (; start <= end; start++)
+                {
+                    var (position, id, location, packInfo) = items[start];
+                    var record = buffer.AsMemory((int)(location.Offset - from), PackFormat.RecordHeaderLength + location.StoredLength);
+                    StoredChunk chunk;
+                    try
+                    {
+                        var header = PackFormat.ReadRecordHeader(record.Span);
+                        if (header.Id != id || header.StoredLength != location.StoredLength) throw new InvalidDataException("Der Block liegt nicht dort, wo er liegen soll.");
+                        chunk = new StoredChunk(id, header.Kind, header.Encoding, header.RawLength, record[PackFormat.RecordHeaderLength..]);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        MarkPack(packInfo, PackState.Damaged);
+                        throw new RepositoryDamagedException($"Der Block {id} ist im Repository beschädigt: {ex.Message}", [id]);
+                    }
+                    if (chunk.Kind == ChunkKind.Metadata) _cache.Add(chunk);
+                    result[position] = chunk;
+                }
+            }
+        }
+        return result!;
+
+        static long End(ChunkLocation location) => location.Offset + PackFormat.RecordHeaderLength + location.StoredLength;
+    }
+
+    private async Task ReadPackAsync(PackInfo pack, long offset, Memory<byte> buffer, ChunkId id, CancellationToken cancellationToken)
+    {
+        try { await RetryAsync(() => _storage.ReadRangeAsync(pack.Path, offset, buffer, cancellationToken), cancellationToken); }
+        catch (Exception ex) when (ex is FileNotFoundException or EndOfStreamException)
+        {
+            if (_index.FindPack(pack.No) is null) throw new PackReplacedException();
+            // Everything looks missing when the share is not mounted; that is no damage.
+            await EnsurePresentAsync(cancellationToken);
+            MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
+            throw new RepositoryDamagedException($"Der Block {id} fehlt im Repository: {ex.Message}", [id]);
+        }
+    }
+
+    private async Task EnsurePresentAsync(CancellationToken cancellationToken)
+    {
+        if (await DescribeAsync(_storage, cancellationToken) is not { } description || description.Id != RepositoryId)
+            throw new RepositoryNotFoundException($"Das Repository in '{Location}' ist nicht da. Ist die Freigabe eingehängt?");
+    }
+
+    /// <summary>The plain content of metadata blocks for the store itself.</summary>
+    private async Task<ReadOnlyMemory<byte>> ReadMetadataAsync(ChunkId id, CancellationToken cancellationToken)
+    {
+        var chunk = (await ReadAsync([id], cancellationToken))[0];
+        try { return ChunkCodec.Decode(chunk); }
+        catch (InvalidDataException)
+        {
+            // The copy in the cache may be the damaged one.
+            _cache.Remove(id);
+            chunk = (await ReadAsync([id], cancellationToken))[0];
+            try { return ChunkCodec.Decode(chunk); }
+            catch (InvalidDataException ex)
+            {
+                if (_index.Find(id) is { } found) MarkPack(found.Pack, PackState.Damaged);
+                throw new RepositoryDamagedException(ex.Message, [id]);
+            }
+        }
+    }
+
+    private void MarkPack(PackInfo pack, PackState state)
+    {
+        _logger.LogError("Pack {Pack} of repository {Repository} is {State}", pack.Id, Location, state);
+        lock (_gate) _index.SetPackState(pack.No, state);
+    }
+
+    // ---- Versions -----------------------------------------------------------------------------------------------------------------
+
+    private async Task<SnapshotInfo> CommitAsync(Session session, SnapshotDocument snapshot, CancellationToken cancellationToken)
+    {
+        if (snapshot.Group.Length == 0 || snapshot.Group != session.Request.Group) throw new RepositoryException("Die Version gehört nicht zu dieser Sicherung.");
+        snapshot = snapshot with { RunId = session.Request.RunId };
+        await FlushAsync(session, cancellationToken);
+        await _exclusive.WaitAsync(cancellationToken);
+        try
+        {
+            if (_index.FindSnapshotOfRun(snapshot.Group, snapshot.RunId) is { } completed)
+                return _index.Snapshots(snapshot.Group).First(item => item.Info.Id == completed).Info;
+
+            // What the index says may be old: a share that was rolled back or exchanged must not turn into a version that lacks its blocks.
+            await ReconcileIfOldAsync(cancellationToken);
+            await EnsureOwnerAsync(cancellationToken);
+
+            var newest = _index.Snapshots(snapshot.Group).FirstOrDefault()?.Info.CreatedUtc;
+            var created = newest is { } previous && previous >= Now ? previous.AddSeconds(1) : Now;
+            snapshot = snapshot with
+            {
+                Id = snapshot.Id.Length == 32 ? snapshot.Id : Guid.NewGuid().ToString("N"),
+                RepositoryId = RepositoryId,
+                CreatedUtc = snapshot.Imported ? snapshot.CreatedUtc : DateTimeOffset.FromUnixTimeSeconds(created.ToUnixTimeSeconds())
+            };
+            var packs = await FindPacksAsync(snapshot, seen: null, cancellationToken);
+            var file = EncodeSnapshot(snapshot);
+            var fileName = FileNameOf(snapshot);
+            await RetryAsync(() => WriteSmallAsync(_storage, "snapshots/" + fileName, file, cancellationToken), cancellationToken);
+            var info = Describe(snapshot);
+            _index.AddSnapshot(info, fileName, file, packs, SnapshotState.Ok);
+            ForgetRun(snapshot.Group);
+            return info;
+        }
+        finally { _exclusive.Release(); }
+    }
+
+    /// <summary>
+    /// Every pack the version needs. Throws <see cref="RepositoryDamagedException"/> when one of its blocks is not in an intact pack: such a version must not
+    /// be called complete.
+    /// </summary>
+    private async Task<int[]> FindPacksAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
+    {
+        var (packs, missing) = await WalkAsync(snapshot, seen, cancellationToken);
+        return missing.Count == 0 ? packs : throw new RepositoryDamagedException($"Der Version fehlen {missing.Count} Blöcke im Repository.", missing);
+    }
+
+    /// <summary>
+    /// Goes through everything a version names. <paramref name="seen"/> says whether a block was already met: cleanup walks through what versions share only once.
+    /// Blocks that cannot be found or read are reported (the first 10,000), and what lies behind them stays unknown.
+    /// </summary>
+    private async Task<(int[] Packs, IReadOnlyList<ChunkId> Missing)> WalkAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
+    {
+        var packs = new HashSet<int>();
+        var missing = new List<ChunkId>();
+        var today = Today;
+        var content = new List<ChunkId>();
+        var lists = new List<ChunkId>();
+
+        // True: this block is new to the walk (without "seen" every one is).
+        bool Use(ChunkId id)
+        {
+            lock (_gate)
+            {
+                var found = _index.Find(id);
+                // A damaged pack still counts as used: whatever can be read in it is all that is left.
+                if (found is not null) packs.Add(found.Value.Pack.No);
+                if (found is not { Pack.State: PackState.Ok })
+                {
+                    if (missing.Count < 10_000) missing.Add(id);
+                    return false;
+                }
+                if (seen is null) _index.Touch(found.Value.Pack.No, today);
+                return seen is null || !seen(found.Value.Location);
+            }
+        }
+
+        async Task<ReadOnlyMemory<byte>?> ReadAsync(ChunkId id)
+        {
+            try { return await ReadMetadataAsync(id, cancellationToken); }
+            catch (RepositoryDamagedException)
+            {
+                missing.Add(id);
+                return null;
+            }
+        }
+
+        async Task UseListsAsync()
+        {
+            foreach (var list in lists)
+            {
+                if (!Use(list) || await ReadAsync(list) is not { } bytes) continue;
+                foreach (var chunk in ChunkList.Decode(bytes.Span)) Use(chunk.Id);
+            }
+            lists.Clear();
+        }
+
+        foreach (var part in snapshot.Manifest)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Use(part.Id) || await ReadAsync(part.Id) is not { } bytes) continue;
+            content.Clear();
+            ManifestCodec.ReadReferences(bytes.Span, content, lists);
+            foreach (var id in content) Use(id);
+            await UseListsAsync();
+        }
+        foreach (var archive in snapshot.Proxmox?.Archives ?? [])
+        {
+            foreach (var id in archive.Parts) Use(id);
+            lists.AddRange(archive.Lists);
+            await UseListsAsync();
+        }
+        return ([.. packs.Order()], missing);
+    }
+
+    internal static string FileNameOf(SnapshotDocument snapshot) => $"{snapshot.CreatedUtc.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}-{snapshot.Id}.json";
+
+    /// <summary>Line 1 is the version, line 2 its SHA-256: a damaged file is recognised and never half believed.</summary>
+    internal static byte[] EncodeSnapshot(SnapshotDocument snapshot)
+    {
+        var json = RepositoryJson.ToBytes(snapshot);
+        return [.. json, (byte)'\n', .. Encoding.ASCII.GetBytes(Convert.ToHexStringLower(SHA256.HashData(json))), (byte)'\n'];
+    }
+
+    internal static SnapshotDocument DecodeSnapshot(ReadOnlySpan<byte> file)
+    {
+        var end = file.IndexOf((byte)'\n');
+        if (end <= 0 || !Encoding.ASCII.GetString(file[(end + 1)..]).Trim().Equals(Convert.ToHexStringLower(SHA256.HashData(file[..end])), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Die Datei der Version ist beschädigt.");
+        var snapshot = RepositoryJson.FromBytes<SnapshotDocument>(file[..end]);
+        return snapshot.FormatVersion <= RepositoryDescription.CurrentVersion ? snapshot : throw new InvalidDataException("Die Version stammt von einer neueren MatBu-Version.");
+    }
+
+    internal static SnapshotInfo Describe(SnapshotDocument snapshot) => new()
+    {
+        Id = snapshot.Id,
+        Kind = snapshot.Kind,
+        Group = snapshot.Group,
+        RunId = snapshot.RunId,
+        RunNumber = snapshot.RunNumber,
+        CreatedUtc = snapshot.CreatedUtc,
+        Name = snapshot.Proxmox is { } guest ? $"{guest.Type}/{guest.Id}" : snapshot.Task.Name,
+        Stats = snapshot.Stats,
+        TokenId = snapshot.Proxmox?.TokenId ?? "",
+        BackupTime = snapshot.Proxmox?.BackupTime ?? 0
+    };
+
+    private SnapshotDocument? LoadSnapshot(string id)
+    {
+        if (_index.SnapshotFile(id) is not { Length: > 0 } file) return null;
+        try { return DecodeSnapshot(file); }
+        catch (InvalidDataException ex) { throw new RepositoryDamagedException(ex.Message); }
+    }
+
+    // ---- Sessions -----------------------------------------------------------------------------------------------------------------
+
+    public async Task<IRepositorySession> OpenSessionAsync(SessionRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Purpose == SessionPurpose.Backup)
+        {
+            if (request.Group.Length == 0 || request.RunId.Length == 0) throw new ArgumentException("A backup needs a group and a run.", nameof(request));
+            if (_options.ReadOnly) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
+        }
+        if (!request.Quick)
+        {
+            await _exclusive.WaitAsync(cancellationToken);
+            try { await ReconcileIfOldAsync(cancellationToken); }
+            finally { _exclusive.Release(); }
+        }
+
+        var info = new SessionInfo { RepositoryId = RepositoryId };
+        var session = new Session(this, request);
+        lock (_gate)
+        {
+            if (request.Purpose == SessionPurpose.Backup)
+            {
+                var other = _sessions.FirstOrDefault(item => item.Request.Purpose == SessionPurpose.Backup && item.Request.Group == request.Group);
+                if (other is not null)
+                {
+                    if (other.Request.RunId != request.RunId) throw new RepositoryException("Für diese Quelle läuft bereits eine Sicherung in dieses Repository.");
+                    // The same run comes back after a lost connection; the old session can no longer be used.
+                    other.Fail(new RepositorySessionLostException("Der Lauf hat eine neue Verbindung geöffnet."));
+                    _sessions.Remove(other);
+                }
+                var newest = _index.Snapshots(request.Group);
+                if (_index.FindSnapshotOfRun(request.Group, request.RunId) is { } completed) info = info with { Completed = LoadSnapshot(completed) };
+                if (newest.FirstOrDefault(item => item.State == SnapshotState.Ok) is { } parent)
+                {
+                    info = info with { Parent = LoadSnapshot(parent.Info.Id), ParentIntact = parent.Packs.All(no => _index.FindPack(no) is { State: PackState.Ok }) };
+                    session.ParentId = parent.Info.Id;
+                    // The packs of the parent are relied on from the first moment, not only when its blocks are asked for.
+                    foreach (var no in parent.Packs) _index.Touch(no, Today);
+                }
+                RememberRun(request.Group, request.RunId);
+            }
+            session.Info = info;
+            _sessions.Add(session);
+        }
+        return session;
+    }
+
+    // An interrupted run may come back after weeks (a first backup over a slow line): cleanup leaves its packs alone since its start.
+    private void RememberRun(string group, string runId)
+    {
+        var key = "run/" + group;
+        var known = _index.GetMeta(key)?.Split('|');
+        var started = known is { Length: 3 } && known[0] == runId ? known[1] : Now.ToUnixTimeSeconds().ToString();
+        _index.SetMeta(key, $"{runId}|{started}|{Now.ToUnixTimeSeconds()}");
+    }
+
+    private void ForgetRun(string group) => _index.SetMeta("run/" + group, "");
+
+    /// <summary>One user of the repository. Its state is guarded by the engine's <c>_gate</c>.</summary>
+    private sealed class Session(RepositoryEngine engine, SessionRequest request) : IRepositorySession
+    {
+        private Exception? _failure;
+        private bool _closed;
+
+        public SessionRequest Request => request;
+        public SessionInfo Info { get; set; } = new();
+        public string ParentId { get; set; } = "";
+
+        public void Fail(Exception exception) => _failure ??= exception;
+
+        public void ThrowIfUnusable()
+        {
+            if (_closed) throw new RepositorySessionLostException("Die Verbindung zum Repository ist bereits geschlossen.");
+            if (_failure is RepositoryException known) throw known;
+            if (_failure is not null) throw new RepositorySessionLostException($"Ins Repository konnte nicht geschrieben werden: {_failure.Message}", _failure);
+        }
+
+        public Task<bool[]> MissingAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => Task.Run(() => engine.FindMissing(this, ids), cancellationToken);
+        public Task<long> PutAsync(IReadOnlyList<StoredChunk> chunks, CancellationToken cancellationToken) => Task.Run(() => engine.PutAsync(this, chunks, verify: true, cancellationToken), cancellationToken);
+        public Task FlushAsync(CancellationToken cancellationToken) => engine.FlushAsync(this, cancellationToken);
+        public Task<SnapshotInfo> CommitAsync(SnapshotDocument snapshot, CancellationToken cancellationToken) => Task.Run(() => engine.CommitAsync(this, snapshot, cancellationToken), cancellationToken);
+        public Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => Task.Run(() => engine.ReadAsync(ids, cancellationToken), cancellationToken);
+        public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(string? group, CancellationToken cancellationToken) =>
+            Task.Run<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info)], cancellationToken);
+        public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => Task.Run(engine._index.DeletedSnapshots, cancellationToken);
+        public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => Task.Run(() => engine.LoadSnapshot(snapshotId), cancellationToken);
+        public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => Task.Run(() => engine.DeleteByHandAsync(snapshotIds, cancellationToken), cancellationToken);
+        public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => Task.Run(() => engine.MarkSnapshot(snapshotId, notes, isProtected), cancellationToken);
+        public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => Task.Run(() => engine.GetStatusAsync(cancellationToken), cancellationToken);
+        public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest maintenance, CancellationToken cancellationToken) => Task.Run(() => engine.MaintainAsync(maintenance, cancellationToken), cancellationToken);
+
+        public Task KeepAliveAsync(CancellationToken cancellationToken)
+        {
+            lock (engine._gate) ThrowIfUnusable();
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            lock (engine._gate)
+            {
+                _closed = true;
+                engine._sessions.Remove(this);
+            }
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    // ---- Helpers ------------------------------------------------------------------------------------------------------------------
+
+    private DateTimeOffset Now => _options.Clock.GetUtcNow();
+    private int Today => RepositoryIndex.DayOf(Now);
+    private string TrashPath(string name) => $"trash/{Now.UtcDateTime:yyyyMMdd}/{name}";
+
+    private static Task WriteSmallAsync(IRepositoryStorage storage, string path, byte[] content, CancellationToken cancellationToken) =>
+        storage.WriteAsync(path, [content], ChunkId.Of(content), $"trash/{DateTime.UtcNow:yyyyMMdd}/{path.Replace('/', '-')}.replaced", cancellationToken);
+
+    /// <summary>A target that is gone for a while (a NAS that restarts) does not end a backup of hours.</summary>
+    private async Task RetryAsync(Func<Task> action, CancellationToken cancellationToken)
+    {
+        var started = _options.Clock.GetTimestamp();
+        var delay = _options.FirstRetryDelay;
+        while (true)
+        {
+            try
+            {
+                await action();
+                return;
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested && _storage.IsTransient(exception) && _options.Clock.GetElapsedTime(started) + delay < _options.Patience)
+            {
+                _logger.LogWarning("Repository {Repository} does not answer, next try in {Delay}: {Message}", Location, delay, exception.Message);
+                await Task.Delay(delay, _options.Clock, cancellationToken);
+                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(30).Ticks));
+            }
+        }
+    }
+
+    private async Task EnsureSpaceAsync(long length, CancellationToken cancellationToken)
+    {
+        if (Now - _space.At > TimeSpan.FromSeconds(30)) _space = (Now, await _storage.GetSpaceAsync(cancellationToken));
+        if (_space.Space is not { } space) return;
+        // Enough is left for cleanup (which writes before it deletes) and for whatever else lies on the disk.
+        var reserve = Math.Clamp(space.TotalBytes / 20, 512L * 1024 * 1024, 5L * 1024 * 1024 * 1024);
+        reserve = Math.Min(reserve, space.TotalBytes / 4);
+        if (space.FreeBytes - length >= reserve)
+        {
+            _space = (_space.At, space with { FreeBytes = space.FreeBytes - length });
+            return;
+        }
+        _space = default;
+        throw new RepositoryFullException($"Das Ziel ist voll: noch {ByteSize(space.FreeBytes)} frei, {ByteSize(reserve)} hält MatBu als Reserve. Unter „Repository“ lassen sich alte Versionen löschen und Speicher freigeben.");
+    }
+
+    private static string ByteSize(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.0} GB" : $"{bytes / (double)(1L << 20):0} MB";
+
+    public async ValueTask DisposeAsync()
+    {
+        Task[] writing;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            foreach (var session in _sessions) session.Fail(new RepositorySessionLostException("MatBu wird beendet."));
+            _sessions.Clear();
+            writing = [.. _writing.Values];
+        }
+        await _closing.CancelAsync();
+        try { await Task.WhenAll(writing); } catch { /* reported by WritePackAsync */ }
+        await _exclusive.WaitAsync();
+        try { _index.SaveTouches(); } catch (Microsoft.Data.Sqlite.SqliteException) { }
+        _index.Dispose();
+        _dataLock.Dispose();
+        _storage.Dispose();
+        _closing.Dispose();
+    }
+
+    private const string ReadMe = """
+        Dies ist ein Repository von MatBu (https://github.com/Real-TTX/MatBu).
+
+        Es enthält Sicherungen: jeder Datenblock liegt nur einmal hier, egal wie oft er in Dateien, Versionen oder virtuellen Maschinen vorkommt.
+        Bitte nichts von Hand ändern, umbenennen oder löschen. Alte Versionen löscht MatBu.
+
+          repository.json   Kennung des Repositorys
+          snapshots/        eine Datei je Version (JSON): was gesichert wurde und aus welchen Blöcken es besteht
+          packs/            die Blöcke, komprimiert, in Dateien von etwa 32 MB
+          owner/            welches MatBu hier zuletzt geschrieben hat
+          marks/            Notizen und Schutz einzelner Versionen
+          trash/            Gelöschtes, bleibt noch drei Tage
+
+        Wiederherstellen auch ohne den bisherigen Server:
+          - ein neues MatBu installieren, dieses Ziel anlegen und „Vorhandenes Repository einlesen“ wählen, oder
+          - docker run --rm -v <Ordner mit MatBu>:/ziel -v <Ausgabe>:/ausgabe ghcr.io/real-ttx/matbu repository restore /ziel --version <Kennung> --to /ausgabe
+
+        Der Aufbau aller Dateien ist beschrieben in docs/REPOSITORY-FORMAT.md im Quelltext von MatBu.
+        """;
+}

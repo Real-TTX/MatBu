@@ -1,0 +1,228 @@
+using System.Text.RegularExpressions;
+
+namespace MatBu.Services.Repository;
+
+/// <summary>Compares what the index remembers with what lies at the target. The target is right; the index is corrected.</summary>
+public sealed partial class RepositoryEngine
+{
+    [GeneratedRegex("^[0-9a-f]{64}\\.pack$")] private static partial Regex PackName();
+    [GeneratedRegex("^[0-9]{8}T[0-9]{6}Z-([0-9a-f]{32})\\.json$")] private static partial Regex SnapshotName();
+
+    /// <summary>Under <c>_exclusive</c>.</summary>
+    private Task ReconcileIfOldAsync(CancellationToken cancellationToken) =>
+        Now - _lastReconcile < ReconcileInterval && _storage.ConnectionLosses == _reconciledAtLoss ? Task.CompletedTask : ReconcileAsync(cancellationToken);
+
+    /// <summary>
+    /// Lists every folder of the repository (name and size are enough) and corrects the index: unknown packs are read in, vanished ones are fetched back
+    /// from the trash or marked, unknown versions are read in, vanished version files are written again from the copy in the index.
+    /// </summary>
+    private async Task ReconcileAsync(CancellationToken cancellationToken)
+    {
+        var losses = _storage.ConnectionLosses;
+        var started = Now;
+        if (await DescribeAsync(_storage, cancellationToken) is not { } description)
+            throw new RepositoryNotFoundException($"Das Repository in '{Location}' ist nicht da. Ist die Freigabe eingehängt?");
+        if (description.Id != _description.Id) throw new RepositoryException($"In '{Location}' liegt jetzt ein anderes Repository.");
+
+        var folders = await _storage.ListAsync("packs", cancellationToken);
+        var present = new Dictionary<ChunkId, long>();
+        var presentGate = new Lock();
+        await Parallel.ForEachAsync(folders.Where(folder => folder.IsFolder && folder.Name.Length == 2), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken }, async (folder, token) =>
+        {
+            foreach (var file in await _storage.ListAsync("packs/" + folder.Name, token))
+                if (!file.IsFolder && PackName().IsMatch(file.Name) && file.Name.StartsWith(folder.Name, StringComparison.Ordinal))
+                    lock (presentGate) present[ChunkId.Parse(file.Name[..64])] = file.Length;
+        });
+
+        var changed = false;
+        foreach (var pack in _index.Packs)
+        {
+            // Written while the folders were being listed.
+            if (pack.WrittenUtc >= started.AddSeconds(-1) && !present.ContainsKey(pack.Id)) continue;
+            if (!present.TryGetValue(pack.Id, out var length))
+            {
+                if (pack.State == PackState.Missing) continue;
+                changed = true;
+                if (!_options.ReadOnly && await FetchFromTrashAsync(pack, cancellationToken)) continue;
+                MarkPack(pack, PackState.Missing);
+            }
+            else if (length != pack.Size)
+            {
+                if (pack.State == PackState.Damaged) continue;
+                changed = true;
+                MarkPack(pack, PackState.Damaged);
+            }
+            else if (pack.State == PackState.Missing)
+            {
+                changed = true;
+                lock (_gate) _index.SetPackState(pack.No, PackState.Ok);
+            }
+        }
+
+        foreach (var (id, length) in present)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_index.FindPack(id) is not null) continue;
+            changed = true;
+            try
+            {
+                var (kind, entries) = await ReadPackTableAsync(PackInfo.PathOf(id), length, cancellationToken);
+                lock (_gate) _index.AddPack(id, kind, length, entries, Now);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
+            {
+                // It was never finished or is damaged; no version can rely on what is not in the index.
+                _logger.LogWarning("Pack {Pack} of repository {Repository} cannot be read in: {Message}", id, Location, ex.Message);
+                if (!_options.ReadOnly) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
+            }
+        }
+
+        changed |= await ReconcileSnapshotsAsync(cancellationToken);
+        if (changed) await RefreshSnapshotStatesAsync(cancellationToken);
+        _lastReconcile = started;
+        _reconciledAtLoss = losses;
+        _index.SetMetaTime("last-reconcile", started);
+    }
+
+    private async Task<(ChunkKind Kind, IReadOnlyList<PackEntry> Entries)> ReadPackTableAsync(string path, long length, CancellationToken cancellationToken)
+    {
+        if (length < PackFormat.HeaderLength + PackFormat.TrailerLength) throw new InvalidDataException("Die Blockdatei ist zu kurz.");
+        var header = new byte[PackFormat.HeaderLength];
+        await RetryAsync(() => _storage.ReadRangeAsync(path, 0, header, cancellationToken), cancellationToken);
+        var trailer = new byte[PackFormat.TrailerLength];
+        await RetryAsync(() => _storage.ReadRangeAsync(path, length - trailer.Length, trailer, cancellationToken), cancellationToken);
+        var (tableOffset, tableLength, _) = PackFormat.ReadTrailer(trailer, length);
+        var table = new byte[tableLength];
+        await RetryAsync(() => _storage.ReadRangeAsync(path, tableOffset, table, cancellationToken), cancellationToken);
+        return (PackFormat.ReadHeader(header), PackFormat.ReadTable(table, trailer));
+    }
+
+    /// <summary>A pack that was cleaned up although a version still needs it (the index was lost meanwhile) comes back.</summary>
+    private async Task<bool> FetchFromTrashAsync(PackInfo pack, CancellationToken cancellationToken)
+    {
+        foreach (var day in (await _storage.ListAsync("trash", cancellationToken)).Where(entry => entry.IsFolder))
+        {
+            var name = $"{pack.Id}.pack";
+            if (!(await _storage.ListAsync("trash/" + day.Name, cancellationToken)).Any(file => file.Name == name && file.Length == pack.Size)) continue;
+            if (await _storage.MoveAsync($"trash/{day.Name}/{name}", pack.Path, cancellationToken))
+            {
+                _logger.LogWarning("Pack {Pack} of repository {Repository} was fetched back from the trash", pack.Id, Location);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private async Task<bool> ReconcileSnapshotsAsync(CancellationToken cancellationToken)
+    {
+        var changed = false;
+        var files = (await _storage.ListAsync("snapshots", cancellationToken))
+            .Where(file => !file.IsFolder && SnapshotName().IsMatch(file.Name))
+            .ToDictionary(file => SnapshotName().Match(file.Name).Groups[1].Value, file => file);
+        var known = _index.Snapshots().ToDictionary(item => item.Info.Id);
+
+        foreach (var (id, file) in files)
+        {
+            if (known.TryGetValue(id, out var item) && (item.State == SnapshotState.Damaged || _index.SnapshotFile(id)?.Length == file.Length)) continue;
+            changed = true;
+            var content = await _storage.ReadFileAsync("snapshots/" + file.Name, MaximumSnapshotFile, cancellationToken) ?? [];
+            try
+            {
+                var snapshot = DecodeSnapshot(content);
+                if (snapshot.Id != id) throw new InvalidDataException("Die Datei der Version trägt einen falschen Namen.");
+                if (item is null) _index.AddSnapshot(Describe(snapshot), file.Name, content, [], SnapshotState.Damaged); // RefreshSnapshotStatesAsync finds its packs
+            }
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+            {
+                _logger.LogError("Version file {File} of repository {Repository} is damaged: {Message}", file.Name, Location, ex.Message);
+                if (item is not null) await RestoreSnapshotFileAsync(item, cancellationToken);
+                else _index.AddSnapshot(new SnapshotInfo { Id = id, Name = file.Name, CreatedUtc = ParseTime(file.Name) }, file.Name, [], [], SnapshotState.Damaged);
+            }
+        }
+
+        foreach (var item in known.Values.Where(item => !files.ContainsKey(item.Info.Id)))
+        {
+            changed = true;
+            if (_index.SnapshotFile(item.Info.Id) is { Length: > 0 }) await RestoreSnapshotFileAsync(item, cancellationToken);
+            else _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: false);
+        }
+
+        if (known.Count == 0 && files.Count > 0) await ReadMarksAsync(cancellationToken);
+        return changed;
+    }
+
+    private async Task RestoreSnapshotFileAsync(IndexedSnapshot item, CancellationToken cancellationToken)
+    {
+        if (_options.ReadOnly || _index.SnapshotFile(item.Info.Id) is not { Length: > 0 } copy) return;
+        _logger.LogWarning("Version file {File} of repository {Repository} is written again from the copy in the index", item.FileName, Location);
+        await RetryAsync(() => WriteSmallAsync(_storage, "snapshots/" + item.FileName, copy, cancellationToken), cancellationToken);
+    }
+
+    /// <summary>A version whose blocks may be affected is walked through completely; the answer is exact, not a guess from the packs.</summary>
+    private async Task RefreshSnapshotStatesAsync(CancellationToken cancellationToken)
+    {
+        foreach (var item in _index.Snapshots())
+        {
+            if (item.State == SnapshotState.Ok && item.Packs.All(no => _index.FindPack(no) is { State: PackState.Ok })) continue;
+            SnapshotDocument? snapshot;
+            try { snapshot = LoadSnapshot(item.Info.Id); }
+            catch (RepositoryDamagedException) { continue; }
+            if (snapshot is null) continue;
+            var (packs, missing) = await WalkAsync(snapshot, seen: null, cancellationToken);
+            if (missing.Count == 0)
+            {
+                if (item.State != SnapshotState.Ok && item.Packs.Length > 0) _logger.LogInformation("Version {Snapshot} of repository {Repository} is complete again", item.Info.Id, Location);
+                _index.UpdateSnapshot(item.Info, SnapshotState.Ok, packs);
+                continue;
+            }
+            // What lies behind an unreadable part of the manifest is unknown, so the packs known so far stay with the version.
+            _logger.LogError("Version {Snapshot} ({Name}) of repository {Repository} is damaged: {Count} blocks are missing", item.Info.Id, item.Info.Name, Location, missing.Count);
+            _index.UpdateSnapshot(item.Info, SnapshotState.Damaged, [.. packs.Union(item.Packs).Order()]);
+        }
+    }
+
+    private static DateTimeOffset ParseTime(string fileName) =>
+        DateTimeOffset.TryParseExact(fileName[..16], "yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var time) ? time : DateTimeOffset.UnixEpoch;
+
+    // ---- Notes and protection -----------------------------------------------------------------------------------------------------
+
+    private sealed record SnapshotMark(string Notes, bool Protected);
+
+    /// <summary>
+    /// The answer does not wait for the target: a Proxmox host gives such a call seven seconds and fails its backup otherwise. The file is written in the
+    /// background; until then the note lies in the index.
+    /// </summary>
+    private void MarkSnapshot(string snapshotId, string? notes, bool? isProtected)
+    {
+        var item = _index.Snapshots().FirstOrDefault(item => item.Info.Id == snapshotId) ?? throw new RepositoryException("Diese Version gibt es nicht mehr.");
+        var info = item.Info with { Notes = notes ?? item.Info.Notes, Protected = isProtected ?? item.Info.Protected };
+        if (info == item.Info) return;
+        _index.UpdateSnapshot(info, item.State);
+        if (_options.ReadOnly) return;
+        var counter = long.TryParse(_index.GetMeta("mark/" + snapshotId), out var last) ? last + 1 : 1;
+        _index.SetMeta("mark/" + snapshotId, counter.ToString());
+        var content = RepositoryJson.ToBytes(new SnapshotMark(info.Notes, info.Protected));
+        _ = Task.Run(async () =>
+        {
+            try { await RetryAsync(() => WriteSmallAsync(_storage, $"marks/{snapshotId}-{counter:D6}.json", content, _closing.Token), _closing.Token); }
+            catch (Exception ex) { _logger.LogWarning(ex, "The note of version {Snapshot} could not be written to {Repository}", snapshotId, Location); }
+        });
+    }
+
+    private async Task ReadMarksAsync(CancellationToken cancellationToken)
+    {
+        var marks = (await _storage.ListAsync("marks", cancellationToken)).Where(file => !file.IsFolder && file.Name.Length == 44 && file.Name.EndsWith(".json", StringComparison.Ordinal));
+        var snapshots = _index.Snapshots().ToDictionary(item => item.Info.Id);
+        foreach (var mark in marks.GroupBy(file => file.Name[..32]).Select(group => group.MaxBy(file => file.Name, StringComparer.Ordinal)))
+        {
+            if (!snapshots.TryGetValue(mark.Name[..32], out var item) || await _storage.ReadFileAsync("marks/" + mark.Name, 1024 * 1024, cancellationToken) is not { } content) continue;
+            try
+            {
+                var value = RepositoryJson.FromBytes<SnapshotMark>(content);
+                _index.UpdateSnapshot(item.Info with { Notes = value.Notes ?? "", Protected = value.Protected }, item.State);
+                _index.SetMeta("mark/" + item.Info.Id, int.Parse(mark.Name.AsSpan(33, 6)).ToString());
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException) { _logger.LogWarning("Unreadable note {File} in {Repository}", mark.Name, Location); }
+        }
+    }
+}
