@@ -31,6 +31,10 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
             Mode = request.Purpose == SessionPurpose.Backup ? RepositoryOpenMode.CreateIfNew : RepositoryOpenMode.Existing
         }, cancellationToken);
 
+    /// <summary>The repository for looking around in; where there never was one, a new one is made.</summary>
+    public Task<IRepositorySession> OpenOrCreateAsync(BackupObject target, CancellationToken cancellationToken) =>
+        OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, new RepositoryOpenOrder { Target = Describe(target), Mode = RepositoryOpenMode.CreateIfNew }, cancellationToken);
+
     /// <summary>This MatBu works on the repository from now on, whoever did before.</summary>
     public async Task TakeOverAsync(BackupObject target, CancellationToken cancellationToken)
     {

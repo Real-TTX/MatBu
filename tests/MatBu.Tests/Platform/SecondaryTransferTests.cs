@@ -6,12 +6,9 @@ using System.Text.Json;
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
-using Microsoft.AspNetCore.DataProtection;
+using MatBu.Tests.Engine;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.FileProviders;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace MatBu.Tests.Platform;
 
@@ -194,41 +191,16 @@ public sealed class SecondaryTransferTests : IDisposable
 
     private ServiceProvider SecondaryServices()
     {
-        var data = Directory.CreateDirectory(Path.Combine(_root, "secondary")).FullName;
-        var previous = Environment.GetEnvironmentVariable("MATBU_DATA_PATH");
         var variables = new Dictionary<string, string?>
         {
-            ["MATBU_DATA_PATH"] = data,
             ["MATBU_INSTANCE_ROLE"] = "Secondary",
             ["MATBU_PRIMARY_ENDPOINT"] = _primary.ClientOptions.BaseAddress.ToString(),
             ["MATBU_INSTANCE_TOKEN"] = Token
         };
-        foreach (var (name, value) in variables) Environment.SetEnvironmentVariable(name, value);
-        try
-        {
-            var services = new ServiceCollection();
-            services.AddLogging(logging => logging.AddDebug());
-            services.AddDataProtection();
-            services.AddSingleton<IHostEnvironment>(new SecondaryEnvironment(data));
-            services.AddSingleton<IHttpClientFactory>(new Clients(_network));
-            foreach (var type in new[]
-            {
-                typeof(PersistentStore), typeof(TransferSettingsStore), typeof(SmbClientService), typeof(ProxmoxService), typeof(ProxmoxBackupServerService),
-                typeof(ProxmoxNativeBackupService), typeof(ObjectConnectivityTester), typeof(SecondaryCommandService), typeof(ArchiveService),
-                typeof(SourceBrowserService), typeof(GatewayTransferService), typeof(IncrementalSourceService), typeof(ReverseIncrementalRepositoryService),
-                typeof(BackupRetentionService), typeof(RestoreArchiveService), typeof(DockerConsistencyService), typeof(SecondaryConnectionWorker)
-            }) services.AddSingleton(type);
-            var provider = services.BuildServiceProvider();
-            provider.GetRequiredService<TransferSettingsStore>().Save(new TransferSettings { BacklogHighMiB = 16, BacklogLowMiB = 8 });
-            _ = provider.GetRequiredService<SecondaryConnectionWorker>();
-            return provider;
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("MATBU_DATA_PATH", previous);
-            Environment.SetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT", null);
-            Environment.SetEnvironmentVariable("MATBU_INSTANCE_TOKEN", null);
-        }
+        var services = MatBuHost.Create(Path.Combine(_root, "secondary"), variables, _network, new TransferSettings { BacklogHighMiB = 16, BacklogLowMiB = 8 });
+        // The worker reads its role when it starts, not when it is created.
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
+        return services;
     }
 
     public void Dispose()
@@ -237,11 +209,6 @@ public sealed class SecondaryTransferTests : IDisposable
         _primary.Dispose();
         SqliteConnection.ClearAllPools();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
-    }
-
-    private sealed class Clients(HttpMessageHandler handler) : IHttpClientFactory
-    {
-        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     /// <summary>Counts the bytes of the source blocks and lets requests fail like a broken line: before or after the Primary worked on them.</summary>
@@ -265,13 +232,5 @@ public sealed class SecondaryTransferTests : IDisposable
             response.Dispose();
             throw new HttpRequestException("the answer got lost");
         }
-    }
-
-    private sealed class SecondaryEnvironment(string contentRootPath) : IHostEnvironment
-    {
-        public string EnvironmentName { get; set; } = "Test";
-        public string ApplicationName { get; set; } = "MatBu.Tests";
-        public string ContentRootPath { get; set; } = contentRootPath;
-        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
     }
 }

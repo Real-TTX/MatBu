@@ -69,7 +69,7 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
         modelBuilder.Entity<BackupTaskLabel>().HasIndex(x => new { x.BackupTaskId, x.JobLabelId }).IsUnique();
         modelBuilder.Entity<TransferJob>().HasIndex(x => x.SnapshotId);
         modelBuilder.Entity<BackupSnapshot>().HasIndex(x => x.Token).IsUnique();
-        modelBuilder.Entity<BackupSnapshot>().HasIndex(x => x.TransferJobId).IsUnique();
+        modelBuilder.Entity<BackupSnapshot>().HasIndex(x => x.TransferJobId);
         modelBuilder.Entity<BackupSnapshot>().HasIndex(x => new { x.TaskId, x.CreateDate });
         modelBuilder.Entity<BackupFile>().HasIndex(x => new { x.SnapshotId, x.RelativePath }).IsUnique();
         modelBuilder.Entity<BackupFileChunk>().HasIndex(x => new { x.BackupFileId, x.Sequence }).IsUnique();

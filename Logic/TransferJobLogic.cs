@@ -67,12 +67,12 @@ public static class TransferJobLogic
     /// <summary>A restore writes into a target from a backup version; its source is that version, not an object.</summary>
     public static bool IsRestore(TransferJob job) => job.SourceObjectKind.Equals("BackupVersion", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>A backup that Proxmox sent on its own schedule, without a job of MatBu.</summary>
-    public static bool IsStartedByProxmox(TransferJob job) => job.TaskId == 0 && job.Method == BackupMethod.Deduplicated && job.SourceObjectKind == nameof(ObjectKind.Proxmox);
+    /// <summary>A version in a repository that no job of this MatBu has made: Proxmox sent it on its own schedule, or it was read in from another MatBu.</summary>
+    public static bool IsWithoutTask(TransferJob job) => job.TaskId == 0 && job.Method == BackupMethod.Deduplicated && job.SnapshotId > 0;
 
     /// <summary>A finished backup whose data is still there: a version that can be browsed and restored.</summary>
     public static bool IsBackupVersion(TransferJob job) =>
-        (job.TaskId > 0 || IsStartedByProxmox(job)) &&
+        (job.TaskId > 0 || IsWithoutTask(job)) &&
         !job.RetentionExpired &&
         job.State.Equals(Completed, StringComparison.OrdinalIgnoreCase) &&
         !IsRestore(job) &&

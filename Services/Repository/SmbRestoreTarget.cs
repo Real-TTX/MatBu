@@ -10,9 +10,9 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
     private const int SavedAttributes = 1 | 2 | 4 | 32; // read-only, hidden, system, archive
     private readonly SmbFolderCache _folders = SmbClientService.FoldersOf(location);
     private readonly List<ManifestEntry> _written = [];
-    private readonly Lock _gate = new();
-    // The names of the folder that is being written, to notice two that are the same for a share.
+    // The names of the current folder, and the entries whose name was taken there already (with the one that has it).
     private readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _taken = new(StringComparer.Ordinal);
     private string? _folder;
     private long _links;
 
@@ -37,26 +37,33 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
         return folderName + "/" + entry.Path;
     }
 
-    /// <summary>A share takes "Bild.jpg" and "bild.jpg" for the same file; the second must not replace the first.</summary>
-    private void Claim(ManifestEntry entry)
+    /// <summary>
+    /// A share takes "Bild.jpg" and "bild.jpg" for the same file; the second must not replace the first. Which one is the first follows from the order of the version,
+    /// so it is the same one when a restore is repeated.
+    /// </summary>
+    public void Starting(ManifestEntry entry)
     {
-        lock (_gate)
+        // Links are left out here and take nobody's place.
+        if (entry.Type is EntryType.SymbolicLink or EntryType.Pipe or EntryType.Device) return;
+        // The entries come folder by folder.
+        if (_folder != entry.Folder)
         {
-            // The entries come folder by folder.
-            if (_folder != entry.Folder)
-            {
-                _names.Clear();
-                _folder = entry.Folder;
-            }
-            if (!_names.TryAdd(entry.Name, entry.Name) && _names[entry.Name] != entry.Name)
-                throw new IOException($"Neben „{_names[entry.Name]}“ ist auf einer Freigabe kein Platz für diesen Namen, weil sie Groß- und Kleinschreibung nicht unterscheidet");
+            _names.Clear();
+            _folder = entry.Folder;
         }
+        if (!_names.TryAdd(entry.Name, entry.Name) && _names[entry.Name] != entry.Name) _taken[entry.Path] = _names[entry.Name];
+    }
+
+    private void EnsureOwnName(ManifestEntry entry)
+    {
+        if (_taken.TryGetValue(entry.Path, out var first))
+            throw new IOException($"Neben „{first}“ ist auf einer Freigabe kein Platz für diesen Namen, weil sie Groß- und Kleinschreibung nicht unterscheidet");
     }
 
     public async Task WriteFolderAsync(ManifestEntry entry, CancellationToken cancellationToken)
     {
         var path = PathOf(entry);
-        Claim(entry);
+        EnsureOwnName(entry);
         await AskAsync(() => smb.EnsureTargetFolderAsync(location, path, _folders, credential, cancellationToken));
         _written.Add(entry with { Content = [], Lists = [], ExtendedAttributes = null });
     }
@@ -64,7 +71,7 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
     public async Task<bool> WriteFileAsync(ManifestEntry entry, RepositoryReader reader, CancellationToken cancellationToken)
     {
         var path = PathOf(entry);
-        Claim(entry);
+        EnsureOwnName(entry);
         Action<long>? advanced = Advanced is { } report ? position => report(entry, position) : null;
         var existing = await AskAsync(() => smb.FindSourceAsync(location, path, credential, cancellationToken));
         if (existing is { IsFolder: false } file && file.Size == entry.Size && await RestoreContent.IsSameAsync(entry, reader, new PieceReader(this, path, entry.Size).ReadAsync, advanced, cancellationToken))

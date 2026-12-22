@@ -138,7 +138,10 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TransferChunk (Id INTEGER NOT NULL CONSTRAINT PK_TransferChunk PRIMARY KEY AUTOINCREMENT, TransferId TEXT NOT NULL, Sequence INTEGER NOT NULL, Offset INTEGER NOT NULL, Length INTEGER NOT NULL, Hash TEXT NOT NULL, State TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_TransferJob_SnapshotId ON TransferJob (SnapshotId)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_BackupSnapshot_Token ON BackupSnapshot (Token)");
-        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_BackupSnapshot_TransferJobId ON BackupSnapshot (TransferJobId)");
+        // One run saves several guests of a Proxmox host, each with a version of its own. The name stays: an older MatBu then does not try to make a unique one again.
+        if (db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM sqlite_master WHERE name = 'IX_BackupSnapshot_TransferJobId' AND sql LIKE 'CREATE UNIQUE%'").Single() > 0)
+            db.Database.ExecuteSqlRaw("DROP INDEX IX_BackupSnapshot_TransferJobId");
+        db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_BackupSnapshot_TransferJobId ON BackupSnapshot (TransferJobId)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_BackupSnapshot_TaskId_CreateDate ON BackupSnapshot (TaskId, CreateDate)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_BackupFile_SnapshotId_RelativePath ON BackupFile (SnapshotId, RelativePath)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_BackupFileChunk_BackupFileId_Sequence ON BackupFileChunk (BackupFileId, Sequence)");

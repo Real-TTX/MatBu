@@ -21,6 +21,7 @@ public sealed class ProxmoxReceiverHost(
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
     private readonly string _folder = Path.Combine(dataPath, "proxmox-receiver");
+    private readonly bool _isSecondary = MatBuRole.IsSecondary;
     private readonly ILogger _logger = loggers.CreateLogger<ProxmoxReceiverHost>();
     private readonly SemaphoreSlim _turn = new(1, 1);
     private readonly ConcurrentDictionary<string, string> _repositoryIds = new(StringComparer.Ordinal);
@@ -42,7 +43,7 @@ public sealed class ProxmoxReceiverHost(
         {
             _settings = settings;
             // A Secondary has to go on when it starts without its Primary: Proxmox backs up at night, whatever the line does.
-            if (MatBuRole.IsSecondary) Save(settings);
+            if (_isSecondary) Save(settings);
             await RunOrStopAsync(cancellationToken);
             return State;
         }
@@ -54,7 +55,7 @@ public sealed class ProxmoxReceiverHost(
         // The worker of a split installation shares the data folder with the web process; only one of them may work on the repositories.
         if (MatBuRole.IsTransferWorker) return;
         var delivery = reports.RunAsync(stoppingToken);
-        if (MatBuRole.IsSecondary) _settings = Load();
+        if (_isSecondary) _settings = Load();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -122,8 +123,9 @@ public sealed class ProxmoxReceiverHost(
         };
     }
 
+    /// <summary>0 = any free one.</summary>
     private int CreatePort() => Port ??
-        (int.TryParse(Environment.GetEnvironmentVariable("MATBU_PROXMOX_PORT"), out var port) && port is > 0 and < 65536 ? port : ProxmoxReceiverOptions.DefaultPort);
+        (int.TryParse(Environment.GetEnvironmentVariable("MATBU_PROXMOX_PORT"), out var port) && port is >= 0 and < 65536 ? port : ProxmoxReceiverOptions.DefaultPort);
 
     /// <summary>While Proxmox begins a backup the guest stands still, so the repositories are open before anybody asks.</summary>
     private async Task OpenRepositoriesAsync(CancellationToken cancellationToken)
@@ -144,7 +146,8 @@ public sealed class ProxmoxReceiverHost(
     public async Task<IRepositorySession> OpenSessionAsync(string datastore, SessionRequest request, CancellationToken cancellationToken)
     {
         var access = _settings.Accesses.FirstOrDefault(item => item.Name == datastore) ?? throw new RepositoryNotFoundException($"Den Proxmox-Zugang „{datastore}“ gibt es in MatBu nicht mehr.");
-        var engine = await repositories.OpenAsync(access.Target, request.Purpose == SessionPurpose.Backup ? RepositoryOpenMode.CreateIfNew : RepositoryOpenMode.Existing, cancellationToken);
+        // Made at the first question already: "pvesm add" asks for the state of the storage and only accepts one that answers.
+        var engine = await repositories.OpenAsync(access.Target, RepositoryOpenMode.CreateIfNew, cancellationToken);
         var session = await engine.OpenSessionAsync(request, cancellationToken);
         _repositoryIds[datastore] = session.Info.RepositoryId;
         return session;
@@ -194,6 +197,7 @@ public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactor
 {
     private static readonly TimeSpan GiveUpAfter = TimeSpan.FromHours(24);
     private readonly Channel<ReceiverReport> _waiting = Channel.CreateUnbounded<ReceiverReport>();
+    private readonly bool _isSecondary = MatBuRole.IsSecondary;
     private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
     private readonly string _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN") ?? "";
 
@@ -225,7 +229,7 @@ public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactor
 
     private async Task DeliverAsync(ReceiverReport report, CancellationToken cancellationToken)
     {
-        if (!MatBuRole.IsSecondary)
+        if (!_isSecondary)
         {
             services.GetRequiredService<ProxmoxRuns>().Record(report);
             return;

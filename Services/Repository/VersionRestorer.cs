@@ -11,6 +11,8 @@ public interface IRestoreTargetDetails
     Action<ManifestEntry, long>? Advanced { get; set; }
     /// <summary>What could not be restored for many entries in the same way (owner, attributes): one text for all of them (German).</summary>
     IReadOnlyList<string> Notes { get; }
+    /// <summary>The next entry, in the order of the version: files are written side by side, so what depends on the order is decided here.</summary>
+    void Starting(ManifestEntry entry) { }
 }
 
 /// <summary>
@@ -163,6 +165,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ThrowIfFatal();
+            _details?.Starting(entry);
             switch (entry.Type)
             {
                 case EntryType.Folder:

@@ -321,7 +321,13 @@
         @* ---- Aufbewahrung ---- *@
         <div class="mat-tabpanel" role="tabpanel" id="@Model.Tab("retention").PanelId" aria-labelledby="@LabelledBy("retention")" hidden="@Hidden("retention")">
             <div class="mat-stack">
-                <div class="mat-card">
+                @if (Model.HeldRepositoryId is { } held)
+                {
+                    <div class="mat-alert mat-alert--warning">@Ui.Icon("shield")<div class="mat-alert__body"><strong>Alte Versionen werden gerade nicht gelöscht.</strong> Die Quelle hat beim letzten Lauf einen großen Teil ihrer Dateien verloren. Ist das so gewollt, lässt sich die Aufbewahrung <a asp-page="/Objects/Repository" asp-route-id="@held">beim Repository</a> wieder freigeben.</div></div>
+                }
+                @* js/task-form.js: Proxmox as the source and the deduplicating method. *@
+                <div class="mat-alert mat-alert--info" id="proxmox-retention-note" hidden>@Ui.Icon("info")<div class="mat-alert__body">Wie lange die Versionen von Proxmox bleiben und wohin eine zweite Kopie geht, steht beim Proxmox-Zugang des Ziels (Objects → Repository). So gilt für alle Backups eines Gastes dieselbe Regel.</div></div>
+                <div class="mat-card" data-not-for-proxmox>
                     <div class="mat-card__head">@Ui.Icon("archive")<h2 class="mat-card__title">Aufbewahrung</h2></div>
                     <div class="mat-card__body">
                         <div class="mat-form__grid">
@@ -347,7 +353,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="mat-card" data-show-if="#backup-method" data-show-value="Deduplicated">
+                <div class="mat-card" data-not-for-proxmox data-show-if="#backup-method" data-show-value="Deduplicated">
                     <div class="mat-card__head">@Ui.Icon("copy")<h2 class="mat-card__title">Zweite Kopie</h2></div>
                     <div class="mat-card__body">
                         <div class="mat-form__grid">

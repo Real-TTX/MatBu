@@ -48,10 +48,7 @@
                         <th scope="col" class="mat-hide-sm">Instanz</th>
                         <th scope="col">Zustand</th>
                         <th scope="col" class="mat-hide-sm">Letzter Test</th>
-                        @if (Model.CanEdit)
-                        {
-                            <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
-                        }
+                        <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -84,14 +81,18 @@
                             <td data-label="Instanz" class="mat-hide-sm">@row.InstanceLabel</td>
                             <td data-label="Zustand"><span class="mat-pill @tone" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@state</span></td>
                             <td data-label="Letzter Test" class="mat-hide-sm mat-mono mat-nowrap" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@(item.LastTestDate?.InAppZone().ToString("dd.MM.yy HH:mm") ?? "–")</td>
-                            @if (Model.CanEdit)
-                            {
-                                <td class="mat-table__cell-actions">
+                            <td class="mat-table__cell-actions">
                                     <div class="mat-table__actions">
-                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten und testen" data-tip="Bearbeiten"><icon name="edit" /></a>
+                                        @if (RepositoryLogic.CanHoldRepository(item))
+                                        {
+                                            <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Repository" asp-route-id="@item.Id" aria-label="Repository von @item.Name" data-tip="Repository"><icon name="archive" /></a>
+                                        }
+                                        @if (Model.CanEdit)
+                                        {
+                                            <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten und testen" data-tip="Bearbeiten"><icon name="edit" /></a>
+                                        }
                                     </div>
-                                </td>
-                            }
+                            </td>
                         </tr>
                     }
                 </tbody>

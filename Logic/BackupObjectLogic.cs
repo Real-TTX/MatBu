@@ -148,11 +148,15 @@ public static class BackupObjectLogic
         biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         if (data.Objects.All(item => item.Id != id)) return;
-        var usedBy = data.Tasks.Count(task => task.SourceId == id || task.TargetId == id);
+        var usedBy = data.Tasks.Count(task => task.SourceId == id || task.TargetId == id || task.CopyTargetId == id);
         if (usedBy > 0) throw new BizException($"Das Object wird noch von {usedBy} Job(s) verwendet und kann deshalb nicht gelöscht werden.");
+        var accesses = data.ProxmoxAccesses.Count(item => item.ObjectId == id || item.CopyTargetId == id);
+        if (accesses > 0) throw new BizException($"Das Object wird noch von {accesses} Proxmox-Zugang/Zugängen verwendet und kann deshalb nicht gelöscht werden.");
         biz.Store.Update(current =>
         {
             current.Objects.RemoveAll(item => item.Id == id);
+            // What lies at the target stays; a new object for the same place can take it over.
+            current.Repositories.RemoveAll(item => item.ObjectId == id);
             current.SmbCredentials.RemoveAll(credential => credential.ObjectId == id);
         });
     }

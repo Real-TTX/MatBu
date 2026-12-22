@@ -73,13 +73,13 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
     }
 
     /// <summary>Versions of an access that no run stands for: their report was lost, or the repository was taken over from another MatBu.</summary>
-    internal static void Collect(AppData data, PersistentStore store, BackupObject target, IReadOnlyList<SnapshotInfo> versions, string repositoryId, DateTimeOffset now)
+    internal static void Collect(AppData data, PersistentStore store, BackupObject target, IReadOnlyList<SnapshotInfo> versions, string repositoryId, DateTimeOffset now, bool atOnce = false)
     {
         var accesses = data.ProxmoxAccesses.Where(item => item.ObjectId == target.Id).ToList();
         if (accesses.Count == 0) return;
         var known = data.BackupSnapshots.Select(item => item.Token).ToHashSet(StringComparer.Ordinal);
         // A job may still be about to record the newest ones.
-        foreach (var version in versions.Where(item => item.Kind == SnapshotDocument.ProxmoxKind && now - item.CreatedUtc > TimeSpan.FromMinutes(30) && !known.Contains(item.Id)).OrderBy(item => item.CreatedUtc))
+        foreach (var version in versions.Where(item => item.Kind == SnapshotDocument.ProxmoxKind && (atOnce || now - item.CreatedUtc > TimeSpan.FromMinutes(30)) && !known.Contains(item.Id)).OrderBy(item => item.CreatedUtc))
             if (accesses.FirstOrDefault(item => version.Group.StartsWith(RepositoryRules.PrefixOf(item), StringComparison.Ordinal)) is { } access)
                 Add(data, store, access, target, version, repositoryId, version.Id, version.CreatedUtc);
     }

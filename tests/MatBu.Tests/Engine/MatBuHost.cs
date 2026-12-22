@@ -36,7 +36,7 @@ internal static class MatBuHost
             services.AddSingleton<IHostEnvironment>(new HostEnvironment(dataPath));
             services.AddSingleton<IHttpClientFactory>(new Clients(network ?? new SocketsHttpHandler()));
             services.AddSingleton<IHostApplicationLifetime, Lifetime>();
-            services.AddRepositories(dataPath);
+            services.AddRepositories(dataPath, proxmoxPort: 0);
             services.AddSingleton<SecondaryRepositoryWorker>();
             foreach (var type in ServiceTypes) services.AddSingleton(type);
             var provider = services.BuildServiceProvider();

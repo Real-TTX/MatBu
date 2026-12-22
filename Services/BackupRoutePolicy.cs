@@ -26,13 +26,13 @@ public static class BackupRoutePolicy
 
     private static bool CanHoldRepository(BackupObject target) => target.Kind is ObjectKind.LocalFolder or ObjectKind.Smb;
 
-    /// <summary>The second target of a deduplicated job.</summary>
-    public static string? ValidateCopy(BackupObject source, BackupObject target, BackupObject copy)
+    /// <summary>The second target of a deduplicated job, or of an access for Proxmox (which has no source object).</summary>
+    public static string? ValidateCopy(BackupObject? source, BackupObject target, BackupObject copy)
     {
         if (!CanHoldRepository(copy)) return RepositoryTargetNeeded;
         if (copy.Id == target.Id || copy.InstanceId == target.InstanceId && (IsSameStorage(target, copy) || IsSameStorage(copy, target)))
             return "Das zweite Ziel liegt im selben Speicherbereich wie das erste. Eine Kopie hilft nur auf einem anderen Speicher.";
-        if (copy.InstanceId == source.InstanceId && IsSameStorage(source, copy))
+        if (source is not null && copy.InstanceId == source.InstanceId && IsSameStorage(source, copy))
             return "Das zweite Ziel liegt in der Quelle. Das würde das Backup in seine eigene Quelle schreiben.";
         return null;
     }

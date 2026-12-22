@@ -20,20 +20,33 @@ public sealed class RepositoryRestoreService(
     IHostApplicationLifetime lifetime,
     ILogger<RepositoryRestoreService> logger)
 {
+    public const string RestoreInProxmox = "Eine VM oder ein Container wird in Proxmox wiederhergestellt: dort den Storage öffnen, unter „Backups“ die Version wählen und „Wiederherstellen“. Hier lassen sich einzelne Festplatten und die Konfiguration herunterladen.";
+
     private readonly ConcurrentDictionary<long, Task> _running = new();
+
+    /// <summary>The version holds guests of Proxmox, no files.</summary>
+    public static bool IsOfProxmox(TransferJob version) => version.Method == BackupMethod.Deduplicated && version.SourceObjectKind == nameof(ObjectKind.Proxmox);
 
     // ---- Looking into a version ---------------------------------------------------------------------------------------------------
 
     public async Task<IReadOnlyList<RestoreBrowserEntry>> BrowseAsync(TransferJob version, string folder, CancellationToken cancellationToken)
     {
-        await using var opened = await OpenAsync(version, cancellationToken);
+        var guests = GuestsOf(version);
+        if (guests.Count > 1 && folder.Length == 0)
+            return [.. guests.Select(guest => new RestoreBrowserEntry(FolderOf(guest), FolderOf(guest), true, guest.TotalBytes, guest.CreateDate, null))];
+        await using var opened = await OpenAsync(version, folder, cancellationToken);
         if (opened.Snapshot.Proxmox is { } proxmox)
-            return [.. proxmox.Archives.Select(item => new RestoreBrowserEntry(ProxmoxExport.NameOf(item), item.Name, false, item.Size, opened.Snapshot.CreatedUtc, ProxmoxExport.Describe(item)))];
+            return [.. proxmox.Archives.Select(item => new RestoreBrowserEntry(ProxmoxExport.NameOf(item), opened.Prefix + item.Name, false, item.Size, opened.Snapshot.CreatedUtc, ProxmoxExport.Describe(item)))];
         if (folder.Length > 0 && await opened.Reader.FindAsync(opened.Snapshot.Manifest, folder, cancellationToken) is not { Type: EntryType.Folder })
             throw new InvalidOperationException("Diesen Ordner gibt es in der Backupversion nicht.");
         var entries = await opened.Reader.ListFolderAsync(opened.Snapshot.Manifest, folder, cancellationToken);
         return [.. entries.Select(entry => new RestoreBrowserEntry(entry.Name, entry.Path, entry.Type == EntryType.Folder, entry.Size, TimeOf(entry), NoteOf(entry)))];
     }
+
+    /// <summary>A job that has Proxmox back up several guests makes a version of each; they are shown as folders ("vm-100").</summary>
+    private List<BackupSnapshot> GuestsOf(TransferJob version) => store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == version.Id && item.State != RepositoryRules.Expired).OrderBy(item => item.ManifestPath, StringComparer.Ordinal).ToList());
+
+    private static string FolderOf(BackupSnapshot guest) => string.Join('-', guest.ManifestPath.Split('/')[^2..]);
 
     private static DateTimeOffset? TimeOf(ManifestEntry entry) => entry.Modified == 0 ? null : DateTimeOffset.UnixEpoch.AddTicks(entry.Modified / 100);
 
@@ -49,10 +62,10 @@ public sealed class RepositoryRestoreService(
     public async Task<RestoreFileHandle> OpenFileAsync(TransferJob version, string path, long userId, CancellationToken cancellationToken)
     {
         // Stays open as long as the download runs.
-        var opened = await OpenAsync(version, cancellationToken);
+        var opened = await OpenAsync(version, path, cancellationToken);
         try
         {
-            var (content, length, name) = await FindContentAsync(opened, path, cancellationToken);
+            var (content, length, name) = await FindContentAsync(opened, path[opened.Prefix.Length..], cancellationToken);
             store.AppendStep(version.Id, "Download", "Started", $"Datei '{path}' wird heruntergeladen.", version.TargetInstanceName, path, 0, length, userId);
             return new RestoreFileHandle(new ChunkStream(content, length, opened), name, length);
         }
@@ -78,14 +91,14 @@ public sealed class RepositoryRestoreService(
         return (opened.Reader.ReadFileAsync(entry), entry.Size, entry.Name);
     }
 
-    private async Task<OpenVersion> OpenAsync(TransferJob version, CancellationToken cancellationToken)
+    private async Task<OpenVersion> OpenAsync(TransferJob version, string path, CancellationToken cancellationToken)
     {
-        var (target, snapshotId) = Locate(version);
+        var (target, snapshotId, prefix) = Locate(version, path);
         var session = await repositories.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = snapshotId }, cancellationToken);
         try
         {
             var snapshot = await session.GetSnapshotAsync(snapshotId, cancellationToken) ?? throw new InvalidOperationException("Diese Version gibt es im Repository nicht mehr.");
-            return new OpenVersion(session, snapshot, runner.CreateReader(session));
+            return new OpenVersion(session, snapshot, runner.CreateReader(session), prefix);
         }
         catch
         {
@@ -94,15 +107,21 @@ public sealed class RepositoryRestoreService(
         }
     }
 
-    private (BackupObject Target, string SnapshotId) Locate(TransferJob version) => store.Query(data =>
+    /// <summary>The version a path belongs to, and the part of the path that names the guest ("vm-100/" when there are several).</summary>
+    private (BackupObject Target, string SnapshotId, string Prefix) Locate(TransferJob version, string path)
     {
-        var target = data.Objects.FirstOrDefault(item => item.Id == version.TargetObjectId) ?? throw new InvalidOperationException("Das Backup-Ziel dieser Version gibt es in MatBu nicht mehr.");
-        var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.TransferJobId == version.Id && item.State != RepositoryRules.Expired);
-        return (target, snapshot?.Token ?? throw new InvalidOperationException("Zu diesem Lauf gibt es keine Version (mehr) im Repository."));
-    });
+        var target = store.Query(data => data.Objects.FirstOrDefault(item => item.Id == version.TargetObjectId)) ?? throw new InvalidOperationException("Das Backup-Ziel dieser Version gibt es in MatBu nicht mehr.");
+        var snapshots = GuestsOf(version);
+        if (snapshots.Count == 0) throw new InvalidOperationException("Zu diesem Lauf gibt es keine Version (mehr) im Repository.");
+        if (snapshots.Count == 1) return (target, snapshots[0].Token, "");
+        var folder = path.Split('/')[0];
+        var guest = snapshots.FirstOrDefault(item => FolderOf(item) == folder) ?? throw new InvalidOperationException($"„{folder}“ gibt es in dieser Version nicht.");
+        return (target, guest.Token, folder + "/");
+    }
 
-    private sealed class OpenVersion(IRepositorySession session, SnapshotDocument snapshot, RepositoryReader reader) : IAsyncDisposable
+    private sealed class OpenVersion(IRepositorySession session, SnapshotDocument snapshot, RepositoryReader reader, string prefix) : IAsyncDisposable
     {
+        public string Prefix => prefix;
         public SnapshotDocument Snapshot => snapshot;
         public RepositoryReader Reader => reader;
         public ValueTask DisposeAsync() => session.DisposeAsync();
@@ -116,7 +135,8 @@ public sealed class RepositoryRestoreService(
     /// </summary>
     public long Start(TransferJob version, BackupObject target, IReadOnlyList<string> paths, string folderName, long userId)
     {
-        var (repository, snapshotId) = Locate(version);
+        if (IsOfProxmox(version)) throw new InvalidOperationException(RestoreInProxmox);
+        var (repository, snapshotId, _) = Locate(version, "");
         var instance = store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)) ?? throw new InvalidOperationException("Die Instanz des Restore-Ziels wurde nicht gefunden.");
         if (!instance.Enabled) throw new InvalidOperationException($"Die Zielinstanz '{instance.Name}' ist deaktiviert.");
         MatBuCapabilities.Require(instance, MatBuCapabilities.Repository);

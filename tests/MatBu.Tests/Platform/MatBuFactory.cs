@@ -65,6 +65,8 @@ public class MatBuFactory : WebApplicationFactory<Program>
         SetSmtpVariables();
         Directory.CreateDirectory(_data);
         Environment.SetEnvironmentVariable("MATBU_DATA_PATH", _data);
+        // The receiver for Proxmox takes any free port.
+        Environment.SetEnvironmentVariable("MATBU_PROXMOX_PORT", "0");
         Environment.SetEnvironmentVariable(MatPlatformSettings.ApiKeyVariable, withKey ? ApiKey : null);
         Environment.SetEnvironmentVariable(MatPlatformSettings.AuthorityVariable, authority);
         Environment.SetEnvironmentVariable(MatPlatformSettings.ClientIdVariable, null);

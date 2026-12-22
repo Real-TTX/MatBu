@@ -47,7 +47,10 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
                     if (running.Count >= 3 || running.ContainsKey(target.Id)) continue;
                     var woken = _woken.TryRemove(target.Id, out _);
                     var due = IsDue(target.Id);
-                    if (woken || due) running[target.Id] = Task.Run(() => LookAfterAsync(target, due, stoppingToken), stoppingToken);
+                    if (!woken && !due) continue;
+                    running[target.Id] = Task.Run(() => LookAfterAsync(target, due, stoppingToken), stoppingToken);
+                    // A run that ended meanwhile has asked for the same repository, and one that did not fit in is waiting for its turn.
+                    _ = running[target.Id].ContinueWith(_ => _signal.Release(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogError(ex, "Looking after the repositories failed"); }
@@ -66,7 +69,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
     });
 
     /// <summary>Starts something a person asked for on the page; the result stands in the record of the repository.</summary>
-    public void Start(BackupObject target, string activity, Func<IRepositorySession, CancellationToken, Task<string>> work, CancellationToken stopping)
+    public void Start(BackupObject target, string activity, Func<IRepositorySession, CancellationToken, Task<string>> work, CancellationToken stopping, bool takeOver = false)
     {
         if (!_busy.TryAdd(target.Id, activity)) throw new RepositoryException($"Hier läuft gerade: {_busy.GetValueOrDefault(target.Id)}. Bitte warten, bis das fertig ist.");
         _ = Task.Run(async () =>
@@ -74,10 +77,13 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             try
             {
                 string message;
+                // From here on this MatBu works on the repository, and its versions appear in the list of runs.
+                if (takeOver) await access.TakeOverAsync(target, stopping);
                 await using (var session = await access.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, stopping))
                 {
                     message = await work(session, stopping);
-                    await RefreshAsync(target, session, null, stopping);
+                    var imported = await RefreshAsync(target, session, null, stopping, import: takeOver);
+                    if (imported > 0) message = $"{message} {imported} Version(en) wurden eingelesen.".Trim();
                 }
                 Save(target.Id, record => record.Message = message);
             }
@@ -90,6 +96,8 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             finally { _busy.TryRemove(target.Id, out _); }
         }, CancellationToken.None);
     }
+
+    private bool IsKnown(long objectId) => store.Query(data => data.Repositories.Any(item => item.ObjectId == objectId && item.RepositoryId != ""));
 
     private bool IsDue(long objectId)
     {
@@ -126,12 +134,20 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
                     var groups = (await session.ListSnapshotsAsync(null, cancellationToken)).Select(item => item.Group).Distinct(StringComparer.Ordinal).ToList();
                     result = await session.MaintainAsync(new MaintenanceRequest { Retention = FindRules(target.Id, groups), Cleanup = true, CheckPart = CheckPart }, cancellationToken);
                 }
+                // The run that has just ended may have healed a damaged version.
+                else if ((await session.GetStatusAsync(cancellationToken)).DamagedSnapshots > 0) await session.MaintainAsync(new MaintenanceRequest(), cancellationToken);
                 await RefreshAsync(target, session, result, cancellationToken);
             }
             await CopyAsync(target, cancellationToken);
             _failedAt.TryRemove(target.Id, out _);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (RepositoryNotFoundException ex) when (!IsKnown(target.Id))
+        {
+            // Nothing was ever saved here: a target of the second copy before the first one, or one whose repository somebody deleted on purpose.
+            _failedAt[target.Id] = DateTimeOffset.UtcNow;
+            logger.LogInformation("Nothing to look after at object {Object} ({Name}) yet: {Reason}", target.Id, target.Name, ex.Message);
+        }
         catch (Exception ex)
         {
             _failedAt[target.Id] = DateTimeOffset.UtcNow;
@@ -206,8 +222,9 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
     }
 
     /// <summary>Brings the lists of MatBu in line with the repository, and raises an alarm when damage was found.</summary>
-    private async Task RefreshAsync(BackupObject target, IRepositorySession session, MaintenanceResult? result, CancellationToken cancellationToken)
+    private async Task<int> RefreshAsync(BackupObject target, IRepositorySession session, MaintenanceResult? result, CancellationToken cancellationToken, bool import = false)
     {
+        var imported = 0;
         var status = await session.GetStatusAsync(cancellationToken);
         var versions = await session.ListSnapshotsAsync(null, cancellationToken);
         var states = versions.ToDictionary(item => item.Id, item => item.State, StringComparer.Ordinal);
@@ -239,10 +256,12 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             foreach (var row in rows)
                 if (states.TryGetValue(row.Token, out var state)) row.State = state == SnapshotState.Ok ? "Completed" : "Damaged";
 
-            ProxmoxRuns.Collect(data, store, target, versions, status.Id, now);
+            ProxmoxRuns.Collect(data, store, target, versions, status.Id, now, atOnce: import);
+            if (import) imported = RepositoryImport.Add(data, store, target, versions, status.Id, now);
 
             if (status.DamagedSnapshots > damagedBefore) data.TransferJobs.Add(NewAlarm(store.NextId(data.TransferJobs.Select(item => item.Id)), target, record.Message, now));
         });
+        return imported;
     }
 
     /// <summary>Damage appears in the history like a failed run, and so goes out through the notifications.</summary>

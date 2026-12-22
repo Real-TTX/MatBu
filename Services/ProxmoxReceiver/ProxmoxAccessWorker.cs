@@ -20,23 +20,28 @@ public sealed class ProxmoxAccessWorker(
     private readonly ConcurrentDictionary<long, (string Fingerprint, ReceiverState State, DateTimeOffset Date)> _applied = new();
     private readonly ConcurrentDictionary<long, Task> _pushing = new();
     private readonly SemaphoreSlim _signal = new(0);
+    private readonly bool _isActive = !MatBuRole.IsSecondary && !MatBuRole.IsTransferWorker;
 
     /// <summary>Somebody has just changed an access.</summary>
     public void Wake() => _signal.Release();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (MatBuRole.IsSecondary || MatBuRole.IsTransferWorker) return;
+        if (!_isActive) return;
+        var isWoken = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 foreach (var instance in store.Query(data => data.Instances.Where(item => item.Enabled).ToList()))
-                    if (!_pushing.TryGetValue(instance.Id, out var running) || running.IsCompleted)
-                        _pushing[instance.Id] = PushAsync(instance, stoppingToken);
+                {
+                    if (!_pushing.TryGetValue(instance.Id, out var running) || running.IsCompleted) _pushing[instance.Id] = PushAsync(instance, stoppingToken);
+                    // Something was changed while the last change is still on its way: look again as soon as that has arrived.
+                    else if (isWoken) _ = running.ContinueWith(_ => _signal.Release(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
             }
             catch (Exception ex) { logger.LogError(ex, "Looking after the Proxmox accesses failed"); }
-            try { await _signal.WaitAsync(CheckInterval, stoppingToken); }
+            try { isWoken = await _signal.WaitAsync(CheckInterval, stoppingToken); }
             catch (OperationCanceledException) { break; }
         }
         await Task.WhenAll(_pushing.Values);

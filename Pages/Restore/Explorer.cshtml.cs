@@ -31,7 +31,10 @@ public class ExplorerModel : AppPageModel
     public bool CanEdit => Biz.CanEdit;
 
     /// <summary>Administrators and operators restore; the form only makes sense when the archive could be read.</summary>
-    public bool ShowRestoreForm => Version is not null && Explorer.Error is null && CanEdit;
+    public bool ShowRestoreForm => Version is not null && Explorer.Error is null && CanEdit && !IsOfProxmox;
+
+    /// <summary>Guests are restored by Proxmox itself; here their disks can be downloaded.</summary>
+    public bool IsOfProxmox => Version is not null && Services.Repository.RepositoryRestoreService.IsOfProxmox(Version);
 
     /// <summary>The version lies in a deduplicating repository: it can be restored as a whole, and that goes on in the background.</summary>
     public bool IsInRepository => Version is not null && RestoreLogic.IsInRepository(Version);

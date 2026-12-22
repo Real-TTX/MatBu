@@ -68,6 +68,15 @@
   function updateMethod() {
     if (methodHelp && method) methodHelp.textContent = helpTexts[method.value] || '';
     updateConsistency();
+    updateProxmox();
+  }
+
+  // ---- guests of Proxmox in a repository: how long they stay is set at the access, not at the job
+  function updateProxmox() {
+    const on = !!method && method.value === 'Deduplicated' && kindOf(source) === 'Proxmox';
+    const note = byId('proxmox-retention-note');
+    if (note) note.hidden = !on;
+    form.querySelectorAll('[data-not-for-proxmox]').forEach(card => card.classList.toggle('matbu-is-off', on));
   }
 
   method && method.addEventListener('change', updateMethod);

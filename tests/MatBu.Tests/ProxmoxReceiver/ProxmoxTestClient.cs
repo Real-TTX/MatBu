@@ -52,12 +52,15 @@ internal sealed class ProxmoxTestClient : IAsyncDisposable
     }
 
     /// <summary>Opens a session as the real client does, with its double slash; an answer other than 101 is a <see cref="RefusedException"/>.</summary>
-    public static async Task<ProxmoxTestClient> OpenAsync(ReceiverFixture fixture, string kind, string type, string id, long time, string? token = null, string store = "store1", string more = "")
+    public static Task<ProxmoxTestClient> OpenAsync(ReceiverFixture fixture, string kind, string type, string id, long time, string? token = null, string store = "store1", string more = "") =>
+        OpenAsync(fixture.Receiver.Port, fixture.Receiver.Fingerprint, kind, type, id, time, token ?? ReceiverFixture.Token, store, more);
+
+    public static async Task<ProxmoxTestClient> OpenAsync(int port, string fingerprint, string kind, string type, string id, long time, string token, string store, string more = "")
     {
-        var stream = await ConnectAsync(fixture.Receiver.Port, fixture.Receiver.Fingerprint);
+        var stream = await ConnectAsync(port, fingerprint);
         var protocol = kind == "backup" ? "proxmox-backup-protocol-v1" : "proxmox-backup-reader-protocol-v1";
         await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET //api2/json/{kind}?backup-id={id}&backup-time={time}&backup-type={type}&debug=false&store={store}{more} HTTP/1.1\r\nhost: localhost\r\n" +
-            $"authorization: PBSAPIToken {token ?? ReceiverFixture.Token}\r\nupgrade: {protocol}\r\nconnection: upgrade\r\n\r\n"));
+            $"authorization: PBSAPIToken {token}\r\nupgrade: {protocol}\r\nconnection: upgrade\r\n\r\n"));
         var head = new List<byte>();
         var one = new byte[1];
         while (!(head.Count >= 4 && head[^4..].SequenceEqual("\r\n\r\n"u8.ToArray())))

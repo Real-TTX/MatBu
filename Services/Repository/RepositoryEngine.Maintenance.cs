@@ -43,6 +43,13 @@ public sealed partial class RepositoryEngine
             if (messages.Count == 0) _index.SetMetaTime("last-cleanup", Now);
         }
         if (request.CheckPart > 0) (checkedPacks, damaged) = await CheckPacksAsync(request.CheckPart, cancellationToken);
+        // Also when nothing new was found: a later backup may have brought back what a damaged version was missing.
+        if (damaged > 0 || _index.Snapshots().Any(item => item.State != SnapshotState.Ok))
+        {
+            await _exclusive.WaitAsync(cancellationToken);
+            try { await RefreshSnapshotStatesAsync(cancellationToken); }
+            finally { _exclusive.Release(); }
+        }
 
         return new MaintenanceResult
         {
@@ -406,12 +413,6 @@ public sealed partial class RepositoryEngine
             }
             damaged++;
             MarkPack(pack, actual is null ? PackState.Missing : PackState.Damaged);
-        }
-        if (damaged > 0)
-        {
-            await _exclusive.WaitAsync(cancellationToken);
-            try { await RefreshSnapshotStatesAsync(cancellationToken); }
-            finally { _exclusive.Release(); }
         }
         _index.SetMetaTime("last-check", Now);
         return (count, damaged);

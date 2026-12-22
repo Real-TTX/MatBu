@@ -1,0 +1,336 @@
+using System.Net;
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+using MatBu.Services;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
+using MatBu.Tests.Platform;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MatBu.Tests.Engine;
+
+/// <summary>What happens to a repository between the runs: copy to a second target, taking over, checking, deleting versions, and the accesses for Proxmox.</summary>
+public sealed class RepositoryCareTests
+{
+    private static byte[] Random(int seed, int length)
+    {
+        var content = new byte[length];
+        new Random(seed).NextBytes(content);
+        return content;
+    }
+
+    private static BackupRig CreateRig()
+    {
+        var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        rig.Write("film.bin", Random(1, 3_000_000));
+        rig.Write("brief.txt", "Hallo"u8.ToArray());
+        return rig;
+    }
+
+    private static Biz BizOf(PersistentStore store, IServiceProvider services, UserRole role = UserRole.Operator) => new(store, new AppUser { Id = 7, UserName = "test", Role = role }, services);
+    private static Biz BizOf(BackupRig rig, UserRole role = UserRole.Operator) => BizOf(rig.Store, rig.Get<IServiceProvider>(), role);
+
+    private static async Task UntilAsync(Func<bool> condition, Func<string>? state = null)
+    {
+        for (var end = DateTime.UtcNow.AddSeconds(30); !condition(); await Task.Delay(50))
+            if (DateTime.UtcNow > end) throw new TimeoutException(state?.Invoke() ?? "It did not happen.");
+    }
+
+    private static async Task<RepositoryView> SettledAsync(Biz biz, long objectId = 2)
+    {
+        await UntilAsync(() => RepositoryLogic.Get(biz, objectId)!.Activity == "", () => RepositoryLogic.Get(biz, objectId)!.Activity);
+        return RepositoryLogic.Get(biz, objectId)!;
+    }
+
+    private static BackupObject AddTarget(BackupRig rig, long id)
+    {
+        var item = new BackupObject { Id = id, InstanceId = 1, Name = $"Zweites Ziel {id}", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = Directory.CreateDirectory(rig.Target.Location + "-" + id).FullName };
+        rig.Store.Update(data => data.Objects.Add(item));
+        return item;
+    }
+
+    private static async Task AssertRestorableAsync(BackupRig rig, TransferJob version, SortedDictionary<string, byte[]> expected)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(rig.DataPath, "..", "restore-" + Guid.NewGuid().ToString("N"))).FullName;
+        var id = rig.Get<RepositoryRestoreService>().Start(version, new BackupObject { Id = 60, InstanceId = 1, Name = "Rücksicherung", Kind = ObjectKind.LocalFolder, Location = folder }, [], "zurück", 0);
+        await UntilAsync(() => rig.Store.FindJob(id)!.State != "Running");
+        Assert.True(rig.Store.FindJob(id)!.State == "Completed", rig.Store.FindJob(id)!.Error);
+        BackupRig.AssertSame(expected, BackupRig.ReadFolder(Path.Combine(folder, "zurück")));
+    }
+
+    [Fact]
+    public async Task Every_version_is_brought_to_the_second_target_and_deleted_there_by_its_own_rule()
+    {
+        using var rig = CreateRig();
+        var copy = AddTarget(rig, 4);
+        rig.Store.Update(data => (data.Tasks.First().CopyTargetId, data.Tasks.First().CopyRetention, data.Tasks.First().Retention) = (4, "12 Monate", "30 Tage"));
+        var care = rig.Get<RepositoryCare>();
+        await care.StartAsync(CancellationToken.None);
+        try
+        {
+            await rig.RunSuccessfullyAsync();
+            rig.Write("neu.txt", "neu"u8.ToArray());
+            await rig.RunSuccessfullyAsync();
+            long Count(long id) => rig.Store.Query(data => data.Repositories.FirstOrDefault(item => item.ObjectId == id)?.VersionCount ?? 0);
+            await UntilAsync(() => Count(4) == 2 && Count(2) == 2, () => $"{Count(2)} → {Count(4)}: " + string.Join(" | ", rig.Store.Query(data => data.Repositories.Select(item => item.Message).ToList())));
+
+            // Two repositories, not one twice: each has its own id.
+            Assert.Equal(2, rig.Store.Query(data => data.Repositories.Select(item => item.RepositoryId).Distinct().Count()));
+            var group = RepositoryRules.GroupOf(rig.Store.Query(data => data.Tasks.First()));
+            Assert.Equal(30, care.FindRules(2, [group])[group].Days);
+            Assert.InRange(care.FindRules(4, [group])[group].Days, 364, 367);
+        }
+        finally { await care.StopAsync(CancellationToken.None); }
+
+        // The copy alone is enough: somebody else takes it over and restores from it.
+        using var other = CreateRig();
+        other.Store.Update(data => data.Objects.First(item => item.Id == 2).Location = copy.Location);
+        var biz = BizOf(other);
+        RepositoryLogic.TakeOver(biz, 2);
+        var view = await SettledAsync(biz);
+        Assert.Equal("Ok", view.Record!.State);
+        var versions = Assert.Single(view.Groups);
+        Assert.Equal((2, false), (versions.Versions.Count, versions.HasRule));
+        await AssertRestorableAsync(other, other.Store.FindJob(versions.Newest.JobId)!, rig.SourceContent());
+    }
+
+    [Fact]
+    public async Task Taking_over_brings_the_versions_and_locks_the_other_MatBu_out()
+    {
+        using var rig = CreateRig();
+        var content = rig.SourceContent();
+        await rig.RunSuccessfullyAsync();
+        await rig.Get<RepositoryHost>().DisposeAsync();
+
+        using var other = CreateRig();
+        other.Store.Update(data => data.Objects.First(item => item.Id == 2).Location = rig.Target.Location);
+        // Without being asked nobody writes into the repository of another MatBu.
+        Assert.Contains("übernehmen", (await other.RunAsync()).Error);
+        other.Store.Update(data => data.TransferJobs.Clear());
+
+        var biz = BizOf(other);
+        RepositoryLogic.TakeOver(biz, 2);
+        var view = await SettledAsync(biz);
+        Assert.True(view.Record!.State == "Ok", view.Record.Message);
+        Assert.Contains("1 Version(en) wurden eingelesen", view.Record.Message);
+        var version = Assert.Single(view.Groups).Newest;
+        await AssertRestorableAsync(other, other.Store.FindJob(version.JobId)!, content);
+        Assert.Equal("Completed", (await other.RunAsync()).State);
+
+        // Again: nothing twice.
+        RepositoryLogic.TakeOver(biz, 2);
+        view = await SettledAsync(biz);
+        Assert.Equal(2, view.Groups.Sum(group => group.Versions.Count));
+    }
+
+    [Fact]
+    public async Task Checking_finds_damage_and_says_so_like_a_failed_run()
+    {
+        using var rig = CreateRig();
+        await rig.RunSuccessfullyAsync();
+        var biz = BizOf(rig);
+        RepositoryLogic.CheckNow(biz, 2);
+        var view = await SettledAsync(biz);
+        Assert.Contains("kein Schaden", view.Record!.Message);
+        Assert.Single(rig.Store.ReadOverview().TransferJobs);
+
+        foreach (var pack in Directory.GetFiles(rig.Target.Location, "*", SearchOption.AllDirectories).Where(path => new FileInfo(path).Length > 1_000_000))
+        {
+            using var file = File.OpenWrite(pack);
+            file.Position = file.Length / 2;
+            file.WriteByte(0x55);
+            file.WriteByte(0xAA);
+        }
+        RepositoryLogic.CheckNow(biz, 2);
+        view = await SettledAsync(biz);
+        Assert.Equal(("Beschädigt", 1), (view.Record!.State, view.Record.DamagedVersions));
+        Assert.True(Assert.Single(view.Groups).Newest.IsDamaged);
+        var alarm = rig.Store.ReadOverview().TransferJobs.MaxBy(job => job.Id)!;
+        Assert.Equal(("Fehler", "Repository"), (alarm.State, alarm.SourceObjectKind));
+
+        // The source still has everything, so the next run repairs it.
+        await rig.RunSuccessfullyAsync();
+        RepositoryLogic.CheckNow(biz, 2);
+        view = await SettledAsync(biz);
+        Assert.True(view.Record!.DamagedVersions == 0, view.Record.Message);
+        Assert.All(view.Groups.Single().Versions, version => Assert.False(version.IsDamaged));
+    }
+
+    [Fact]
+    public async Task A_deleted_version_is_gone_and_its_space_comes_back()
+    {
+        using var rig = CreateRig();
+        var first = await rig.RunSuccessfullyAsync();
+        rig.Remove("film.bin");
+        rig.Write("film.bin", Random(2, 3_000_000));
+        var second = await rig.RunSuccessfullyAsync();
+        var biz = BizOf(rig);
+        RepositoryLogic.CheckNow(biz, 2);
+        var before = (await SettledAsync(biz)).Record!.StoredBytes;
+
+        await RepositoryLogic.DeleteVersionAsync(biz, 2, rig.Store.Query(data => data.BackupSnapshots.First(item => item.TransferJobId == first.Id).Token), CancellationToken.None);
+        Assert.Equal(second.Id, Assert.Single(RepositoryLogic.Get(biz, 2)!.Groups.Single().Versions).JobId);
+        Assert.True(rig.Store.FindJob(first.Id)!.RetentionExpired);
+        Assert.False(TransferJobLogic.IsBackupVersion(rig.Store.FindJob(first.Id)!) && !rig.Store.FindJob(first.Id)!.RetentionExpired);
+
+        RepositoryLogic.FreeNow(biz, 2);
+        var view = await SettledAsync(biz);
+        Assert.True(view.Record!.StoredBytes < before - 2_900_000, $"{before} → {view.Record.StoredBytes}: {view.Record.Message}");
+        await AssertRestorableAsync(rig, second, rig.SourceContent());
+    }
+
+    [Fact]
+    public async Task After_the_folder_was_deleted_on_purpose_MatBu_starts_anew_only_when_told()
+    {
+        using var rig = CreateRig();
+        await rig.RunSuccessfullyAsync();
+        Directory.Delete(rig.Target.Location, recursive: true);
+        Directory.CreateDirectory(rig.Target.Location);
+        Assert.Equal("Fehler", (await rig.RunAsync()).State);
+        await RepositoryLogic.ForgetAsync(BizOf(rig), 2, CancellationToken.None);
+        await rig.RunSuccessfullyAsync();
+    }
+
+    [Fact]
+    public async Task Looking_is_for_everybody_and_changing_for_operators()
+    {
+        using var rig = CreateRig();
+        await rig.RunSuccessfullyAsync();
+        var viewer = BizOf(rig, UserRole.User);
+        Assert.NotNull(RepositoryLogic.Get(viewer, 2));
+        Assert.Null(RepositoryLogic.Get(viewer, 99));
+        var input = new ProxmoxAccessInput("pve", true, null, 1, 0, null);
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.CheckNow(viewer, 2));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.FreeNow(viewer, 2));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.TakeOver(viewer, 2));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.SaveAccess(viewer, 2, null, input));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.RenewSecret(viewer, 2, 1));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.DeleteAccess(viewer, 2, 1));
+        await Assert.ThrowsAsync<ForbiddenException>(() => RepositoryLogic.ForgetAsync(viewer, 2, CancellationToken.None));
+        await Assert.ThrowsAsync<ForbiddenException>(() => RepositoryLogic.DeleteVersionAsync(viewer, 2, "x", CancellationToken.None));
+        Assert.Throws<SignInRequiredException>(() => RepositoryLogic.Get(new Biz(rig.Store, null, rig.Get<IServiceProvider>()), 2));
+    }
+
+    [Fact]
+    public async Task An_access_for_Proxmox_works_until_it_is_renewed_switched_off_or_deleted()
+    {
+        using var rig = CreateRig();
+        var biz = BizOf(rig);
+        var host = rig.Get<ProxmoxReceiverHost>();
+        var worker = rig.Get<ProxmoxAccessWorker>();
+        await host.StartAsync(CancellationToken.None);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.Equal("Access.Name", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("mit leer"))).Field);
+            Assert.Equal("Access.Name", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("ab"))).Field);
+            Assert.Equal("Access.KeepAtLeast", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("pve-buero") with { KeepAtLeast = 0 })).Field);
+            Assert.Equal("Access.CopyTargetId", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("pve-buero") with { CopyTargetId = 2 })).Field);
+            var (id, secret) = RepositoryLogic.SaveAccess(biz, 2, null, Input("pve-buero"));
+            Assert.Equal("Access.Name", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("PVE-Buero"))).Field);
+            await RepositoryLogic.WaitForReceiverAsync(biz, id, CancellationToken.None);
+
+            var row = Assert.Single(RepositoryLogic.Get(biz, 2)!.Accesses);
+            Assert.True(row.IsReady, row.Access.ReceiverMessage);
+            Assert.DoesNotContain(secret!, row.Access.SecretHash);
+            Assert.Equal($"pvesm add pbs matbu-pve-buero --server nas.lan --port {row.Access.ReceiverPort} --datastore pve-buero --username 'matbu@pbs!pve-buero' --password '{secret}' --fingerprint {row.Access.ReceiverFingerprint} --content backup --prune-backups keep-all=1",
+                row.CommandFor("nas.lan", secret));
+            await UntilAsync(() => AskAsync(row.Access, secret!).Result == HttpStatusCode.OK, () => AskAsync(row.Access, secret!).Result.ToString());
+
+            var renewed = RepositoryLogic.RenewSecret(biz, 2, id);
+            await UntilAsync(() => AskAsync(row.Access, renewed).Result == HttpStatusCode.OK);
+            Assert.Equal(HttpStatusCode.Unauthorized, await AskAsync(row.Access, secret!));
+
+            // Changing it keeps its name and its token.
+            Assert.Null(RepositoryLogic.SaveAccess(biz, 2, id, Input("anders") with { Enabled = false }).Secret);
+            Assert.Equal("pve-buero", Assert.Single(RepositoryLogic.Get(biz, 2)!.Accesses).Access.Name);
+            await UntilAsync(() => AskAsync(row.Access, renewed).Result != HttpStatusCode.OK);
+            RepositoryLogic.SaveAccess(biz, 2, id, Input("anders"));
+            // The receiver has stopped with its last access and takes another free port here; the certificate stays.
+            await UntilAsync(() => AskAsync(Current(), renewed).Result == HttpStatusCode.OK);
+            Assert.Equal(row.Access.ReceiverFingerprint, Current().ReceiverFingerprint);
+
+            // A target with an access is not deleted by mistake.
+            Assert.Throws<BizException>(() => BackupObjectLogic.Delete(BizOf(rig, UserRole.Admin), 2));
+            var last = Current();
+            RepositoryLogic.DeleteAccess(biz, 2, id);
+            await UntilAsync(() => AskAsync(last, renewed).Result != HttpStatusCode.OK);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            await host.StopAsync(CancellationToken.None);
+        }
+
+        ProxmoxAccess Current() => rig.Store.Query(data => data.ProxmoxAccesses.Single());
+        static ProxmoxAccessInput Input(string name) => new(name, true, "30 Tage", 3, 0, null);
+    }
+
+    /// <summary>What Proxmox asks a storage every few seconds; 0 = nobody answers any more (the web server may leave a connection hanging that arrives while it stops).</summary>
+    private static async Task<HttpStatusCode> AskAsync(ProxmoxAccess access, string secret)
+    {
+        using var client = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true }) { Timeout = TimeSpan.FromSeconds(7) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{access.ReceiverPort}/api2/json/admin/datastore/{access.Name}/status");
+        request.Headers.TryAddWithoutValidation("Authorization", $"PBSAPIToken={access.TokenId}:{secret}");
+        try { return (await client.SendAsync(request)).StatusCode; }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { return 0; }
+    }
+}
+
+/// <summary>The page of a repository in the browser.</summary>
+public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBuFactory>
+{
+    [Fact]
+    public async Task An_access_is_made_on_the_page_and_its_token_is_shown_once()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "matbu-page-" + Guid.NewGuid().ToString("N"))).FullName;
+        site.Update(data => data.Objects.Add(new BackupObject { Id = 50, InstanceId = 1, Name = "NAS Keller", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = folder }));
+        var host = site.Services.GetRequiredService<ProxmoxReceiverHost>();
+        var worker = site.Services.GetRequiredService<ProxmoxAccessWorker>();
+        await host.StartAsync(CancellationToken.None);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var browser = await site.AdminAsync();
+            var page = await ReadAsync(browser, "/Objects/Repository?id=50&edit=0");
+            Assert.Contains("NAS Keller", page);
+            Assert.Contains("Noch leer", page);
+
+            var refused = await PostAsync(browser, "/Objects/Repository?id=50&handler=SaveAccess", page, ("Access.Name", "x"), ("Access.Retention", "30 Tage"), ("Access.KeepAtLeast", "3"), ("Access.CopyTargetId", "0"));
+            Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
+            Assert.Contains("Der Name braucht 3 bis 24 Zeichen", WebUtility.HtmlDecode(await refused.Content.ReadAsStringAsync()));
+
+            var saved = await PostAsync(browser, "/Objects/Repository?id=50&handler=SaveAccess", page, ("Access.Name", "pve-buero"), ("Access.Retention", "30 Tage"), ("Access.KeepAtLeast", "3"), ("Access.CopyTargetId", "0"));
+            Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
+            page = await ReadAsync(browser, "/Objects/Repository?id=50");
+            Assert.Contains("pvesm add pbs matbu-pve-buero --server localhost", page);
+            Assert.Matches("--password '[0-9a-f]{48}'", page);
+            page = await ReadAsync(browser, "/Objects/Repository?id=50");
+            Assert.Contains("--password '<Token>'", page);
+            Assert.DoesNotMatch("--password '[0-9a-f]{48}'", page);
+
+            // Only targets have one, and nothing goes to people who are not signed in.
+            Assert.Equal(HttpStatusCode.NotFound, (await browser.GetAsync("/Objects/Repository?id=51")).StatusCode);
+            Assert.Equal(HttpStatusCode.Redirect, (await site.Browser().GetAsync("/Objects/Repository?id=50")).StatusCode);
+            Assert.Contains("/Objects/Repository?id=50", await ReadAsync(browser, "/Objects"));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            await host.StopAsync(CancellationToken.None);
+            try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static async Task<string> ReadAsync(HttpClient browser, string url)
+    {
+        var response = await browser.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+    }
+
+    private static Task<HttpResponseMessage> PostAsync(HttpClient browser, string url, string page, params (string Name, string Value)[] values) =>
+        browser.PostAsync(url, new FormUrlEncodedContent([new("__RequestVerificationToken", SignIn.AntiforgeryToken(page)), .. values.Select(item => new KeyValuePair<string, string>(item.Name, item.Value))]));
+}

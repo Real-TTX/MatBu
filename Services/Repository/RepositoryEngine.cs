@@ -497,12 +497,14 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             await EnsureOwnerAsync(cancellationToken);
 
             var newest = _index.Snapshots(snapshot.Group).FirstOrDefault()?.Info.CreatedUtc;
-            var created = newest is { } previous && previous >= Now ? previous.AddSeconds(1) : Now;
+            // In whole seconds, and never the same one twice in a group: the time says which version is the newest.
+            var created = DateTimeOffset.FromUnixTimeSeconds(Now.ToUnixTimeSeconds());
+            if (newest >= created) created = newest.Value.AddSeconds(1);
             snapshot = snapshot with
             {
                 Id = snapshot.Id.Length == 32 ? snapshot.Id : Guid.NewGuid().ToString("N"),
                 RepositoryId = RepositoryId,
-                CreatedUtc = snapshot.Imported ? snapshot.CreatedUtc : DateTimeOffset.FromUnixTimeSeconds(created.ToUnixTimeSeconds())
+                CreatedUtc = snapshot.Imported ? snapshot.CreatedUtc : created
             };
             var packs = await FindPacksAsync(snapshot, seen: null, cancellationToken);
             var file = EncodeSnapshot(snapshot);
@@ -830,7 +832,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
           trash/            Gelöschtes, bleibt noch drei Tage
 
         Wiederherstellen auch ohne den bisherigen Server:
-          - ein neues MatBu installieren, dieses Ziel anlegen und „Vorhandenes Repository einlesen“ wählen, oder
+          - ein neues MatBu installieren, dieses Ziel anlegen und auf der Seite seines Repositorys „Repository übernehmen“ wählen, oder
           - docker run --rm -v <Ordner mit MatBu>:/ziel -v <Ausgabe>:/ausgabe ghcr.io/real-ttx/matbu repository restore /ziel --version <Kennung> --to /ausgabe
 
         Der Aufbau aller Dateien ist beschrieben in docs/REPOSITORY-FORMAT.md im Quelltext von MatBu.

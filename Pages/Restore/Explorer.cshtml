@@ -98,6 +98,10 @@
             }
             else
             {
+                @if (Model.IsOfProxmox)
+                {
+                    <div class="mat-alert mat-alert--info">@Ui.Icon("info")<div class="mat-alert__body">@MatBu.Services.Repository.RepositoryRestoreService.RestoreInProxmox</div></div>
+                }
                 <div class="mat-list" data-selectable>
                     <partial name="_Toolbar" model="Model.Toolbar" />
 

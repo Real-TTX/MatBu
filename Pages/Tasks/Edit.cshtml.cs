@@ -25,6 +25,8 @@ public class EditModel : AppPageModel
     [BindProperty] public BackupTask Input { get; set; } = BackupTaskLogic.NewTask();
     [BindProperty] public List<long> SelectedLabelIds { get; set; } = [];
     [BindProperty] public List<string> SelectedSourcePaths { get; set; } = [];
+    /// <summary>The target whose old versions of this job are held because the source had shrunk.</summary>
+    public long? HeldRepositoryId { get; private set; }
     [BindProperty] public string ScheduleKind { get; set; } = ScheduleChoice.DailyKind;
     [BindProperty] public int ScheduleInterval { get; set; } = 2;
     [BindProperty] public string ScheduleIntervalUnit { get; set; } = "Hours";
@@ -65,6 +67,7 @@ public class EditModel : AppPageModel
         var edit = BackupTaskLogic.GetForEdit(Biz, Id);
         if (edit is null) return NotFound();
         Input = edit.Task;
+        HeldRepositoryId = edit.Task.RetentionHold ? edit.Task.TargetId : null;
         SelectedLabelIds = edit.LabelIds.ToList();
         SelectedSourcePaths = edit.SourcePaths.ToList();
         ScheduleKind = edit.Schedule.Kind;

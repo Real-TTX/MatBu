@@ -1,6 +1,7 @@
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.ProxmoxReceiver;
 using MatBu.Services.Repository;
 using MatBu.Tests.Platform;
 using Microsoft.Data.Sqlite;
@@ -15,6 +16,7 @@ internal sealed class SecondaryRig : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "matbu-pair-" + Guid.NewGuid().ToString("N"));
     private readonly MatBuFactory _primary = new();
     private readonly ServiceProvider _secondary;
+    private bool _hasReceivers;
 
     /// <param name="source">Null: a folder of the Secondary.</param>
     /// <param name="target">Null: a folder.</param>
@@ -54,6 +56,7 @@ internal sealed class SecondaryRig : IDisposable
         };
         _secondary = MatBuHost.Create(SecondaryData, variables, settings: settings);
         _secondary.GetRequiredService<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
+        OnPrimary<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
         // The worker reads its role when it starts, not when it is created.
         Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
         OnSecondary<SecondaryConnectionWorker>().StartAsync(CancellationToken.None).GetAwaiter().GetResult();
@@ -70,6 +73,17 @@ internal sealed class SecondaryRig : IDisposable
     public BackupTask Task { get; }
     public T OnPrimary<T>() where T : notnull => _primary.Services.GetRequiredService<T>();
     public T OnSecondary<T>() where T : notnull => _secondary.GetRequiredService<T>();
+
+    /// <summary>The receivers for Proxmox and what brings the accesses to them. The role is asked when a service is made, and both sides live in this process.</summary>
+    public async Task StartReceiversAsync()
+    {
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", null);
+        await OnPrimary<ProxmoxReceiverHost>().StartAsync(CancellationToken.None);
+        await OnPrimary<ProxmoxAccessWorker>().StartAsync(CancellationToken.None);
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
+        await OnSecondary<ProxmoxReceiverHost>().StartAsync(CancellationToken.None);
+        _hasReceivers = true;
+    }
 
     public async Task<TransferJob> RunAsync()
     {
@@ -88,6 +102,12 @@ internal sealed class SecondaryRig : IDisposable
     {
         try
         {
+            if (_hasReceivers)
+            {
+                OnPrimary<ProxmoxAccessWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+                OnPrimary<ProxmoxReceiverHost>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+                OnSecondary<ProxmoxReceiverHost>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+            }
             OnSecondary<SecondaryConnectionWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
             OnSecondary<SecondaryRepositoryWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
         }

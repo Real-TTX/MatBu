@@ -94,7 +94,8 @@ public sealed partial class BackupTaskExecutor
 
     private async Task<(string RepositoryId, IReadOnlyList<SnapshotInfo> Versions)> ListProxmoxVersionsAsync(BackupObject target, CancellationToken cancellationToken)
     {
-        await using var session = await repositories.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, cancellationToken);
+        // Made here if it is the first backup, so a target that is not there stops the run before Proxmox begins with anything.
+        await using var session = await repositories.OpenOrCreateAsync(target, cancellationToken);
         return (session.Info.RepositoryId, [.. (await session.ListSnapshotsAsync(null, cancellationToken)).Where(item => item.Kind == SnapshotDocument.ProxmoxKind)]);
     }
 

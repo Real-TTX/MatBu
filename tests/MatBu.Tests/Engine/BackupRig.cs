@@ -31,7 +31,7 @@ internal sealed class BackupRig : IDisposable
             from.InstanceId = 1;
             from.Name = "Quelle";
             data.Objects.Add(from);
-            data.Objects.Add(new BackupObject { Id = 2, InstanceId = 1, Name = "Ziel", Kind = targetKind, Location = Target.Location });
+            data.Objects.Add(new BackupObject { Id = 2, InstanceId = 1, Name = "Ziel", Kind = targetKind, Direction = ObjectDirection.Target, Location = Target.Location });
             data.Tasks.Add(Task);
             if (sourceCredential is { } credential) Store.SetSmbCredential(data, 1, credential.Username, credential.Password);
             if (Target.Credential is { } targetCredential) Store.SetSmbCredential(data, 2, targetCredential.Username, targetCredential.Password);

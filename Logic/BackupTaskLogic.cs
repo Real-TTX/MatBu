@@ -538,7 +538,9 @@ public static class BackupTaskLogic
     private static void ValidateRepository(AppData data, BackupTask values)
     {
         values.CopyRetention = values.CopyRetention?.Trim() ?? string.Empty;
-        if (values.Method != BackupMethod.Deduplicated)
+        // Guests of Proxmox lie in the repository beside those Proxmox sends by itself; how long they stay and where a copy goes is set at the access.
+        var isProxmox = data.Objects.First(item => item.Id == values.SourceId).Kind == ObjectKind.Proxmox;
+        if (values.Method != BackupMethod.Deduplicated || isProxmox)
         {
             values.KeepAtLeast = 1;
             values.CopyTargetId = 0;

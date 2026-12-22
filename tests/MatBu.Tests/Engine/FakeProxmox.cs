@@ -21,6 +21,8 @@ internal sealed class FakeProxmox : IAsyncDisposable
 
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, int> _tasks = new();
+    private readonly ConcurrentDictionary<string, Task> _sending = new();
+    private long _lastTime;
     private readonly List<(string Type, int Id, long Time)> _snapshots = [];
 
     private FakeProxmox(WebApplication app, string exportPath) { _app = app; ExportPath = exportPath; }
@@ -36,6 +38,15 @@ internal sealed class FakeProxmox : IAsyncDisposable
     public ConcurrentQueue<int> Started { get; } = new();
     /// <summary>The bytes of the dump of a guest.</summary>
     public Func<int, byte[]> Dump { get; set; } = id => Encoding.UTF8.GetBytes($"VMA {id}");
+
+    /// <summary>MatBu as a storage of this Proxmox, as "pvesm add pbs" sets it up; vzdump into it sends the guest there.</summary>
+    public (string Name, string TokenId, string Secret)? Access { get; set; }
+    public const string ReceiverStorage = "matbu";
+    public Func<(int Port, string Fingerprint)> Receiver { get; set; } = () => throw new InvalidOperationException("No receiver.");
+    /// <summary>The disk of a VM, or the archive of a container.</summary>
+    public ConcurrentDictionary<int, byte[]> Disks { get; } = new();
+    /// <summary>The bytes of blocks a guest has sent to the receiver, per backup.</summary>
+    public ConcurrentQueue<(int Id, long Bytes)> Sent { get; } = new();
 
     public string Location => $"{Address}?node={Node}&storage=dumps&path={Uri.EscapeDataString(ExportPath)}";
     public string PbsLocation => $"{Address}?datastore=backup&pveStorage=pbs";
@@ -66,20 +77,32 @@ internal sealed class FakeProxmox : IAsyncDisposable
             var id = int.Parse(form["vmid"]!);
             var type = Guests.Single(guest => guest.Id == id).Type;
             Started.Enqueue(id);
+            var upid = $"UPID:{Node}:{Started.Count:x8}:00000001:69000000:vzdump:{id}:root@pam:";
+            _tasks[upid] = id;
+            if (form["storage"] == ReceiverStorage)
+            {
+                if (Exits.GetValueOrDefault(id, "OK") == "OK") _sending[upid] = Task.Run(() => SendToReceiverAsync(type, id));
+                return Results.Json(new { data = upid });
+            }
             if (Exits.GetValueOrDefault(id, "OK") is { } exit)
             {
                 if (form["storage"] == "pbs") lock (_snapshots) _snapshots.Add((type == "qemu" ? "vm" : "ct", id, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
                 else WriteDump(type, id, complete: exit == "OK" || exit.StartsWith("WARNINGS", StringComparison.Ordinal));
             }
-            var upid = $"UPID:{Node}:0000{id}:00000001:69000000:vzdump:{id}:root@pam:";
-            _tasks[upid] = id;
             return Results.Json(new { data = upid });
         });
+        _app.MapGet("/api2/json/storage", () => Results.Json(new
+        {
+            data = Access is { } access
+                ? new[] { new { storage = "pbs-anderswo", type = "pbs", datastore = access.Name, username = "root@pam" }, new { storage = ReceiverStorage, type = "pbs", datastore = access.Name, username = access.TokenId } }
+                : []
+        }));
         _app.MapGet("/api2/json/nodes/{node}/tasks/{upid}/status", async (string upid, HttpContext context) =>
         {
             if (StatusFailures.TryDequeue(out var failure)) { await failure(context); return; }
             var id = _tasks[Uri.UnescapeDataString(upid)];
             var exit = Stopped.Contains(id) ? "unexpected status" : Exits.GetValueOrDefault(id, "OK");
+            if (_sending.GetValueOrDefault(Uri.UnescapeDataString(upid)) is { } sending) exit = !sending.IsCompleted ? null : sending.Exception is { } error ? error.GetBaseException().Message : "OK";
             await context.Response.WriteAsJsonAsync(new { data = exit is null ? new { status = "running", exitstatus = (string?)null } : new { status = "stopped", exitstatus = (string?)exit } });
         });
         _app.MapDelete("/api2/json/nodes/{node}/tasks/{upid}", (string upid) =>
@@ -96,6 +119,32 @@ internal sealed class FakeProxmox : IAsyncDisposable
                         .Select(snapshot => new Dictionary<string, object> { ["backup-type"] = snapshot.Type, ["backup-id"] = $"{snapshot.Id}", ["backup-time"] = snapshot.Time, ["size"] = 4096L }).ToList()
                 });
         });
+    }
+
+    /// <summary>What QEMU (with its list of changed blocks) and the client for containers do.</summary>
+    public async Task SendToReceiverAsync(string type, int id)
+    {
+        var (name, tokenId, secret) = Access!.Value;
+        var (port, fingerprint) = Receiver();
+        var time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        lock (_snapshots) time = _lastTime = Math.Max(time, _lastTime + 1);
+        await using var client = await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", type == "qemu" ? "vm" : "ct", $"{id}", time, $"{tokenId}:{secret}", name);
+        var hasPrevious = await client.PreviousTimeAsync() is not null;
+        long bytes;
+        if (type == "qemu")
+        {
+            var previous = hasPrevious ? await client.PreviousAsync("drive-scsi0.img.fidx") : null;
+            await client.SendFileAsync("qemu-server.conf.blob", Encoding.UTF8.GetBytes($"name: gast-{id}\n"));
+            bytes = await client.SendDiskAsync("drive-scsi0.img.fidx", Disks[id], previous, reuse: previous is not null);
+        }
+        else
+        {
+            var previous = hasPrevious ? await client.PreviousAsync("root.pxar.didx") : null;
+            await client.SendFileAsync("pct.conf.blob", Encoding.UTF8.GetBytes($"hostname: gast-{id}\n"));
+            bytes = await client.SendArchiveAsync("root.pxar.didx", [.. Disks[id].Chunk(1_000_000)], previous);
+        }
+        await client.FinishAsync();
+        Sent.Enqueue((id, bytes));
     }
 
     /// <summary>The dump and what vzdump puts next to it; log and notes are the newer files.</summary>
