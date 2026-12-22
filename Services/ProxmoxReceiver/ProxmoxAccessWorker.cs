@@ -75,12 +75,10 @@ public sealed class ProxmoxAccessWorker(
             var hostId = relay.HostOf(instance.Id);
             isKnown &= hostId is null || hostId == applied.Host;
             if (isKnown && (applied.State.Error.Length == 0 || DateTimeOffset.UtcNow - applied.Date < RepeatAfterError)) return;
-            if (!MatBuCapabilities.Has(instance, MatBuCapabilities.ProxmoxReceiver) || !relay.IsConnected(instance.Id))
+            var obstacle = MatBuCapabilities.FindObstacle(instance, MatBuCapabilities.ProxmoxReceiver);
+            if (obstacle is not null || !relay.IsConnected(instance.Id))
             {
-                if (settings.Accesses.Count > 0 && !isKnown)
-                    Show(instance, null, MatBuCapabilities.Has(instance, MatBuCapabilities.ProxmoxReceiver)
-                        ? $"Wartet auf die Secondary „{instance.Name}“."
-                        : $"Die Secondary „{instance.Name}“ ist zu alt dafür. Bitte dort MatBu aktualisieren.");
+                if (settings.Accesses.Count > 0 && !isKnown) Show(instance, null, obstacle ?? $"Wartet auf die Secondary „{instance.Name}“.");
                 return;
             }
             var commandId = commands.Queue(instance.Id, SecondaryCommandKind.ConfigureProxmoxReceiver, $"proxmox-receiver-{instance.Id}", settings);

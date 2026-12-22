@@ -129,14 +129,15 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
         return last is null || now - last >= CareInterval;
     }
 
-    /// <summary>Objects somebody backs up into with deduplication, directly or as the second copy.</summary>
-    private IReadOnlyList<BackupObject> FindTargets() => store.Query(data =>
+    /// <summary>Objects somebody backs up into with deduplication, directly or as the second copy. A Secondary that has not called yet has nothing to look after.</summary>
+    internal IReadOnlyList<BackupObject> FindTargets() => store.Query(data =>
     {
+        var awaited = data.Instances.Where(MatBuCapabilities.IsAwaited).Select(item => item.Id).ToHashSet();
         var ids = data.Repositories.Select(item => item.ObjectId)
             .Concat(data.Tasks.Where(task => task.Method == BackupMethod.Deduplicated && task.LastRun is not null).SelectMany(task => new[] { task.TargetId, task.CopyTargetId }))
             .Concat(data.ProxmoxAccesses.SelectMany(item => new[] { item.ObjectId, item.CopyTargetId }))
             .ToHashSet();
-        return data.Objects.Where(item => ids.Contains(item.Id) && RepositoryAccess.CanHoldRepository(item.Kind)).ToList();
+        return data.Objects.Where(item => ids.Contains(item.Id) && RepositoryAccess.CanHoldRepository(item.Kind) && !awaited.Contains(item.InstanceId)).ToList();
     });
 
     private async Task LookAfterAsync(BackupObject target, bool due, CancellationToken cancellationToken)

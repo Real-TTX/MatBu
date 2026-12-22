@@ -185,8 +185,8 @@ public sealed class TimeMachineHostTests : IDisposable
 
         _samba.StartError = null;
         TimeMachineLogic.SavePort(Biz, 5, 1445);
-        await UntilAsync(() => Access("lisa").IsReady);
-        Assert.Equal(1445, _samba.Port);
+        // It may still come up on the old port for a moment, because that one is free now as well.
+        await UntilAsync(() => _samba is { IsRunning: true, Port: 1445 } && Access("lisa").IsReady);
         Assert.Throws<BizException>(() => TimeMachineLogic.SavePort(Biz, 5, 0));
     }
 

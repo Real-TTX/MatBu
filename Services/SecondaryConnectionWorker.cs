@@ -49,6 +49,9 @@ public sealed partial class SecondaryConnectionWorker(
     internal TimeSpan? StallWindow { get; set; }
     /// <summary>How long a run that was cancelled gets to end; tests shorten it.</summary>
     internal TimeSpan CancelPatience { get; set; } = TimeSpan.FromMinutes(1);
+    /// <summary>Between two questions for work, and after one that did not get through; tests shorten both.</summary>
+    internal TimeSpan PollPause { get; set; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(5);
     private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
     private readonly string? _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN");
     // How long a request to the Primary may take, and how long it is repeated while the Primary is not reachable (a restart, a broken line).
@@ -75,19 +78,24 @@ public sealed partial class SecondaryConnectionWorker(
 
         logger.LogInformation("Secondary outbound connection worker started; connecting to {PrimaryEndpoint}", _primaryEndpoint);
         var client = httpClientFactory.CreateClient("PrimaryConnection");
+        // Null while the Primary answers. Only a change is worth a line: it is asked every second, and it may be away for days.
+        string? problem = "not asked yet";
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 var command = await PollAsync(client, stoppingToken);
-                if (command is null) await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                if (problem is not null) logger.LogInformation("Connected to the Primary");
+                problem = null;
+                if (command is null) await Task.Delay(PollPause, stoppingToken);
                 else if (!StartInBackground(client, command, stoppingToken)) await HandleAsync(client, command, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Outbound Secondary connection cycle failed; reconnecting");
-                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+                if (problem != ex.Message) logger.LogWarning(ex, "No connection to the Primary; trying again until it answers");
+                problem = ex.Message;
+                await Task.Delay(RetryPause, stoppingToken);
             }
         }
         await WaitForBackgroundAsync();

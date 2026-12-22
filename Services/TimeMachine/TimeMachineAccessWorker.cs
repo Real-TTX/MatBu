@@ -79,12 +79,10 @@ public sealed class TimeMachineAccessWorker(
             // After a new start it goes on with what it had, but what it had may be old.
             var hostId = relay.HostOf(instance.Id);
             if (isKnown && (hostId is null || hostId == applied.Host)) return;
-            if (!MatBuCapabilities.Has(instance, MatBuCapabilities.TimeMachine) || !relay.IsConnected(instance.Id))
+            var obstacle = MatBuCapabilities.FindObstacle(instance, MatBuCapabilities.TimeMachine);
+            if (obstacle is not null || !relay.IsConnected(instance.Id))
             {
-                if (settings.Shares.Count > 0)
-                    Show(instance, MatBuCapabilities.Has(instance, MatBuCapabilities.TimeMachine)
-                        ? $"Wartet auf die Secondary „{instance.Name}“."
-                        : $"Die Secondary „{instance.Name}“ ist zu alt dafür. Bitte dort MatBu aktualisieren.");
+                if (settings.Shares.Count > 0) Show(instance, obstacle ?? $"Wartet auf die Secondary „{instance.Name}“.");
                 return;
             }
             var commandId = commands.Queue(instance.Id, SecondaryCommandKind.ConfigureTimeMachine, $"time-machine-{instance.Id}", settings);
