@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using MatBu.Data;
+using MatBu.Logic;
 using MatBu.Models;
+using MatBu.Services.Repository;
 
 namespace MatBu.Services;
 
@@ -18,12 +20,22 @@ public sealed record SecondaryCommandProgress(
     string? Phase = null,
     long EstimatedSourceBytes = 0,
     long EstimatedStoredBytes = 0);
+/// <summary>Why a command has to stop, for the log of the Secondary.</summary>
+public sealed record SecondaryCommandStop(string Message, bool ByUser);
 
 public sealed class SecondaryCommandService(PersistentStore store, TransferSettingsStore? transferSettings = null)
 {
     private const int MaxSilentLeases = 5;
     // How often a command was handed out since its last report. Only in memory: after a restart of the Primary the jobs queue their commands anew.
     private readonly ConcurrentDictionary<long, int> _silentLeases = new();
+    // To the second, while the database gets it only every few. After a restart every Secondary has a moment to call again.
+    private readonly ConcurrentDictionary<long, DateTimeOffset> _contacts = new();
+    private DateTimeOffset _started = DateTimeOffset.UtcNow;
+
+    /// <summary>A Secondary asks for work every second; one that was not heard of for so long is out of contact. Tests shorten it.</summary>
+    internal TimeSpan AwayAfter { get; set; } = TimeSpan.FromSeconds(45);
+    /// <summary>How long a command goes on without its Secondary, which is as long as that one tries to reach the Primary. Tests shorten it.</summary>
+    internal TimeSpan Patience { get; set; } = new RepositoryConnectionOptions().Patience;
 
     public long Queue(long instanceId, SecondaryCommandKind kind, string transferId, object payload)
     {
@@ -64,7 +76,7 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         var instance = FindInstance(token);
         if (instance is null) return null;
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _contacts[instance.Id] = DateTimeOffset.UtcNow;
         (version, capabilities) = (Shorten(version, 64), Shorten(capabilities, 512));
         if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(15) || instance.Version != version || instance.Capabilities != capabilities)
             store.UpdateInstance(instance.Id, current =>
@@ -118,6 +130,19 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
 
     public SecondaryCommand? Get(long id) => store.FindCommand(id);
 
+    public bool IsInContact(MatBuInstance instance) => instance.Role != InstanceRole.Secondary || _contacts.TryGetValue(instance.Id, out var seen) && DateTimeOffset.UtcNow - seen <= AwayAfter;
+
+    /// <summary>Not the opposite of <see cref="IsInContact"/>: right after a start nobody has had the time to call yet.</summary>
+    public bool IsAway(MatBuInstance instance) => !IsInContact(instance) && DateTimeOffset.UtcNow - _started > AwayAfter;
+
+    /// <summary>When the Secondary was last heard of; null = never.</summary>
+    public DateTimeOffset? LastContact(MatBuInstance instance) => _contacts.TryGetValue(instance.Id, out var seen) ? seen : instance.LastSeenDate;
+
+    /// <summary>"Standort B ist seit 23.12.2026 14:03 nicht erreichbar"</summary>
+    public string DescribeAway(MatBuInstance instance) => LastContact(instance) is { } seen
+        ? $"{instance.Name} ist seit {seen.InAppZone():dd.MM.yyyy HH:mm} nicht erreichbar"
+        : $"{instance.Name} hat sich noch nie gemeldet";
+
     public Task<SecondaryCommand> WaitForCompletionAsync(long commandId, CancellationToken cancellationToken) =>
         WaitForCompletionAsync(commandId, CurrentInactivityTimeout(), cancellationToken);
 
@@ -126,10 +151,15 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         ? TimeSpan.FromSeconds(s.Read().SecondaryIdleTimeoutSeconds)
         : ResolveInactivityTimeout();
 
+    /// <param name="inactivityTimeout">
+    /// How long a command may stand still while its Secondary is in contact. Work on a repository goes on while the line is down, so that time does not count, up to
+    /// <see cref="Patience"/>; nor does the time in which the Secondary is busy with another command.
+    /// </param>
     public async Task<SecondaryCommand> WaitForCompletionAsync(long commandId, TimeSpan inactivityTimeout, CancellationToken cancellationToken)
     {
         if (inactivityTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(inactivityTimeout));
         DateTimeOffset? missingSince = null;
+        var countedFrom = DateTimeOffset.MinValue;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -147,15 +177,36 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
                 // its own transfer instead of waiting for the idle timeout.
                 if (command.State == "Cancelled")
                     throw new OperationCanceledException($"Secondary-Kommando {commandId} wurde abgebrochen.");
-                if (DateTimeOffset.UtcNow - command.UpdateDate > inactivityTimeout)
+                var now = DateTimeOffset.UtcNow;
+                if (ReasonToGiveUp() is { } reason && GiveUp(commandId, command.UpdateDate, reason)) throw new TimeoutException(reason);
+
+                string? ReasonToGiveUp()
                 {
-                    var reason = $"Secondary-Kommando {commandId} hat seit {inactivityTimeout.TotalSeconds:0} Sekunden keinen Fortschritt gemeldet.";
-                    if (GiveUp(commandId, command.UpdateDate, reason)) throw new TimeoutException(reason);
+                    if (BridgesOutages(command.Kind) && store.Query(data => data.Instances.FirstOrDefault(item => item.Id == command.InstanceId)) is { } instance && IsAway(instance))
+                    {
+                        countedFrom = now;
+                        return now - (LastContact(instance) is { } seen && seen > _started ? seen : _started) > Patience ? $"{DescribeAway(instance)}." : null;
+                    }
+                    if (now - (command.UpdateDate > countedFrom ? command.UpdateDate : countedFrom) <= inactivityTimeout) return null;
+                    if (command.State != "Queued") return $"Secondary-Kommando {commandId} hat seit {inactivityTimeout.TotalSeconds:0} Sekunden keinen Fortschritt gemeldet.";
+                    if (IsPartOfARun(command.Kind) && store.OpenCommands().Any(other => other.InstanceId == command.InstanceId && other.State == "Running" && now - other.UpdateDate <= inactivityTimeout))
+                    {
+                        countedFrom = now;
+                        return null;
+                    }
+                    return $"Secondary-Kommando {commandId} wurde nicht abgeholt. Bitte prüfen, ob MatBu am anderen Standort läuft und die Primary erreicht.";
                 }
             }
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
         }
     }
+
+    private static bool BridgesOutages(SecondaryCommandKind kind) =>
+        kind is SecondaryCommandKind.CreateRepositorySnapshot or SecondaryCommandKind.RestoreRepositorySnapshot or SecondaryCommandKind.TriggerProxmoxBackup;
+
+    // For the others somebody waits at the screen, or asks again soon.
+    private static bool IsPartOfARun(SecondaryCommandKind kind) =>
+        kind is not (SecondaryCommandKind.ObjectTest or SecondaryCommandKind.BrowseSource or SecondaryCommandKind.ConfigureProxmoxReceiver or SecondaryCommandKind.ConfigureTimeMachine);
 
     public static TimeSpan ResolveInactivityTimeout()
     {
@@ -191,9 +242,19 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
 
     public bool IsCancelRequested(long id) => Get(id)?.CancelRequested == true;
 
+    /// <summary>What the Secondary is told that still works on a command nobody wants any more; null = go on.</summary>
+    public SecondaryCommandStop? FindStop(long id) => Get(id) switch
+    {
+        { CancelRequested: true, State: "Failed" } given => new SecondaryCommandStop(given.Error, ByUser: false),
+        { CancelRequested: true, State: "Cancelled" } => new SecondaryCommandStop("Ein neuer Auftrag hat diesen ersetzt.", ByUser: false),
+        { CancelRequested: true } => new SecondaryCommandStop("Vom Benutzer abgebrochen.", ByUser: true),
+        _ => null
+    };
+
     public bool Complete(string token, long commandId, bool success, string resultJson, string error)
     {
-        if (!IsOwnCommand(token, commandId)) return false;
+        if (FindInstance(token) is not { } instance || Get(commandId)?.InstanceId != instance.Id) return false;
+        _contacts[instance.Id] = DateTimeOffset.UtcNow;
         _silentLeases.TryRemove(commandId, out _);
         return store.UpdateCommand(commandId, command =>
         {
@@ -209,8 +270,8 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
     public bool UpdateProgress(string token, long commandId, SecondaryCommandProgress progress)
     {
         if (!IsOwnCommand(token, commandId) || FindInstance(token) is not { } instance) return false;
-        var now = DateTimeOffset.UtcNow;
-        // While a Secondary runs a long command it reports progress instead of polling for the next one: that is contact too, or the
+        var now = _contacts[instance.Id] = DateTimeOffset.UtcNow;
+        // An older Secondary that runs a long command reports progress instead of polling for the next one: that is contact too, or the
         // dashboard would show it without connection 30 seconds into every long transfer. At most every 10 seconds, like a heartbeat.
         if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(10))
             store.UpdateInstance(instance.Id, current => MarkContact(current, now));

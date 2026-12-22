@@ -187,6 +187,83 @@ public sealed class SecondaryCommandTests : IDisposable
         Assert.Equal(("Completed", 5L), (commands.Get(id)!.State, commands.Get(id)!.BytesTransferred));
     }
 
+    [Fact]
+    public async Task Work_on_a_repository_is_not_given_up_while_its_secondary_is_away()
+    {
+        using var primary = Primary(out _, out var commands);
+        commands.AwayAfter = TimeSpan.FromMilliseconds(200);
+        var id = commands.Queue(2, SecondaryCommandKind.CreateRepositorySnapshot, "transfer", new { });
+        Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+
+        // Many times the idle limit without a word.
+        var waiting = commands.WaitForCompletionAsync(id, TimeSpan.FromMilliseconds(200), CancellationToken.None);
+        Assert.NotEqual(waiting, await Task.WhenAny(waiting, Task.Delay(2000)));
+        commands.UpdateProgress(Token, id, new SecondaryCommandProgress(5, 10, 0, "a.txt"));
+        commands.Complete(Token, id, true, "{}", "");
+
+        Assert.Equal("Completed", (await waiting.WaitAsync(TimeSpan.FromSeconds(20))).State);
+    }
+
+    [Fact]
+    public async Task Work_on_a_repository_that_stands_still_while_its_secondary_is_there_is_given_up()
+    {
+        using var primary = Primary(out _, out var commands);
+        var id = commands.Queue(2, SecondaryCommandKind.CreateRepositorySnapshot, "transfer", new { });
+        Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => commands.WaitForCompletionAsync(id, TimeSpan.FromMilliseconds(200), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Contains("keinen Fortschritt", error.Message);
+    }
+
+    [Fact]
+    public async Task A_secondary_that_stays_away_is_given_up_with_the_time_it_was_last_heard_of()
+    {
+        using var primary = Primary(out _, out var commands);
+        commands.AwayAfter = TimeSpan.FromMilliseconds(100);
+        commands.Patience = TimeSpan.FromMilliseconds(600);
+        var id = commands.Queue(2, SecondaryCommandKind.CreateRepositorySnapshot, "transfer", new { });
+        commands.LeaseNext(Token);
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => commands.WaitForCompletionAsync(id, TimeSpan.FromSeconds(30), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Matches(@"^Standort B ist seit \d\d\.\d\d\.\d{4} \d\d:\d\d nicht erreichbar\.$", error.Message);
+        // What the Secondary is told when it is back.
+        Assert.Equal(new SecondaryCommandStop(error.Message, ByUser: false), commands.FindStop(id));
+    }
+
+    [Fact]
+    public async Task A_command_nobody_fetched_says_so_but_not_while_the_secondary_works_on_another_one()
+    {
+        using var primary = Primary(out _, out var commands);
+        var first = commands.Queue(2, SecondaryCommandKind.ExportSource, "one", new { });
+        Assert.Equal(first, commands.LeaseNext(Token)?.Id);
+        var second = commands.Queue(2, SecondaryCommandKind.ExportSource, "two", new { });
+
+        var waiting = commands.WaitForCompletionAsync(second, TimeSpan.FromSeconds(1), CancellationToken.None);
+        for (var end = DateTime.UtcNow.AddSeconds(4); DateTime.UtcNow < end; await Task.Delay(50)) commands.UpdateProgress(Token, first, new SecondaryCommandProgress(1, 2, 0, null));
+        Assert.False(waiting.IsCompleted);
+        commands.Complete(Token, first, true, "{}", "");
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Contains("nicht abgeholt", error.Message);
+    }
+
+    [Fact]
+    public void A_secondary_is_told_who_ended_its_command()
+    {
+        using var primary = Primary(out var store, out var commands);
+        var id = commands.Queue(2, SecondaryCommandKind.CreateRepositorySnapshot, "transfer", new { });
+        commands.LeaseNext(Token);
+        Assert.Null(commands.FindStop(id));
+
+        store.UpdateCommand(id, command => command.CancelRequested = true);
+        Assert.True(commands.FindStop(id)!.ByUser);
+
+        commands.Queue(2, SecondaryCommandKind.CreateRepositorySnapshot, "transfer", new { });
+        Assert.False(commands.FindStop(id)!.ByUser);
+    }
+
     private static void Silence(PersistentStore store, long id) => store.UpdateCommand(id, command => command.UpdateDate = DateTimeOffset.UtcNow.AddSeconds(-31));
 
     private ServiceProvider Primary(out PersistentStore store, out SecondaryCommandService commands)
