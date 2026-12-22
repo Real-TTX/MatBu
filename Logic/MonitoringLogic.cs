@@ -18,7 +18,7 @@ public static class MonitoringLogic
 
         var data = biz.Store.ReadOverview();
         var failureCutoff = DateTimeOffset.UtcNow.AddHours(-24);
-        var unhealthyObjects = data.Objects.Where(item => item.Status != ObjectStatus.Healthy)
+        var unhealthyObjects = data.Objects.Where(BackupObjectLogic.HasFailedTest)
             .Select(item => new { item.Id, item.Name, status = item.Status.ToString(), item.Detail })
             .ToList();
         var failedJobs = data.TransferJobs.Count(job => job.State.Equals("Fehler", StringComparison.OrdinalIgnoreCase) && job.UpdateDate >= failureCutoff);
@@ -49,7 +49,7 @@ public static class MonitoringLogic
         {
             activeTasks = data.Tasks.Count(task => task.Enabled),
             healthyObjects = data.Objects.Count(item => item.Status == ObjectStatus.Healthy),
-            attentionObjects = data.Objects.Count(item => item.Status != ObjectStatus.Healthy),
+            attentionObjects = data.Objects.Count(BackupObjectLogic.HasFailedTest),
             lastBackup = data.Tasks.Where(task => task.LastRun is not null).OrderByDescending(task => task.LastRun).FirstOrDefault()?.LastRun,
         };
     }

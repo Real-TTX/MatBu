@@ -1,4 +1,5 @@
 using MatBu.Data;
+using MatBu.Logic;
 using MatBu.Models;
 
 namespace MatBu.Services;
@@ -144,7 +145,7 @@ public sealed class MatBuStatusService(PersistentStore store, ILogger<MatBuStatu
             FailedJobs24Hours: data.TransferJobs.Count(job => job.State == "Fehler" && job.UpdateDate >= cutoff),
             FailingTasks: data.Tasks.Count(task => task.State == "Fehler"),
             Objects: data.Objects.Count,
-            ObjectsNeedingAttention: data.Objects.Count(item => item.Status != ObjectStatus.Healthy),
+            ObjectsNeedingAttention: data.Objects.Count(BackupObjectLogic.HasFailedTest),
             SecondariesOffline: data.Instances.Count(instance =>
                 instance.Role == InstanceRole.Secondary && instance.Enabled &&
                 (instance.Status != InstanceStatus.Online || instance.LastSeenDate is null || instance.LastSeenDate < onlineCutoff)));
