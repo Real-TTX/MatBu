@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MatBu.Models;
 
 namespace MatBu.Services;
@@ -35,8 +36,22 @@ public sealed record ProxmoxGuest(string Type, int Id, string Name, string Node,
 
 public sealed record ProxmoxNativeGuestBackup(string GuestType, int GuestId, string GuestName, DateTimeOffset StartedDate, DateTimeOffset CompletedDate);
 
-public sealed class ProxmoxService(ILogger<ProxmoxService> logger)
+public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
 {
+    /// <summary>How often the state of a running vzdump is asked for (a test does not wait that long).</summary>
+    public TimeSpan TaskPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long the API may be away while a vzdump runs: a restart of pveproxy or a broken line does not end the dump itself.</summary>
+    public TimeSpan StatusPatience { get; set; } = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan StatusTimeout = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(15);
+
+    [GeneratedRegex(@"\.(vma|tar)(\.(zst|gz|lzo|bz2|xz))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DumpFile();
+
+    [GeneratedRegex(@"^WARNINGS: (\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WarningsExit();
+
     public async Task<GatewayObjectTestResult> TestAsync(string location, string? tokenId, string? tokenSecret, CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -82,28 +97,41 @@ public sealed class ProxmoxService(ILogger<ProxmoxService> logger)
         if (selected.Count == 0) throw new InvalidOperationException("Keine passende Proxmox-VM oder kein Container wurde ausgewählt.");
 
         var files = new List<string>();
-        foreach (var guest in selected)
+        try
         {
-            if (!guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Guest {guest.Id} läuft auf Node '{guest.Node}', das Object ist aber für '{settings.Node}' konfiguriert.");
-            var started = DateTimeOffset.UtcNow.AddMinutes(-1);
-            using var response = await client.PostAsync($"api2/json/nodes/{Uri.EscapeDataString(settings.Node)}/vzdump", new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["vmid"] = guest.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), ["storage"] = settings.Storage, ["mode"] = "snapshot", ["compress"] = "0"
-            }), cancellationToken);
-            await EnsureSuccessAsync(response, cancellationToken);
-            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-            var upid = document.RootElement.GetProperty("data").GetString() ?? throw new InvalidDataException("Proxmox lieferte keine Task-ID.");
-            await WaitForTaskAsync(client, settings.Node, upid, cancellationToken);
-            var prefix = $"vzdump-{guest.Type}-{guest.Id}-";
-            var file = Directory.EnumerateFiles(settings.ExportPath, prefix + "*", SearchOption.TopDirectoryOnly)
-                .Select(path => new FileInfo(path)).Where(info => info.LastWriteTimeUtc >= started.UtcDateTime)
-                .OrderByDescending(info => info.LastWriteTimeUtc).FirstOrDefault()
-                ?? throw new FileNotFoundException($"Proxmox meldete Erfolg, aber im gemounteten Dump-Pfad fehlt {prefix}*.");
-            files.Add(file.FullName);
-            logger.LogInformation("Proxmox vzdump completed for {Type}/{GuestId}: {File}", guest.Type, guest.Id, file.Name);
+            foreach (var guest in selected) files.Add(await DumpGuestAsync(client, settings, guest, cancellationToken));
+            return files;
         }
-        return files;
+        catch
+        {
+            // Nobody gets to know these files any more, and each is as large as its guest.
+            CleanupBackupFiles(files);
+            throw;
+        }
+    }
+
+    private async Task<string> DumpGuestAsync(HttpClient client, ProxmoxLocation settings, ProxmoxGuest guest, CancellationToken cancellationToken)
+    {
+        if (!guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Guest {guest.Id} läuft auf Node '{guest.Node}', das Object ist aber für '{settings.Node}' konfiguriert.");
+        var started = DateTimeOffset.UtcNow.AddMinutes(-1);
+        using var response = await client.PostAsync($"api2/json/nodes/{Uri.EscapeDataString(settings.Node)}/vzdump", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["vmid"] = guest.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), ["storage"] = settings.Storage, ["mode"] = "snapshot", ["compress"] = "0"
+        }), cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        var upid = document.RootElement.GetProperty("data").GetString() ?? throw new InvalidDataException("Proxmox lieferte keine Task-ID.");
+        await WaitForTaskAsync(client, settings.Node, upid, guest.SelectionPath, null, cancellationToken);
+        var prefix = $"vzdump-{guest.Type}-{guest.Id}-";
+        // vzdump writes a log, and for some storages notes, next to the archive; they are the newer files.
+        var file = Directory.EnumerateFiles(settings.ExportPath, prefix + "*", SearchOption.TopDirectoryOnly)
+            .Where(path => DumpFile().IsMatch(path))
+            .Select(path => new FileInfo(path)).Where(info => info.LastWriteTimeUtc >= started.UtcDateTime)
+            .OrderByDescending(info => info.LastWriteTimeUtc).FirstOrDefault()
+            ?? throw new FileNotFoundException($"Proxmox meldete Erfolg, aber im gemounteten Dump-Pfad fehlt das Archiv {prefix}*.vma oder *.tar.");
+        logger.LogInformation("Proxmox vzdump completed for {Type}/{GuestId}: {File}", guest.Type, guest.Id, file.Name);
+        return file.FullName;
     }
 
     public async Task<IReadOnlyList<ProxmoxNativeGuestBackup>> CreateNativePbsBackupsAsync(
@@ -139,7 +167,7 @@ public sealed class ProxmoxService(ILogger<ProxmoxService> logger)
             await EnsureSuccessAsync(response, cancellationToken);
             using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
             var upid = document.RootElement.GetProperty("data").GetString() ?? throw new InvalidDataException("Proxmox lieferte keine Task-ID.");
-            await WaitForTaskAsync(client, settings.Node, upid, heartbeat, cancellationToken);
+            await WaitForTaskAsync(client, settings.Node, upid, guest.SelectionPath, heartbeat, cancellationToken);
             results.Add(new ProxmoxNativeGuestBackup(guest.Type, guest.Id, guest.Name, started, DateTimeOffset.UtcNow));
         }
         return results;
@@ -162,24 +190,65 @@ public sealed class ProxmoxService(ILogger<ProxmoxService> logger)
             .OrderBy(guest => guest.Id).ToList();
     }
 
-    private static Task WaitForTaskAsync(HttpClient client, string node, string upid, CancellationToken cancellationToken) =>
-        WaitForTaskAsync(client, node, upid, null, cancellationToken);
-
-    private static async Task WaitForTaskAsync(HttpClient client, string node, string upid, Func<CancellationToken, Task>? heartbeat, CancellationToken cancellationToken)
+    private async Task WaitForTaskAsync(HttpClient client, string node, string upid, string guest, Func<CancellationToken, Task>? heartbeat, CancellationToken cancellationToken)
     {
-        while (true)
+        var task = $"api2/json/nodes/{Uri.EscapeDataString(node)}/tasks/{Uri.EscapeDataString(upid)}";
+        var answered = Stopwatch.GetTimestamp();
+        try
         {
-            using var document = await GetDataAsync(client, $"api2/json/nodes/{Uri.EscapeDataString(node)}/tasks/{Uri.EscapeDataString(upid)}/status", cancellationToken);
-            var data = document.RootElement.GetProperty("data");
-            if (data.TryGetProperty("status", out var status) && status.GetString() == "stopped")
+            while (true)
             {
-                var exit = data.TryGetProperty("exitstatus", out var exitStatus) ? exitStatus.GetString() : null;
-                if (!string.Equals(exit, "OK", StringComparison.OrdinalIgnoreCase)) throw new IOException($"Proxmox-vzdump endete mit '{exit ?? "unbekannt"}'.");
-                return;
+                var (ended, exit) = (false, (string?)null);
+                try
+                {
+                    (ended, exit) = await ReadTaskAsync(client, task, cancellationToken);
+                    answered = Stopwatch.GetTimestamp();
+                }
+                catch (Exception ex) when (ex is HttpRequestException or JsonException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                {
+                    if (Stopwatch.GetElapsedTime(answered) >= StatusPatience)
+                        throw new IOException($"Der Stand des Proxmox-Backups von {guest} ist seit {StatusPatience.TotalMinutes:0} Minuten nicht abrufbar: {ex.Message}", ex);
+                    logger.LogWarning(ex, "State of the vzdump of {Guest} could not be read; asking again", guest);
+                }
+                if (ended)
+                {
+                    // Guest agent without an answer, a disk left out by configuration and the like: the backup itself is complete.
+                    if (WarningsExit().Match(exit ?? "") is { Success: true } warnings) logger.LogWarning("Proxmox vzdump of {Guest} ended with {Warnings} warning(s); see the task log in Proxmox", guest, warnings.Groups[1].Value);
+                    else if (!string.Equals(exit, "OK", StringComparison.OrdinalIgnoreCase)) throw new IOException($"Proxmox-vzdump endete mit '{exit ?? "unbekannt"}'.");
+                    return;
+                }
+                if (heartbeat is not null) await heartbeat(cancellationToken);
+                await Task.Delay(TaskPollInterval, cancellationToken);
             }
-            if (heartbeat is not null) await heartbeat(cancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         }
+        catch (OperationCanceledException)
+        {
+            await StopTaskAsync(client, task, guest);
+            throw;
+        }
+    }
+
+    private static async Task<(bool Ended, string? Exit)> ReadTaskAsync(HttpClient client, string task, CancellationToken cancellationToken)
+    {
+        // The timeout of the client is meant for a slow answer to vzdump; one query that hangs must not use up the patience.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(StatusTimeout);
+        using var document = await GetDataAsync(client, $"{task}/status", limit.Token);
+        if (!document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) throw new JsonException("Die Antwort enthält keinen Task-Status.");
+        return (data.TryGetProperty("status", out var status) && status.GetString() == "stopped", data.TryGetProperty("exitstatus", out var exit) ? exit.GetString() : null);
+    }
+
+    /// <summary>A cancelled run stops the dump too: it would go on for hours, keep the guest locked and leave a file nobody knows.</summary>
+    private async Task StopTaskAsync(HttpClient client, string task, string guest)
+    {
+        using var limit = new CancellationTokenSource(StopTimeout);
+        try
+        {
+            using var response = await client.DeleteAsync(task, limit.Token);
+            await EnsureSuccessAsync(response, limit.Token);
+            logger.LogInformation("Proxmox vzdump of {Guest} was stopped", guest);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { logger.LogWarning(ex, "Proxmox vzdump of {Guest} could not be stopped", guest); }
     }
 
     private static HttpClient CreateClient(ProxmoxLocation settings, string? tokenId, string? tokenSecret)
@@ -194,7 +263,7 @@ public sealed class ProxmoxService(ILogger<ProxmoxService> logger)
 
     private static async Task<JsonDocument> GetDataAsync(HttpClient client, string path, CancellationToken cancellationToken)
     {
-        var response = await client.GetAsync(path, cancellationToken);
+        using var response = await client.GetAsync(path, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         return await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
     }
