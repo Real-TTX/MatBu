@@ -16,8 +16,10 @@ internal sealed class SecondaryRig : IDisposable
     private readonly ServiceProvider _secondary;
 
     /// <param name="source">Null: a folder of the Secondary.</param>
-    /// <param name="target">Null: a folder of the Secondary.</param>
-    public SecondaryRig(BackupMethod method, BackupObject? source = null, BackupObject? target = null, (string Username, string Password)? credential = null, TransferSettings? settings = null)
+    /// <param name="target">Null: a folder.</param>
+    /// <param name="targetInstance">1: the target belongs to the Primary.</param>
+    public SecondaryRig(BackupMethod method, BackupObject? source = null, BackupObject? target = null, (string Username, string Password)? credential = null, TransferSettings? settings = null,
+        long targetInstance = 2)
     {
         Source = Directory.CreateDirectory(Path.Combine(_root, "source")).FullName;
         TargetFolder = Path.Combine(_root, "target");
@@ -29,15 +31,15 @@ internal sealed class SecondaryRig : IDisposable
         {
             data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
             Store.SetInstanceToken(data, 2, Token);
-            Add(1, "Quelle", source ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = Source });
-            Add(2, "Ziel", target ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = TargetFolder });
+            Add(1, 2, "Quelle", source ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = Source });
+            Add(2, targetInstance, "Ziel", target ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = TargetFolder });
             data.Tasks.Add(Task);
 
-            void Add(long id, string name, BackupObject item)
+            void Add(long id, long instance, string name, BackupObject item)
             {
                 item.Id = id;
                 item.Name = name;
-                item.InstanceId = 2;
+                item.InstanceId = instance;
                 data.Objects.Add(item);
                 if (credential is { } value) Store.SetSmbCredential(data, id, value.Username, value.Password);
             }
@@ -65,7 +67,7 @@ internal sealed class SecondaryRig : IDisposable
 
     public async Task<TransferJob> RunAsync()
     {
-        await OnPrimary<BackupTaskExecutor>().ExecuteAsync(Task, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(90));
+        await OnPrimary<BackupTaskExecutor>().ExecuteAsync(Task, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
         return Store.ReadOverview().TransferJobs.OrderByDescending(job => job.Id).First();
     }
 

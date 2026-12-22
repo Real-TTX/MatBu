@@ -104,7 +104,10 @@ public sealed class ArchiveService(IHostEnvironment environment, SmbClientServic
         void BeforeStoredWrite(int pendingBytes)
         {
             GuardFreeSpace(pendingBytes);
-            throttle?.Invoke((storedCounter?.BytesWritten ?? 0) + pendingBytes);
+            // Only the file the transfer reads from while it grows can be drained. An archive that is staged elsewhere arrives there in one piece at
+            // the end: held back here it would wait for a transfer that waits for it. The free space is watched above.
+            if (temporaryBuilding == building) throttle?.Invoke((storedCounter?.BytesWritten ?? 0) + pendingBytes);
+            else cancellationToken.ThrowIfCancellationRequested();
         }
         using var storedHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try

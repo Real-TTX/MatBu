@@ -91,9 +91,13 @@ internal sealed class BackupRig : IDisposable
     {
         var cache = Path.Combine(DataPath, "transfer-cache", "restore");
         if (Directory.Exists(cache)) Directory.Delete(cache, recursive: true);
-        var archive = await Get<RestoreArchiveService>().EnsureArchiveAvailableAsync(Store.FindJob(job.Id)!, CancellationToken.None);
+        return ReadArchive(await Get<RestoreArchiveService>().EnsureArchiveAvailableAsync(Store.FindJob(job.Id)!, CancellationToken.None));
+    }
+
+    public static SortedDictionary<string, byte[]> ReadArchive(string archive)
+    {
         var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        await using var input = File.OpenRead(archive);
+        using var input = File.OpenRead(archive);
         using var reader = new TarReader(input);
         while (reader.GetNextEntry() is { } entry)
         {
