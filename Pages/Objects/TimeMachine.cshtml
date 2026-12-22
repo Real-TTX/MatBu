@@ -21,7 +21,7 @@
     var access = row.Access;
     var password = Model.NewPassword is { } made && made.AccessId == access.Id ? made.Password : null;
     var (tone, state) = !access.Enabled ? ("mat-pill--plain", "Ausgeschaltet") : access.IsConnected ? ("mat-pill--info", "Mac verbunden") : row.IsReady ? ("mat-pill--ok", "Bereit") : ("mat-pill--warn", "Nicht bereit");
-    <section class="mat-card" id="access-@access.Id">
+    <section class="mat-card matbu-anchor" id="access-@access.Id">
         <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">@access.Name</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
         <div class="mat-card__body mat-stack">
             @if (access.Enabled && !row.IsReady)
@@ -55,7 +55,7 @@
                 <details class="mat-collapse" open="@(password is not null)">
                     <summary>Mac verbinden<icon name="chevron-down" class="mat-accordion__chev" /></summary>
                     <div class="mat-accordion__body mat-stack">
-                        <ol>
+                        <ol class="matbu-steps">
                             <li>Im Finder „Gehe zu → Mit Server verbinden“ öffnen und <code>@Model.Address</code> eingeben.</li>
                             <li>Als „@access.Name“ mit dem Passwort anmelden und es im Schlüsselbund sichern.</li>
                             <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ wählen.</li>
@@ -98,7 +98,7 @@
         var isNew = Model.Access.Id is null;
         <section class="mat-card">
             <div class="mat-card__head"><icon name="@(isNew ? "plus" : "edit")" /><h2 class="mat-card__title">@(isNew ? "Neuer Zugang" : $"Zugang „{Model.Access.Name}“")</h2></div>
-            <form method="post" asp-page-handler="SaveAccess" asp-route-id="@Model.Id" class="mat-card__body mat-form" id="access-form" data-validate novalidate>
+            <form method="post" asp-page-handler="SaveAccess" asp-route-id="@Model.Id" class="mat-card__body mat-form matbu-anchor" id="access-form" data-validate novalidate>
                 <partial name="_FormErrors" />
                 <input type="hidden" asp-for="Access.Id" />
                 <div class="mat-form__grid">

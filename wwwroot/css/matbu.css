@@ -61,6 +61,9 @@
 .matbu-is-off { display: none; }
 /* The command that sets up Proxmox is one long line. */
 .matbu-access .mat-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The steps on the Mac; and a card the address points at stands below the bar at the top, not behind it. */
+.matbu-steps { padding-left: 1.4em; display: grid; gap: var(--mat-space-1); }
+.matbu-anchor { scroll-margin-top: 5rem; }
 
 /* ---- Administration (Objects, Instanzen, Benutzer, Einstellungen, Über MatBu) ---- */
 /* The name of an object keeps room in a wide table: a long address in the same row does not squeeze it to one word per line. */
