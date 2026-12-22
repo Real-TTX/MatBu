@@ -53,7 +53,8 @@ public sealed class RepositoryDamageTests
         var packs = fixture.PackFiles().Length;
 
         var result = await fixture.MaintainAsync(FreeNow);
-        Assert.Contains("Inhaltsverzeichnisses nicht lesbar", Assert.Single(result.Messages));
+        Assert.Contains("Inhaltsverzeichnis der Version", Assert.Single(result.Messages));
+        Assert.True((await fixture.VersionsAsync()).Single().IsUnreadable);
         Assert.Equal((0, packs), (result.RemovedPacks, fixture.PackFiles().Length));
         // Remembered: also the next day and after a restart.
         await fixture.ReopenAsync();
@@ -192,19 +193,34 @@ public sealed class RepositoryDamageTests
     }
 
     [Fact]
+    public async Task A_note_that_cannot_be_read_does_not_keep_the_repository_from_opening()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner) { Unreadable = storage?.Unreadable });
+        var version = await fixture.SaveAsync(Files(1));
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Manage }, default)) await session.MarkSnapshotAsync(version.Id, "x", true, default);
+        var marks = Path.Combine(fixture.Folder, "marks");
+        for (var attempt = 0; attempt < 200 && !(Directory.Exists(marks) && Directory.GetFiles(marks).Length > 0); attempt++) await Task.Delay(25);
+        await LoseIndexAsync(fixture);
+        storage.Unreadable = Path.GetFileName(Assert.Single(Directory.GetFiles(marks)));
+        await fixture.OpenAsync();
+        AssertSame(Files(1), await fixture.ReadAsync(version.Id));
+    }
+
+    [Fact]
     public async Task The_second_copy_replaces_a_version_whose_file_nobody_can_read()
     {
         FaultyStorage storage = null!;
         await using var source = await RepositoryFixture.CreateAsync();
         await using var target = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner) { Unreadable = storage?.Unreadable });
         var version = await source.SaveAsync(Files(1));
-        Assert.Equal(1, await CopyAsync(source, target));
+        Assert.Equal(new CopyResult(1), await CopyAsync(source, target));
         await LoseIndexAsync(target);
         storage.Unreadable = version.Id + ".json";
         await target.OpenAsync();
         Assert.Equal(SnapshotState.Damaged, Assert.Single(await target.VersionsAsync()).State);
 
-        Assert.Equal(1, await CopyAsync(source, target));
+        Assert.Equal(new CopyResult(1), await CopyAsync(source, target));
         var copy = Assert.Single(await target.VersionsAsync());
         Assert.Equal((version.Id, "task/a", SnapshotState.Ok), (copy.Id, copy.Group, copy.State));
         AssertSame(Files(1), await target.ReadAsync(version.Id));
@@ -220,8 +236,9 @@ public sealed class RepositoryDamageTests
         var second = await source.SaveAsync(Files(2));
         await FlipAsync(damaged, (int)(new FileInfo(damaged).Length / 2));
 
-        var error = await Assert.ThrowsAsync<RepositoryDamagedException>(() => CopyAsync(source, target));
-        Assert.StartsWith("1 von 2 Versionen konnten nicht kopiert werden", error.Message);
+        var (copied, problem) = await CopyAsync(source, target);
+        Assert.Equal(1, copied);
+        Assert.StartsWith("1 von 2 Versionen nicht kopiert, zuerst „", problem);
         Assert.Equal(second.Id, Assert.Single(await target.VersionsAsync()).Id);
         AssertSame(Files(2), await target.ReadAsync(second.Id));
     }
@@ -246,7 +263,7 @@ public sealed class RepositoryDamageTests
         finally { Directory.Delete(folder, recursive: true); }
     }
 
-    private static Task<int> CopyAsync(RepositoryFixture source, RepositoryFixture target) =>
+    private static Task<CopyResult> CopyAsync(RepositoryFixture source, RepositoryFixture target) =>
         new RepositoryCopier(NullLogger<RepositoryCopier>.Instance).RunAsync("task/a", new RetentionRule(100_000, 10),
             request => source.Engine.OpenSessionAsync(request, default), request => target.Engine.OpenSessionAsync(request, default), progress: null, default);
 }

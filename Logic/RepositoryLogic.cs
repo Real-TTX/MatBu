@@ -107,6 +107,16 @@ public static partial class RepositoryLogic
         });
     }
 
+    /// <summary>Versions nobody can restore and that hold back every cleanup. Copies in a second repository are in no list, so they can only go this way.</summary>
+    public static void DiscardUnreadable(Biz biz, long objectId) => Start(biz, objectId, "Unlesbare Versionen verwerfen", async (session, cancellationToken) =>
+    {
+        var unreadable = (await session.ListSnapshotsAsync(null, cancellationToken)).Where(item => item.IsUnreadable).ToList();
+        if (unreadable.Count == 0) return "Es gibt keine unlesbare Version. Beschädigte Versionen, die sich noch teilweise wiederherstellen lassen, bleiben erhalten.";
+        foreach (var item in unreadable.Where(item => item.Protected)) await session.MarkSnapshotAsync(item.Id, null, false, cancellationToken);
+        await session.DeleteSnapshotsAsync([.. unreadable.Select(item => item.Id)], cancellationToken);
+        return unreadable.Count == 1 ? "Eine unlesbare Version verworfen." : $"{RunFormat.Count(unreadable.Count)} unlesbare Versionen verworfen.";
+    });
+
     /// <summary>This MatBu works on the repository from now on, and the versions in it appear in the list of runs: after a disaster, or when it was moved.</summary>
     public static void TakeOver(Biz biz, long objectId) => Start(biz, objectId, "Repository übernehmen", (_, _) => Task.FromResult("Das Repository gehört jetzt zu diesem MatBu."), takeOver: true);
 

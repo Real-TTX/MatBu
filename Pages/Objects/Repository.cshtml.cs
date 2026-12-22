@@ -43,6 +43,7 @@ public class RepositoryModel : AppPageModel
     [
         CanEdit && !IsBusy && View.Record is not null ? new ActionItem("Jetzt prüfen", "shield") { FormAction = Url.Page("/Objects/Repository", "Check", new { id = Id }), Confirm = "Liest alle Blöcke am Ziel und vergleicht sie. Bei großen Repositorys dauert das Stunden; Backups laufen weiter. Jetzt prüfen?" } : null,
         CanEdit && !IsBusy && View.Record is not null ? new ActionItem("Speicher freigeben", "trash") { FormAction = Url.Page("/Objects/Repository", "Free", new { id = Id }), Confirm = "Gibt den Platz gelöschter Versionen sofort frei. Sie lassen sich danach nicht mehr zurückholen. Speicher freigeben?" } : null,
+        CanEdit && !IsBusy && View.Record is { DamagedVersions: > 0 } ? new ActionItem("Unlesbare Versionen verwerfen", "x") { FormAction = Url.Page("/Objects/Repository", "Discard", new { id = Id }), Confirm = "Löscht Versionen, deren Inhaltsverzeichnis nicht lesbar ist. Sie lassen sich nicht wiederherstellen und halten das Freigeben von Speicher auf." } : null,
         CanEdit && !IsBusy ? new ActionItem("Repository übernehmen", "download") { FormAction = Url.Page("/Objects/Repository", "TakeOver", new { id = Id }), Confirm = "Dieses MatBu arbeitet ab jetzt mit dem Repository an diesem Ziel und liest seine Versionen ein. Ein anderes MatBu darf dann nicht mehr hineinschreiben. Übernehmen?" } : null,
         ActionItem.Back(Url.Page("/Objects/Index")!),
     ]) { UnderList = true };
@@ -66,6 +67,7 @@ public class RepositoryModel : AppPageModel
 
     public IActionResult OnPostCheck() => Do(() => RepositoryLogic.CheckNow(Biz, Id), "Die Prüfung läuft im Hintergrund.");
     public IActionResult OnPostFree() => Do(() => RepositoryLogic.FreeNow(Biz, Id), "Der Speicher wird im Hintergrund freigegeben.");
+    public IActionResult OnPostDiscard() => Do(() => RepositoryLogic.DiscardUnreadable(Biz, Id), "Die unlesbaren Versionen werden im Hintergrund verworfen.");
     public IActionResult OnPostTakeOver() => Do(() => RepositoryLogic.TakeOver(Biz, Id), "Das Repository wird übernommen und eingelesen.");
 
     public async Task<IActionResult> OnPostForget(CancellationToken cancellationToken)

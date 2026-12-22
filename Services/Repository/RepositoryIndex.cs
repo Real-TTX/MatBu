@@ -43,6 +43,11 @@ internal sealed record IndexedSnapshot(SnapshotInfo Info, string FileName, int[]
 internal sealed class RepositoryIndex : IDisposable
 {
     private const int SchemaVersion = 1;
+    /// <summary>
+    /// Stands among the packs of a version when a part of its table of contents cannot be read and never was read here: it needs more than what is known. No pack
+    /// has this number.
+    /// </summary>
+    public const int UnknownPacks = 0;
     private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
     private readonly SqliteCommand _find;
@@ -384,15 +389,17 @@ internal sealed class RepositoryIndex : IDisposable
     {
         lock (_gate)
         {
-            using var command = Command($"SELECT info, file, packs, state FROM snapshot {(group is null ? "" : "WHERE grp=$grp")} ORDER BY created DESC, id DESC;", null);
+            using var command = Command($"SELECT info, file, packs, state, length(document) FROM snapshot {(group is null ? "" : "WHERE grp=$grp")} ORDER BY created DESC, id DESC;", null);
             if (group is not null) command.Parameters.AddWithValue("$grp", group);
             using var reader = command.ExecuteReader();
             var result = new List<IndexedSnapshot>();
             while (reader.Read())
             {
                 var state = (SnapshotState)reader.GetInt32(3);
-                var info = RepositoryJson.FromBytes<SnapshotInfo>((byte[])reader[0]) with { State = state };
-                result.Add(new IndexedSnapshot(info, reader.GetString(1), PackNumbers((byte[])reader[2])) { State = state });
+                var packs = PackNumbers((byte[])reader[2]);
+                var isUnreadable = state != SnapshotState.Ok && (packs.Contains(UnknownPacks) || reader.GetInt64(4) == 0);
+                var info = RepositoryJson.FromBytes<SnapshotInfo>((byte[])reader[0]) with { State = state, IsUnreadable = isUnreadable };
+                result.Add(new IndexedSnapshot(info, reader.GetString(1), packs) { State = state });
             }
             return result;
         }

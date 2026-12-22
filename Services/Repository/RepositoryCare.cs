@@ -244,20 +244,19 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             try
             {
                 _copying[source.Id] = $"nach „{target.Name}“";
-                var count = await copier.RunAsync(group, rule,
+                var (count, problem) = await copier.RunAsync(group, rule,
                     request => access.OpenAsync(source, request, cancellationToken),
                     request => access.OpenAsync(target, request, cancellationToken),
                     new CopyActivity(value => _copying[source.Id] = $"nach „{target.Name}“: Version {value.Version} von {value.Versions}, {Logic.RunFormat.Bytes(value.SentBytes)} gesendet"),
                     cancellationToken);
                 if (count > 0) Wake(target.Id);
+                if (problem.Length > 0) errors.Add($"Kopie nach „{target.Name}“: {problem}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // The other groups may go to a target that answers.
                 logger.LogWarning(ex, "Copying {Group} to object {Object} failed", group, targetId);
                 errors.Add($"Kopie nach „{target.Name}“: {ex.Message}");
-                // The versions that could be copied are there all the same.
-                if (ex is RepositoryDamagedException) Wake(target.Id);
             }
         }
         if (errors.Count > 0) throw new RepositoryException(string.Join(" ", errors.Distinct()));
@@ -293,9 +292,10 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             record.LastCleanupDate = status.LastCleanupUtc;
             record.LastCheckDate = status.LastCheckUtc;
             record.State = status.DamagedSnapshots > 0 ? "Beschädigt" : "Ok";
-            record.Message = status.DamagedSnapshots > 0
-                ? $"{status.DamagedSnapshots} Version(en) sind beschädigt. Der nächste Lauf der betroffenen Jobs liest alles neu und ergänzt, was in der Quelle noch da ist."
-                : result is null ? "" : string.Join(" ", result.Messages);
+            var messages = result?.Messages ?? [];
+            record.Message = string.Join(" ", status.DamagedSnapshots > 0
+                ? [$"{status.DamagedSnapshots} Version(en) sind beschädigt. Der nächste Lauf der betroffenen Jobs liest alles neu und ergänzt, was in der Quelle noch da ist.", .. messages]
+                : messages);
             if (result is not null) record.LastCareDate = now;
             record.UpdateDate = now;
 

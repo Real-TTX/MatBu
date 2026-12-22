@@ -12,12 +12,6 @@ public sealed partial class RepositoryEngine
     /// <summary>Set until the index was compared with what another MatBu has left at the target.</summary>
     private const string TakenOver = "taken-over";
 
-    /// <summary>
-    /// Stands among the packs of a version when a part of its table of contents cannot be read and never was read here: it needs more than what is known. No pack
-    /// has this number.
-    /// </summary>
-    private const int UnknownPacks = 0;
-
     /// <summary>Under <c>_exclusive</c>.</summary>
     private Task ReconcileIfOldAsync(CancellationToken cancellationToken) =>
         Now - _lastReconcile < ReconcileInterval && _storage.ConnectionLosses == _reconciledAtLoss ? Task.CompletedTask : ReconcileAsync(cancellationToken);
@@ -250,7 +244,7 @@ public sealed partial class RepositoryEngine
             }
             // The packs known so far stay with the version. If there are none, they are only known when all of its manifest could be read.
             var known = packs.Union(item.Packs);
-            known = !isIncomplete ? known.Where(no => no != UnknownPacks) : item.Packs.Length == 0 ? known.Append(UnknownPacks) : known;
+            known = !isIncomplete ? known.Where(no => no != RepositoryIndex.UnknownPacks) : item.Packs.Length == 0 ? known.Append(RepositoryIndex.UnknownPacks) : known;
             _logger.LogError("Version {Snapshot} ({Name}) of repository {Repository} is damaged: {Count} blocks are missing", item.Info.Id, item.Info.Name, Location, missing.Count);
             _index.SetSnapshotState(item.Info.Id, SnapshotState.Damaged, [.. known.Order()]);
         }
@@ -290,17 +284,18 @@ public sealed partial class RepositoryEngine
         var snapshots = _index.Snapshots().ToDictionary(item => item.Info.Id);
         foreach (var mark in marks.GroupBy(file => file.Name[..32]).Select(group => group.MaxBy(file => file.Name, StringComparer.Ordinal)))
         {
-            if (!snapshots.TryGetValue(mark.Name[..32], out var item) || await _storage.ReadFileAsync("marks/" + mark.Name, 1024 * 1024, cancellationToken) is not { } content) continue;
+            if (!snapshots.TryGetValue(mark.Name[..32], out var item) ) continue;
             // A note of today may still be on its way to the target.
             var number = long.TryParse(mark.Name.AsSpan(33, 6), out var parsed) ? parsed : 0;
             if (long.TryParse(_index.GetMeta("mark/" + item.Info.Id), out var newest) && newest >= number) continue;
             try
             {
+                if (await ReadTargetFileAsync(() => _storage.ReadFileAsync("marks/" + mark.Name, 1024 * 1024, cancellationToken), isKnownAsDamaged: false, cancellationToken) is not { } content) continue;
                 var value = RepositoryJson.FromBytes<SnapshotMark>(content);
                 _index.SetSnapshotInfo(item.Info with { Notes = value.Notes ?? "", Protected = value.Protected });
                 _index.SetMeta("mark/" + item.Info.Id, number.ToString());
             }
-            catch (System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", mark.Name, Location); }
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", mark.Name, Location); }
         }
     }
 }

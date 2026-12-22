@@ -11,7 +11,9 @@ public sealed class StallRulesTests
     {
         Assert.Equal(Window, StallRules.PatienceFor(Window, null));
         Assert.Equal(Window, StallRules.PatienceFor(Window, "a/b"));
-        Assert.Equal(TimeSpan.FromHours(2), StallRules.PatienceFor(Window, ""));
+        Assert.Equal(TimeSpan.FromHours(4), StallRules.PatienceFor(TimeSpan.FromHours(1), ""));
+        // However impatient somebody is with the source: the version may be waiting for the cleanup of the repository.
+        Assert.Equal(TimeSpan.FromHours(2), StallRules.PatienceFor(TimeSpan.FromMinutes(2), ""));
     }
 
     [Fact]

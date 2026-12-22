@@ -144,6 +144,32 @@ public sealed class RepositoryCareTests
     }
 
     [Fact]
+    public async Task A_version_nobody_can_read_holds_back_the_cleanup_until_it_is_discarded()
+    {
+        using var rig = CreateRig();
+        var version = await rig.RunSuccessfullyAsync();
+        var biz = BizOf(rig);
+        // In no list of MatBu, like the copies in a second repository.
+        var file = Path.Combine(rig.Target.Location, "MatBu", "repository", "snapshots", $"20260101T000000Z-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(file, "kaputt");
+        RepositoryLogic.TakeOver(biz, 2);
+        Assert.Equal(1, (await SettledAsync(biz)).Record!.DamagedVersions);
+        RepositoryLogic.FreeNow(biz, 2);
+        Assert.Contains("nicht lesbar", (await SettledAsync(biz)).Record!.Message);
+
+        RepositoryLogic.DiscardUnreadable(biz, 2);
+        var view = await SettledAsync(biz);
+        Assert.Equal((0, "Eine unlesbare Version verworfen."), (view.Record!.DamagedVersions, view.Record.Message));
+        Assert.False(File.Exists(file));
+        Assert.Single(Assert.Single(view.Groups).Versions);
+        RepositoryLogic.FreeNow(biz, 2);
+        Assert.DoesNotContain("nicht lesbar", (await SettledAsync(biz)).Record!.Message);
+        RepositoryLogic.DiscardUnreadable(biz, 2);
+        Assert.StartsWith("Es gibt keine unlesbare Version", (await SettledAsync(biz)).Record!.Message);
+        await AssertRestorableAsync(rig, version, rig.SourceContent());
+    }
+
+    [Fact]
     public async Task Checking_finds_damage_and_says_so_like_a_failed_run()
     {
         using var rig = CreateRig();

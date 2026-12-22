@@ -183,6 +183,8 @@ public sealed record SnapshotInfo
     public string Name { get; init; } = "";
     public SnapshotStats Stats { get; init; } = new();
     public SnapshotState State { get; init; }
+    /// <summary>Its table of contents cannot be read and never was read here, so nobody knows which blocks it needs. No space is freed as long as it is there.</summary>
+    public bool IsUnreadable { get; init; }
     public bool Protected { get; init; }
     public string Notes { get; init; } = "";
     public string TokenId { get; init; } = "";

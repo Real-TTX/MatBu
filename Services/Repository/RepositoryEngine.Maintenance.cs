@@ -178,14 +178,9 @@ public sealed partial class RepositoryEngine
     {
         await RefreshSnapshotStatesAsync(cancellationToken);
         var snapshots = _index.Snapshots();
-        if (snapshots.FirstOrDefault(item => item.State != SnapshotState.Ok && _index.SnapshotFile(item.Info.Id) is not { Length: > 0 }) is { } unreadable)
+        if (snapshots.FirstOrDefault(item => item.Info.IsUnreadable) is { } unreadable)
         {
-            messages.Add($"Die Datei der Version „{unreadable.Info.Name}“ ist nicht lesbar. Solange sie da ist, wird kein Speicher freigegeben, denn MatBu weiß nicht, welche Blöcke sie braucht. Unter „Repository“ lässt sie sich verwerfen.");
-            return (0, 0);
-        }
-        if (snapshots.FirstOrDefault(item => item.Packs.Contains(UnknownPacks)) is { } incomplete)
-        {
-            messages.Add($"Von der Version „{incomplete.Info.Name}“ vom {incomplete.Info.CreatedUtc:dd.MM.yyyy HH:mm} UTC ist ein Teil des Inhaltsverzeichnisses nicht lesbar. Solange sie da ist, wird kein Speicher freigegeben, denn MatBu weiß nicht, welche Blöcke sie braucht. Unter „Repository“ lässt sie sich verwerfen.");
+            messages.Add($"Das Inhaltsverzeichnis der Version „{unreadable.Info.Name}“ vom {unreadable.Info.CreatedUtc:dd.MM.yyyy HH:mm} UTC ist nicht lesbar. Solange sie da ist, wird kein Speicher freigegeben, denn MatBu weiß nicht, welche Blöcke sie braucht. „Unlesbare Versionen verwerfen“ löscht sie.");
             return (0, 0);
         }
         if (now && HasOpenBackup())

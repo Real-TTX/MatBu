@@ -159,7 +159,7 @@ Das Verfahren ersetzt die älteren Methoden für neue Jobs. Bestehende Jobs und 
 
 **Objects → Ziel → Repository** zeigt Belegung, Versionen je Job und Gast, Schäden und den Stand der zweiten Kopie. Einmal am Tag wendet MatBu die Aufbewahrung an, räumt auf und liest einen Teil der Blöcke zur Kontrolle neu, sodass nach etwa 30 Tagen alles einmal geprüft ist. **Jetzt prüfen** und **Speicher freigeben** erledigen das sofort.
 
-Gelöschtes gibt Platz verzögert frei: Blöcke ohne Version bleiben 14 Tage und danach mindestens 3 Tage im Papierkorb des Repositorys, damit ein Versehen nicht endgültig ist. **Speicher freigeben** wartet das nicht ab.
+Gelöschtes gibt Platz verzögert frei: Blöcke ohne Version bleiben 14 Tage und danach mindestens 3 Tage im Papierkorb des Repositorys, damit ein Versehen nicht endgültig ist. **Speicher freigeben** wartet das nicht ab. Ist von einer Version das Inhaltsverzeichnis nicht lesbar, gibt MatBu nichts frei, bis es wieder lesbar ist oder **Unlesbare Versionen verwerfen** sie gelöscht hat.
 
 Eine Secondary, an der nur die Quelle liegt, kann Versionen ihres Jobs hinzufügen, aber keine löschen und keine anderer Jobs lesen. Wer diesen Rechner übernimmt, kann vorhandene Backups also nicht vernichten.
 

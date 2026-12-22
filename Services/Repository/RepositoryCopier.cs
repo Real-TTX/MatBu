@@ -2,6 +2,10 @@ namespace MatBu.Services.Repository;
 
 public sealed record CopyProgress(int Version, int Versions, long SentBytes, string Name);
 
+/// <param name="Copied">The number of versions that are in the second repository now.</param>
+/// <param name="Problem">What was wrong with the others, for the user; empty when there were none.</param>
+public sealed record CopyResult(int Copied, string Problem = "");
+
 /// <summary>
 /// Brings versions into a second repository: only blocks that are missing there, in the form they are stored in, with the same version id and date. A run
 /// that was interrupted finds its blocks again, because it asks for each of them.
@@ -12,8 +16,7 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
     private static readonly TimeSpan FlushInterval = TimeSpan.FromMinutes(1);
 
     /// <param name="open">Opens a session on the source or on the second repository.</param>
-    /// <returns>The number of versions that were copied.</returns>
-    public async Task<int> RunAsync(
+    public async Task<CopyResult> RunAsync(
         string group, RetentionRule rule, Func<SessionRequest, Task<IRepositorySession>> openSource, Func<SessionRequest, Task<IRepositorySession>> openTarget,
         IProgress<CopyProgress>? progress, CancellationToken cancellationToken)
     {
@@ -21,7 +24,7 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
         await using (var source = await openSource(new SessionRequest { Purpose = SessionPurpose.Manage }))
         {
             var versions = await source.ListSnapshotsAsync(group, cancellationToken);
-            if (versions.Count == 0) return 0;
+            if (versions.Count == 0) return new CopyResult(0);
             // The first copy creates the second repository, so it is opened like a backup.
             await using var target = await openTarget(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "copy", IsCopy = true });
             if (target.Info.RepositoryId == source.Info.RepositoryId) throw new RepositoryException("Quelle und Ziel der Kopie sind dasselbe Repository.");
@@ -30,7 +33,7 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
 
         var copied = 0;
         long sent = 0;
-        var failed = new List<(string Name, RepositoryDamagedException Error)>();
+        var failed = new List<string>();
         foreach (var version in wanted)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -50,16 +53,14 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
             {
                 // The versions after it may be fine, and they must not wait for this one.
                 logger.LogError("Version {Version} of {Group} cannot be copied to a second repository: {Message}", version.Id, group, ex.Message);
-                failed.Add(($"{version.Name} vom {version.CreatedUtc:dd.MM.yyyy HH:mm} UTC", ex));
+                failed.Add($"„{version.Name}“ vom {version.CreatedUtc:dd.MM.yyyy HH:mm} UTC: {ex.Message}");
                 continue;
             }
             if (version.Protected || version.Notes.Length > 0) await target.MarkSnapshotAsync(version.Id, version.Notes, version.Protected, cancellationToken);
             copied++;
             logger.LogInformation("Copied version {Version} of {Group} to a second repository", version.Id, group);
         }
-        if (failed.Count > 0)
-            throw new RepositoryDamagedException($"{failed.Count} von {wanted.Count} Versionen konnten nicht kopiert werden, zuerst „{failed[0].Name}“: {failed[0].Error.Message}", failed[0].Error.Chunks);
-        return copied;
+        return new CopyResult(copied, failed.Count == 0 ? "" : $"{failed.Count} von {wanted.Count} Versionen nicht kopiert, zuerst {failed[0]}");
     }
 
     /// <summary>
