@@ -95,7 +95,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         var outcome = new CheckpointOutcome
         {
             Scan = new ScanWindow(_started, Now),
-            SourceShrank = SnapshotBuilder.HasShrunk(_goneFiles, parentFiles),
+            SourceShrank = SnapshotBuilder.HasShrunk(_goneFiles, _files, parentFiles),
             ParentFiles = parentFiles,
             WarningCount = _warningCount,
             Warnings = _warnings

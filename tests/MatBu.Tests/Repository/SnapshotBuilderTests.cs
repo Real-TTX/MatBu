@@ -521,14 +521,25 @@ public class SnapshotBuilderTests
     [Theory]
     [InlineData(100, 80, true)]
     [InlineData(100, 81, false)]
-    [InlineData(30, 11, false)]
-    [InlineData(30, 10, true)]
+    [InlineData(30, 11, true)]
+    [InlineData(30, 15, false)]
+    [InlineData(15, 1, true)]
+    [InlineData(4, 1, true)]
+    [InlineData(2, 1, false)]
     public async Task ASourceThatShrankIsMarked(int before, int after, bool isShrunk)
     {
         await using var fixture = await BackupFixture.CreateAsync();
         await fixture.BackupAsync(Files(before));
         var result = await fixture.BackupAsync(Files(after));
         Assert.Equal((isShrunk, before), (result.SourceShrank, result.ParentFiles));
+    }
+
+    [Fact]
+    public async Task AFewFilesThatGetANewNameEveryTimeAreNoShrunkenSource()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        for (var day = 1; day < 4; day++)
+            Assert.False((await fixture.BackupAsync(new MemorySource().Add($"dump-{day}.sql", Text($"{day}")).Add($"log-{day}.txt", Text($"{day}")))).SourceShrank);
     }
 
     [Fact]
