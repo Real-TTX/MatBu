@@ -23,4 +23,18 @@ public sealed class RecordedVersionTests
         Assert.Equal(version.Id, again.SnapshotId);
         BackupRig.AssertSame(rig.SourceContent(), await rig.RestoreAsync(again));
     }
+
+    [Fact]
+    public async Task The_same_goes_for_a_native_proxmox_backup()
+    {
+        await using var proxmox = await FakeProxmox.StartAsync();
+        using var rig = new SecondaryRig(BackupMethod.ProxmoxNative, proxmox.Source, new BackupObject { Kind = ObjectKind.ProxmoxBackupServer, Location = proxmox.PbsLocation }, FakeProxmox.Token);
+        var job = await rig.RunSuccessfullyAsync();
+        rig.Store.UpdateJob(job.Id, current => { current.State = "Fehler"; current.SnapshotId = 0; });
+
+        var again = await rig.RunSuccessfullyAsync();
+
+        Assert.Equal(job.Id, again.Id);
+        Assert.Equal(Assert.Single(rig.Store.ReadOverview().BackupSnapshots).Id, again.SnapshotId);
+    }
 }
