@@ -228,7 +228,7 @@ public sealed class SmbRepositoryStorageTests
         using var done = new CancellationTokenSource();
         var cutter = Task.Run(async () =>
         {
-            for (var cut = 0; cut < 12 && !done.IsCancellationRequested; cut++)
+            for (var cut = 0; cut == 0 || cut < 12 && !done.IsCancellationRequested; cut++)
             {
                 await Task.Delay(random.Next(5, 60));
                 foreach (var session in share.Sessions.TakeLast(3)) session.Abandon();
@@ -245,9 +245,43 @@ public sealed class SmbRepositoryStorageTests
         }));
         await done.CancelAsync();
         await cutter;
-        Assert.True(share.Storage.ConnectionLosses > 0);
         await WriteAsync(share.Storage, "packs/ff/x.pack", [1]);
+        Assert.True(share.Storage.ConnectionLosses > 0);
         Assert.Empty(await share.Storage.ListAsync("incoming", default));
+    }
+
+    [Theory, Shares, RealShare]
+    public async Task A_connection_that_breaks_while_nobody_uses_it_counts_and_one_that_expires_does_not(bool isReal)
+    {
+        await using var share = await CreateAsync(isReal);
+        var storage = share.Storage;
+        // Several at once, so that more than one connection waits afterwards.
+        using (var together = new Barrier(3))
+        {
+            share.CountFromHere();
+            share.Fault = (_, number) =>
+            {
+                if (number <= 3) together.SignalAndWait(TimeSpan.FromSeconds(5));
+                return SmbFault.None;
+            };
+            await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => storage.ListAsync("packs", default)));
+            share.Fault = (_, _) => SmbFault.None;
+        }
+        Assert.Equal((3, 0L), (share.Sessions.Count, storage.ConnectionLosses));
+        // Every one of them is noticed at once, not only the one that would be used next, and each counts once.
+        share.Sessions.ElementAt(0).Abandon();
+        Assert.Equal((1L, 1L), (storage.ConnectionLosses, storage.ConnectionLosses));
+        share.Sessions.ElementAt(1).Abandon();
+        await storage.ListAsync("packs", default);
+        Assert.Equal((3, 2L), (share.Sessions.Count, storage.ConnectionLosses));
+
+        share.Smb.Sessions.IdleLimit = TimeSpan.FromMilliseconds(1);
+        for (var round = 1; round <= 3; round++)
+        {
+            await Task.Delay(50);
+            await storage.ListAsync("packs", default);
+            Assert.Equal((3 + round, 2L), (share.Sessions.Count, storage.ConnectionLosses));
+        }
     }
 
     [Theory, Shares, RealShare]
@@ -684,6 +718,5 @@ public sealed class SmbRepositoryEngineTests(ITestOutputHelper output)
             Assert.Equal(1024, found);
             output.WriteLine($"{readers} reader(s): 256 folders listed in {watch.ElapsedMilliseconds} ms");
         }
-        Assert.Fail("Only to see the numbers in the log of this run");
     }
 }
