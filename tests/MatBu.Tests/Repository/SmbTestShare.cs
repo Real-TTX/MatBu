@@ -154,12 +154,14 @@ internal sealed class SmbTestShare : IAsyncDisposable
 /// <summary>Passes every call on, until a fault breaks the connection; from then on it behaves like SMBLibrary without a connection.</summary>
 internal sealed class BreakableStore(ISMBFileStore inner, Func<string, SmbFault> next, Action<Action> later, Action drop) : ISMBFileStore
 {
-    private bool _isWaiting;
-    public bool IsBroken { get; private set; }
+    private volatile bool _isWaiting;
+    private volatile bool _isBroken;
+    public bool IsBroken { get => _isBroken; private set => _isBroken = value; }
 
     /// <summary>The server closes what the client had open, but not before it has done what is still waiting.</summary>
     public void Drop()
     {
+        IsBroken = true;
         if (!_isWaiting) drop();
     }
 
@@ -188,7 +190,11 @@ internal sealed class BreakableStore(ISMBFileStore inner, Func<string, SmbFault>
                 });
                 return NTStatus.STATUS_INVALID_SMB;
             default:
-                return action();
+                var status = action();
+                if (!IsBroken) return status;
+                // Cut by another thread while it was on its way: what it has opened is closed, too, and the answer does not arrive.
+                drop();
+                return NTStatus.STATUS_INVALID_SMB;
         }
     }
 
@@ -197,7 +203,7 @@ internal sealed class BreakableStore(ISMBFileStore inner, Func<string, SmbFault>
         object found = null!;
         FileStatus state = default;
         var status = Do("open", () => inner.CreateFile(out found, out state, path, desiredAccess, fileAttributes, shareAccess, createDisposition, createOptions, securityContext));
-        handle = IsBroken ? null! : found;
+        handle = status == NTStatus.STATUS_SUCCESS ? found : null!;
         fileStatus = state;
         return status;
     }

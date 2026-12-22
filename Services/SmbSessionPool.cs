@@ -126,7 +126,6 @@ internal static class SmbStatus
 internal sealed class SmbSessionPool : IDisposable
 {
     private const int MaxIdleSessions = 8;
-    private static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(5);
     private readonly object _gate = new();
     private readonly List<SmbSession> _idle = [];
     private readonly ConcurrentDictionary<(string Server, string ShareName), long> _losses = new();
@@ -135,11 +134,14 @@ internal sealed class SmbSessionPool : IDisposable
 
     /// <summary>How a connection is made; replaced only by tests.</summary>
     internal Func<SmbSessionKey, SmbSession> Open { get; set; } = SmbSession.Open;
+    /// <summary>How long a connection nobody uses is kept; tests shorten it.</summary>
+    internal TimeSpan IdleLimit { get; set; } = TimeSpan.FromSeconds(5);
 
     public SmbSessionPool() => _sweep = new Timer(_ => Sweep(), null, Timeout.Infinite, Timeout.Infinite);
 
     public SmbSession Rent(SmbSessionKey key)
     {
+        DropBroken(key.Server, key.ShareName);
         SmbSession? stale = null;
         lock (_gate)
         {
@@ -172,8 +174,27 @@ internal sealed class SmbSessionPool : IDisposable
         session.Abandon();
     }
 
-    /// <summary>How many connections to this share broke, or could not be made, since the start. One that was closed because nobody needed it does not count.</summary>
-    public long LossesOf(string server, string shareName) => _losses.GetValueOrDefault((server.ToLowerInvariant(), shareName.ToLowerInvariant()));
+    /// <summary>
+    /// How many connections to this share broke, or could not be made, since the start; the ones waiting for their next use are looked at first. One that was
+    /// closed because nobody needed it does not count.
+    /// </summary>
+    public long LossesOf(string server, string shareName)
+    {
+        DropBroken(server, shareName);
+        return _losses.GetValueOrDefault((server.ToLowerInvariant(), shareName.ToLowerInvariant()));
+    }
+
+    /// <summary>The newest connection is used first: without this, a broken one below it would only be noticed when its time is over.</summary>
+    private void DropBroken(string server, string shareName)
+    {
+        List<SmbSession> broken;
+        lock (_gate)
+        {
+            broken = _idle.Where(session => !session.IsConnected && session.Key.Server.Equals(server, StringComparison.OrdinalIgnoreCase) && session.Key.ShareName.Equals(shareName, StringComparison.OrdinalIgnoreCase)).ToList();
+            _idle.RemoveAll(broken.Contains);
+        }
+        foreach (var session in broken) Discard(session);
+    }
 
     private void CountLoss(SmbSessionKey key) => _losses.AddOrUpdate((key.Server.ToLowerInvariant(), key.ShareName.ToLowerInvariant()), 1, (_, count) => count + 1);
 
