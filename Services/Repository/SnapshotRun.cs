@@ -181,7 +181,13 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             foreach (var piece in checkpoint.Pieces)
             {
                 await check.AddAsync(piece.Manifest.Select(part => part.Id), [], _cancellationToken);
-                await foreach (var (_, part) in KnownVersion.ReadPartsAsync(_reader, piece.Manifest, 0, _ => { }, _cancellationToken)) await check.AddPartAsync(part, _cancellationToken);
+                await foreach (var (index, part) in KnownVersion.ReadPartsAsync(_reader, piece.Manifest, 0, _ => { }, _cancellationToken))
+                {
+                    await check.AddPartAsync(part, _cancellationToken);
+                    // Millions of blocks are asked for over a line; whoever watches the run must see that it moves.
+                    var place = piece.Manifest[index];
+                    Report(place.Folder.Length == 0 ? place.Name : place.Folder + "/" + place.Name);
+                }
                 await check.AddPartAsync(piece.Lines, _cancellationToken);
                 if (check.MissingCount > MissingBlocksLimit) return;
             }

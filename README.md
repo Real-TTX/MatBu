@@ -311,7 +311,7 @@ Die Feineinstellungen für Transfer, Backpressure und Speicherplatz-Schutz werde
 | Protokolle aufbewahren (Tage) | 180 | Alter, ab dem die Protokollschritte beendeter Läufe gelöscht werden; Läufe und Backupversionen bleiben |
 | Idle-Timeout (Sek.) | 120 | Idle-Timeout eines Secondary-Kommandos ohne Fortschritt |
 | Heartbeat-Intervall (Sek.) | 10 | Keepalive-Intervall während langer Build-/Schreibphasen |
-| Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt, bevor der Watchdog greift |
+| Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt, bevor der Watchdog greift; gilt auch für deduplizierende Läufe, deren Quelle nicht mehr antwortet |
 
 Die zugehörigen `MATBU_*`-Variablen (`MATBU_TRANSFER_BACKLOG_HIGH_MIB`, `MATBU_TRANSFER_BACKLOG_LOW_MIB`, `MATBU_TRANSFER_SPARSE_CACHE`, `MATBU_SMB_STREAMING`, `MATBU_MIN_FREE_SPACE_GIB`, `MATBU_TRANSFER_CACHE_RETENTION_HOURS`, `MATBU_SECONDARY_COMMAND_IDLE_TIMEOUT_SECONDS`, `MATBU_SECONDARY_HEARTBEAT_SECONDS`, `MATBU_SECONDARY_BUILD_STALL_SECONDS`) werden weiterhin als Startwerte akzeptiert, sind für den Betrieb aber nicht mehr erforderlich.
 

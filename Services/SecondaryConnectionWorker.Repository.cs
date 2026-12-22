@@ -113,7 +113,8 @@ public sealed partial class SecondaryConnectionWorker
             (SecondaryCommandProgress Value, long Sent) now;
             lock (gate) now = latest;
             if (now != before) movedAt = Stopwatch.GetTimestamp();
-            else if (stalledAt is null && Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow)
+            // Without a place in the source the run is at its end: the Primary makes the version, and the connection to it has a patience of its own.
+            else if (stalledAt is null && now.Value.Checkpoint != "" && Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow)
             {
                 stalledAt = Stopwatch.GetTimestamp();
                 stop.Cancel();

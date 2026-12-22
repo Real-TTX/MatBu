@@ -64,6 +64,9 @@ jobs:
           MATBU_TEST_SMB: '\\127.0.0.1\backup|probe|Start12345'
         run: dotnet test tests/MatBu.Tests/MatBu.Tests.csproj -c Release
 
+      - name: Build the host for the tests with the real Proxmox clients
+        run: dotnet build tests/proxmox/ReceiverHost/ReceiverHost.csproj -c Release
+
       - name: Resolve version string
         id: appver
         shell: bash

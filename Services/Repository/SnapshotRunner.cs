@@ -105,11 +105,18 @@ internal sealed class SourceSize : IAsyncDisposable
         catch (Exception) { /* then the progress has no end to count to */ }
     }
 
+    /// <summary>A source that hangs in the kernel cannot be stopped; the run that is through does not wait for it.</summary>
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();
+        await Task.WhenAny(CloseAsync(), Task.Delay(TimeSpan.FromSeconds(10)));
+    }
+
+    private async Task CloseAsync()
+    {
         await _work;
-        await _source.DisposeAsync();
+        try { await _source.DisposeAsync(); }
+        catch (Exception ex) when (ex is IOException or HttpRequestException) { }
         _stop.Dispose();
     }
 }

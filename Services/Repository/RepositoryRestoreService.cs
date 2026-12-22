@@ -40,7 +40,10 @@ public sealed class RepositoryRestoreService(
         if (folder.Length > 0 && await opened.Reader.FindAsync(opened.Snapshot.Manifest, folder, cancellationToken) is not { Type: EntryType.Folder })
             throw new InvalidOperationException("Diesen Ordner gibt es in der Backupversion nicht.");
         var entries = await opened.Reader.ListFolderAsync(opened.Snapshot.Manifest, folder, cancellationToken);
-        return [.. entries.Select(entry => new RestoreBrowserEntry(entry.Name, entry.Path, entry.Type == EntryType.Folder, entry.Size, TimeOf(entry), NoteOf(entry)))];
+        // They look empty here, but nobody knows what was in them.
+        var unread = opened.Snapshot.UnreadFolders is { } folders ? folders.ToHashSet(StringComparer.Ordinal) : [];
+        return [.. entries.Select(entry => new RestoreBrowserEntry(entry.Name, entry.Path, entry.Type == EntryType.Folder, entry.Size, TimeOf(entry),
+            NoteOf(entry) ?? (unread.Contains(entry.Path) ? "Konnte nicht gelesen werden, der Inhalt fehlt in dieser Version" : null)))];
     }
 
     /// <summary>A job that has Proxmox back up several guests makes a version of each; they are shown as folders ("vm-100").</summary>
