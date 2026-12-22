@@ -59,6 +59,8 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     }
 
     private SnapshotDocument? Parent => _session.Info.Parent;
+    /// <summary>Counts the versions of the group, so every part of the files has its turn. Another attempt of a run has the same number.</summary>
+    private long RunNumber => (Parent?.RunNumber ?? 0) + 1;
     private long Now => FileTimes.From(_limits.Clock.GetUtcNow());
 
     // The next run reads the manifest of this one, and should not have to fetch it.
@@ -110,7 +112,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     {
         Group = _request.Group,
         RunId = _request.RunId,
-        RunNumber = _request.RunNumber,
+        RunNumber = RunNumber,
         Parent = Parent?.Id ?? "",
         MatBuVersion = _request.MatBuVersion,
         Instance = _request.InstanceName,
@@ -340,7 +342,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         var isDue = IsDueForReading(entry.Path);
         ManifestEntry? result;
         // What the interrupted run has read or checked in the same turn does not have to be read once more.
-        if (IsUnchanged(interrupted, entry) && (!isDue || interrupted!.RunNumber == _request.RunNumber)) result = TakeOver(interrupted!.Entry);
+        if (IsUnchanged(interrupted, entry) && (!isDue || interrupted!.RunNumber == RunNumber)) result = TakeOver(interrupted!.Entry);
         else if (IsUnchanged(previous, entry) && !isDue) result = TakeOver(previous!.Entry);
         else result = await ReadFileAsync(entry, previous, interrupted);
         // Only a name that is really in this version can be the one the others refer to.
@@ -363,7 +365,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         if (_request.FullReadRuns <= 0) return false;
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(Encoding.UTF8.GetBytes(path), hash);
-        return BinaryPrimitives.ReadUInt32BigEndian(hash) % _request.FullReadRuns == Math.Abs(_request.RunNumber) % _request.FullReadRuns;
+        return BinaryPrimitives.ReadUInt32BigEndian(hash) % _request.FullReadRuns == Math.Abs(RunNumber) % _request.FullReadRuns;
     }
 
     private async Task WriteAsync(ManifestEntry entry)
@@ -410,7 +412,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             ReadBytes = Earlier(earlier => earlier.ReadBytes) + _readBytes,
             NewBytes = Earlier(earlier => earlier.NewBytes) + _blocks.NewBytes,
             StoredBytes = Earlier(earlier => earlier.StoredBytes) + _blocks.StoredBytes,
-            Pieces = [.. new[] { new CheckpointPiece { RunNumber = _request.RunNumber, Scan = scan, Manifest = _manifest.Finished, Lines = _lines.WrittenSpan.ToArray() } }.Concat(_interrupted?.Remaining ?? []).Take(CheckpointPieces)],
+            Pieces = [.. new[] { new CheckpointPiece { RunNumber = RunNumber, Scan = scan, Manifest = _manifest.Finished, Lines = _lines.WrittenSpan.ToArray() } }.Concat(_interrupted?.Remaining ?? []).Take(CheckpointPieces)],
             Files = [.. (file is null ? [] : new[] { file with { Scan = scan } }).Concat(ahead).Take(CheckpointPieces)],
             Outcome = outcome
         };

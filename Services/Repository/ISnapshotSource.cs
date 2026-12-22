@@ -25,7 +25,6 @@ public sealed record SnapshotBuildRequest
 {
     public required string Group { get; init; }
     public required string RunId { get; init; }
-    public long RunNumber { get; init; } = 1;
     public SnapshotTaskInfo Task { get; init; } = new();
     public string InstanceName { get; init; } = "";
     public string MatBuVersion { get; init; } = "";

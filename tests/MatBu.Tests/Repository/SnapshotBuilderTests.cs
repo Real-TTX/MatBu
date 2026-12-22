@@ -133,6 +133,24 @@ public class SnapshotBuilderTests
         Assert.Equal(40, source.Opened.Distinct().Count());
     }
 
+    [Fact]
+    public async Task EveryFileHasItsTurnWhateverHappensBetweenTheVersions()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var source = Files(40);
+        fixture.FullReadRuns = 5;
+        await fixture.BackupAsync(source);
+        source.Opened.Clear();
+        for (var run = 0; run < 5; run++)
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await Assert.ThrowsAsync<RepositoryException>(() => fixture.BackupAsync(Files(41), run: id, setUp: session => session.FailAtPut(1)));
+            await fixture.BackupAsync(source, run: id);
+            await fixture.BackupAsync(Files(3), group: "task/b");
+        }
+        Assert.Equal(40, source.Opened.Distinct().Count());
+    }
+
     // ---- Long files ---------------------------------------------------------------------------------------------------------------
 
     [Fact]

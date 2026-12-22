@@ -23,7 +23,6 @@ internal sealed class BackupFixture : IAsyncDisposable
     public SnapshotBuilderLimits Limits { get; set; } = new() { Clock = new ShiftedClock(TimeSpan.FromHours(1)) };
     public int FullReadRuns { get; set; }
     public TimeSpan CheckpointInterval { get; set; } = TimeSpan.FromMinutes(1);
-    public long RunNumber { get; set; }
     public TestSession LastSession { get; private set; } = null!;
 
     public static async Task<BackupFixture> CreateAsync()
@@ -40,7 +39,6 @@ internal sealed class BackupFixture : IAsyncDisposable
     /// <summary>One attempt of a run: a session of its own, like after a restart of MatBu.</summary>
     public async Task<SnapshotBuildResult> BackupAsync(ISnapshotSource? source = null, string? run = null, Action<TestSession>? setUp = null, string group = "task/a", IProgress<SnapshotProgress>? progress = null, CancellationToken cancellationToken = default)
     {
-        RunNumber++;
         run ??= Guid.NewGuid().ToString("N");
         await using var ownSource = source is null ? LocalSource() : null;
         await using var session = LastSession = new TestSession(await Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = run }, cancellationToken));
@@ -48,7 +46,7 @@ internal sealed class BackupFixture : IAsyncDisposable
         var builder = new SnapshotBuilder(NullLogger<SnapshotBuilder>.Instance) { Limits = Limits };
         return await builder.RunAsync(source ?? ownSource!, session, Cache, new SnapshotBuildRequest
         {
-            Group = group, RunId = run, RunNumber = RunNumber, StateFolder = State, FullReadRuns = FullReadRuns, CheckpointInterval = CheckpointInterval
+            Group = group, RunId = run, StateFolder = State, FullReadRuns = FullReadRuns, CheckpointInterval = CheckpointInterval
         }, progress, cancellationToken);
     }
 
