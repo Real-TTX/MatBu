@@ -189,7 +189,7 @@ public sealed partial class RepositoryEngine
             {
                 // Someone may have heard "present" since the list was made; from here on the answer is "missing".
                 if (now && _sessions.Any(session => session.Request.Purpose == SessionPurpose.Backup)) break;
-                unused = [.. group.Where(pack => pack.TouchedDay < unusedSince && !_storing.ContainsKey(pack.Id))];
+                unused = [.. group.Where(pack => IsUnused(pack, unusedSince))];
                 BeginRemoving(unused);
                 _index.RemovePacks([.. unused.Select(pack => pack.No)]);
             }
@@ -202,6 +202,12 @@ public sealed partial class RepositoryEngine
         _space = default;
         return (count, bytes);
     }
+
+    /// <summary>
+    /// Under <c>_gate</c>. Asks the index again, because the list was made a while ago: a damaged pack that was written anew since then has a new entry under the
+    /// same number.
+    /// </summary>
+    private bool IsUnused(PackInfo pack, int unusedSince) => !_storing.ContainsKey(pack.Id) && _index.FindPack(pack.No) is { } current && current.TouchedDay < unusedSince;
 
     /// <summary>Under <c>_gate</c>, together with taking the packs out of the index: whoever writes the same pack anew waits until the old file is gone.</summary>
     private void BeginRemoving(IEnumerable<PackInfo> packs)
@@ -375,7 +381,7 @@ public sealed partial class RepositoryEngine
         lock (_gate)
         {
             // A pack someone has relied on meanwhile keeps its place with all of its blocks; the copy of the needed ones does no harm.
-            old = [.. unit.Where(pack => pack.TouchedDay < unusedSince && !_storing.ContainsKey(pack.Id))];
+            old = [.. unit.Where(pack => IsUnused(pack, unusedSince))];
             // The same blocks in the same order give the same file: then there is nothing to remove.
             gone = [.. old.Where(pack => written.All(item => item.Id != pack.Id))];
             BeginRemoving(gone);
