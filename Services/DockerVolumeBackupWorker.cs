@@ -18,6 +18,8 @@ public sealed class DockerVolumeBackupWorker(
 {
     /// <summary>Since when a job waits for a Mac that is writing into its source.</summary>
     private readonly Dictionary<long, DateTimeOffset> _waitingForMac = [];
+    /// <summary>Tests shorten it.</summary>
+    internal TimeSpan CyclePause { get; set; } = TimeSpan.FromSeconds(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -44,6 +46,7 @@ public sealed class DockerVolumeBackupWorker(
             try
             {
                 foreach (var ended in running.Where(item => item.Value.Work.IsCompleted).Select(item => item.Key).ToList()) running.Remove(ended);
+                RecoverInterruptedJobs(running.Keys);
                 foreach (var (task, route) in PlannedJobs())
                 {
                     // Planned again while it still runs: it starts anew when it is through.
@@ -51,8 +54,8 @@ public sealed class DockerVolumeBackupWorker(
                     running.Add(task.Id, (route, Task.Run(() => RunAsync(task, stoppingToken), CancellationToken.None)));
                 }
                 // When a job is through, the next one does not wait for the whole cycle.
-                await Task.WhenAny([Task.Delay(TimeSpan.FromSeconds(5), stoppingToken), .. running.Values.Select(item => item.Work)]);
-                await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                await Task.WhenAny([Task.Delay(CyclePause, stoppingToken), .. running.Values.Select(item => item.Work)]);
+                await Task.Delay(CyclePause / 5, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
@@ -120,12 +123,19 @@ public sealed class DockerVolumeBackupWorker(
         }
     }
 
-    internal void RecoverInterruptedJobs()
+    /// <summary>
+    /// Puts right what says that it is running although nobody works on it. After a start that is what the end of MatBu interrupted, later on what could not be
+    /// written when a run ended, because the disk was full.
+    /// </summary>
+    /// <param name="running">The jobs that really are running; null at the start, when there are none.</param>
+    internal void RecoverInterruptedJobs(IReadOnlyCollection<long>? running = null)
     {
+        bool IsLost(BackupTask task) => task.State == "Läuft" && running?.Contains(task.Id) != true;
+        if (running is not null && !store.Query(data => data.Tasks.Any(IsLost))) return;
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            foreach (var job in data.TransferJobs.Where(job => job.State == "Running"))
+            foreach (var job in data.TransferJobs.Where(job => job.State == "Running" && (running is null || data.Tasks.Any(task => task.Id == job.TaskId && IsLost(task)))))
             {
                 var task = data.Tasks.FirstOrDefault(task => task.Id == job.TaskId);
 
@@ -164,10 +174,14 @@ public sealed class DockerVolumeBackupWorker(
                 job.State = "Fehler";
                 job.Error = task is null
                     ? "Worker wurde neu gestartet; die zugehörige Job-Konfiguration wurde inzwischen gelöscht und der Lauf kann nicht fortgesetzt werden."
-                    : "Worker wurde neu gestartet; der Lauf wird automatisch vom vorhandenen Checkpoint fortgesetzt.";
+                    : running is null
+                    ? "Worker wurde neu gestartet; der Lauf wird automatisch vom vorhandenen Checkpoint fortgesetzt."
+                    : "Das Ergebnis des Laufs konnte nicht gespeichert werden. Bitte prüfen, ob der Datenträger von MatBu voll ist.";
                 job.UpdateDate = now;
 
-                if (task is not null)
+                // This one ran to its end, so it was an attempt like any other.
+                if (task is not null && running is not null) BackupTaskExecutor.PlanRetry(task, job.Attempt);
+                else if (task is not null)
                 {
                     task.State = "Geplant";
                     // It goes on with this run and is no new start.
@@ -181,10 +195,10 @@ public sealed class DockerVolumeBackupWorker(
                     TransferJobId = job.Id,
                     Sequence = data.JobSteps.Where(step => step.TransferJobId == job.Id).Select(step => step.Sequence).DefaultIfEmpty().Max() + 1,
                     Stage = "Recovery",
-                    State = task is null ? "Failed" : "Resumed",
+                    State = task is null || running is not null ? "Failed" : "Resumed",
                     Message = task is null
                         ? "Unterbrochener Lauf erkannt; die zugehörige Job-Konfiguration existiert nicht mehr und der Lauf wurde endgültig beendet."
-                        : "Unterbrochener Lauf erkannt und automatisch zur Wiederaufnahme eingeplant.",
+                        : running is null ? "Unterbrochener Lauf erkannt und automatisch zur Wiederaufnahme eingeplant." : job.Error,
                     InstanceName = "Worker",
                     Location = job.CheckpointPath,
                     BytesTransferred = job.BytesTransferred,
@@ -192,6 +206,15 @@ public sealed class DockerVolumeBackupWorker(
                     CreateDate = now,
                     UpdateDate = now
                 });
+            }
+
+            foreach (var task in data.Tasks.Where(IsLost))
+            {
+                var last = data.TransferJobs.Where(job => job.TaskId == task.Id).MaxBy(job => job.Id)?.State;
+                task.State = last switch { "Completed" => "Gesichert", "Abgebrochen" => "Abgebrochen", _ => "Geplant" };
+                task.NextRetryDate = task.State == "Geplant" ? now : null;
+                task.UpdateDate = now;
+                logger.LogInformation("Task {TaskId} ({TaskName}) was not running any more and is now {State}", task.Id, task.Name, task.State);
             }
         });
     }

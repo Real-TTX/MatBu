@@ -59,34 +59,33 @@ public sealed partial class BackupTaskExecutor(
         var cachePath = Path.Combine(archiveService.CacheDirectory, $"task-{task.Id}-{job.TransferId}.archive");
         var partialPath = cachePath + ".partial";
         var route = $"{source.Name} auf {sourceInstance.Name} → {target.Name} auf {targetInstance.Name}";
-
-        AppendStep(
-            job.Id,
-            "Start",
-            start.Resumed ? "Resumed" : "Started",
-            start.Resumed ? $"Job wird als Versuch {job.Attempt} vom Checkpoint fortgesetzt." : $"Backup-Job wurde gestartet: {route}.",
-            "Primary",
-            cachePath);
-        AppendStep(
-            job.Id,
-            "Route",
-            "Info",
-            $"Quelle '{source.Name}' ({source.Kind}) unter '{source.Location}' auf Instanz '{sourceInstance.Name}' → Ziel '{target.Name}' ({target.Kind}) unter '{target.Location}' auf Instanz '{targetInstance.Name}'.",
-            $"{sourceInstance.Name} → {targetInstance.Name}",
-            target.Location);
-        var selectedSourcePaths = SourceSelection.Parse(task.SourceSelectionJson);
-        AppendStep(
-            job.Id,
-            "Auswahl",
-            "Info",
-            selectedSourcePaths.Count == 0 ? "Das vollständige Quell-Object wird gesichert." : $"Es werden {selectedSourcePaths.Count} ausgewählte Quellordner gesichert: {string.Join(", ", selectedSourcePaths)}.",
-            sourceInstance.Name,
-            source.Location);
-        MarkTask(task.Id, "Läuft");
         var begin = DateTimeOffset.UtcNow;
 
         try
         {
+            AppendStep(
+                job.Id,
+                "Start",
+                start.Resumed ? "Resumed" : "Started",
+                start.Resumed ? $"Job wird als Versuch {job.Attempt} vom Checkpoint fortgesetzt." : $"Backup-Job wurde gestartet: {route}.",
+                "Primary",
+                cachePath);
+            AppendStep(
+                job.Id,
+                "Route",
+                "Info",
+                $"Quelle '{source.Name}' ({source.Kind}) unter '{source.Location}' auf Instanz '{sourceInstance.Name}' → Ziel '{target.Name}' ({target.Kind}) unter '{target.Location}' auf Instanz '{targetInstance.Name}'.",
+                $"{sourceInstance.Name} → {targetInstance.Name}",
+                target.Location);
+            var selectedSourcePaths = SourceSelection.Parse(task.SourceSelectionJson);
+            AppendStep(
+                job.Id,
+                "Auswahl",
+                "Info",
+                selectedSourcePaths.Count == 0 ? "Das vollständige Quell-Object wird gesichert." : $"Es werden {selectedSourcePaths.Count} ausgewählte Quellordner gesichert: {string.Join(", ", selectedSourcePaths)}.",
+                sourceInstance.Name,
+                source.Location);
+
             if (task.Method == BackupMethod.ProxmoxNative)
             {
                 await ExecuteProxmoxNativeAsync(task, source, target, sourceInstance, targetInstance, job, route, cancellationToken);
@@ -170,8 +169,7 @@ public sealed partial class BackupTaskExecutor(
                 destination,
                 totalBytes,
                 totalBytes);
-            MarkTask(task.Id, "Gesichert");
-            MarkJob(job.Id, "Completed", totalBytes, totalBytes, destination, speed: 0, resolvedDestination: destination);
+            Complete(job.Id, totalBytes, destination);
             await ApplyRetentionSafelyAsync(task, target, targetInstance, job.Id, cancellationToken);
             AppendStep(
                 job.Id,
@@ -192,6 +190,8 @@ public sealed partial class BackupTaskExecutor(
                 targetInstance.Name,
                 destination);
         }
+        // What comes after that is only the cleaning up.
+        catch (Exception ex) when (ReadJob(job.Id).State == "Completed") { logger.LogWarning(ex, "Task {TaskId} ({TaskName}) is saved, but its run did not get to its last step", task.Id, task.Name); }
         catch (OperationCanceledException) when (ReadJob(job.Id).CancelRequested)
         {
             // User-initiated cancel — the persisted flag is authoritative and covers both cancellation
@@ -228,15 +228,16 @@ public sealed partial class BackupTaskExecutor(
             var bytes = chunked
                 ? currentJob.BytesTransferred
                 : File.Exists(checkpoint) ? new FileInfo(checkpoint).Length : 0;
-            MarkJob(job.Id, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
-            AppendStep(job.Id, "Fehler", "Failed", ex.Message, "Primary", checkpoint, bytes, currentJob.TotalBytes);
             // Not for Proxmox: a guest that failed starts from the beginning anyway, and those that are through are left out.
-            if (task.Method == BackupMethod.Deduplicated && source.Kind != ObjectKind.Proxmox && currentJob.BytesWritten >= ProgressThatCounts)
+            var gotFurther = task.Method == BackupMethod.Deduplicated && source.Kind != ObjectKind.Proxmox && currentJob.BytesWritten >= ProgressThatCounts;
+            var retry = new RetryScheduleResult(currentJob.Attempt, 1, null);
+            store.UpdateRun(job.Id, (stored, planned) =>
             {
-                store.UpdateJob(job.Id, item => item.Attempt = 1);
-                currentJob.Attempt = 1;
-            }
-            var retry = ScheduleRetry(task.Id, currentJob.Attempt);
+                Apply(stored, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
+                if (gotFurther) stored.Attempt = 1;
+                retry = PlanRetry(planned, stored.Attempt);
+            });
+            AppendStep(job.Id, "Fehler", "Failed", ex.Message, "Primary", checkpoint, bytes, currentJob.TotalBytes);
             AppendStep(
                 job.Id,
                 "Retry",
@@ -317,8 +318,7 @@ public sealed partial class BackupTaskExecutor(
             AppendStep(job.Id, "PBS Snapshot", "Completed", $"{snapshot.GuestType.ToUpperInvariant()} {snapshot.GuestId} '{snapshot.GuestName}' wurde als {snapshot.SnapshotPath} katalogisiert.", targetInstance.Name, result.Destination, snapshot.Size, snapshot.Size);
 
         RecordNativeSnapshot(task, job, result);
-        MarkTask(task.Id, "Gesichert");
-        MarkJob(job.Id, "Completed", result.TotalBytes, result.TotalBytes, result.Destination, speed: 0, resolvedDestination: result.Destination);
+        Complete(job.Id, result.TotalBytes, result.Destination);
         await ApplyRetentionSafelyAsync(task, target, targetInstance, job.Id, cancellationToken);
         AppendStep(job.Id, "Abschluss", "Completed", $"Proxmox-Native-Backup erfolgreich. Weg: {route}. PVE schrieb direkt nach PBS.", $"{sourceInstance.Name} → PBS", result.Destination, result.TotalBytes, result.TotalBytes);
     }
@@ -447,8 +447,7 @@ public sealed partial class BackupTaskExecutor(
                 cancellationToken);
         }
 
-        MarkTask(task.Id, "Gesichert");
-        MarkJob(job.Id, "Completed", result.TotalBytes, result.TotalBytes, result.RepositoryManifestPath, speed: 0, resolvedDestination: result.Destination);
+        Complete(job.Id, result.TotalBytes, result.Destination, checkpoint: result.RepositoryManifestPath);
         await ApplyRetentionSafelyAsync(task, target, targetInstance, job.Id, cancellationToken);
         AppendStep(
             job.Id,
@@ -595,7 +594,6 @@ public sealed partial class BackupTaskExecutor(
         CompleteStreamedJob(job.Id, result.Metrics.SourceBytes, result.Metrics.StoredBytes, result.Destination, result.Metrics.Sha256);
         AppendStep(job.Id, "Quelle", "Completed", $"{result.Metrics.SourceBytes:N0} Bytes auf '{instance.Name}' gelesen.", instance.Name, source.Location, result.Metrics.SourceBytes, result.Metrics.SourceBytes);
         AppendStep(job.Id, "Ziel", "Completed", $"{result.Metrics.StoredBytes:N0} Bytes waehrend der Quellaufnahme nach '{result.Destination}' geschrieben.", instance.Name, result.Destination, result.Metrics.StoredBytes, result.Metrics.StoredBytes);
-        MarkTask(task.Id, "Gesichert");
         await ApplyRetentionSafelyAsync(task, target, instance, job.Id, cancellationToken);
         AppendStep(job.Id, "Abschluss", "Completed", $"Streaming-Backup erfolgreich. Weg: {route}. Tatsaechliches Ziel: {result.Destination}.", instance.Name, result.Destination, result.Metrics.StoredBytes, result.Metrics.StoredBytes);
     }
@@ -708,7 +706,6 @@ public sealed partial class BackupTaskExecutor(
         AppendStep(job.Id, "Gateway", "Completed", $"{total:N0} Bytes uebertragen; kein vollstaendiges Vorab-Archiv war erforderlich.", $"{sourceInstance.Name} -> Primary", transferId, total, total);
         AppendStep(job.Id, "Ziel", "Completed", $"{total:N0} Bytes wurden waehrend der Uebertragung nach '{destination}' geschrieben.", targetInstance.Name, destination, total, total);
 
-        MarkTask(task.Id, "Gesichert");
         await ApplyRetentionSafelyAsync(task, target, targetInstance, job.Id, cancellationToken);
         AppendStep(job.Id, "Abschluss", "Completed", $"Streaming-Backup erfolgreich. Weg: {route}. Tatsaechliches Ziel: {destination}.", $"{sourceInstance.Name} -> {targetInstance.Name}", destination, total, total);
         transfers.CleanupSourceArtifacts(transferId);
@@ -716,8 +713,9 @@ public sealed partial class BackupTaskExecutor(
 
     private void CompleteStreamedJob(long jobId, long read, long transferred, string destination, string sha256)
     {
-        store.UpdateJob(jobId, job =>
+        store.UpdateRun(jobId, (job, task) =>
         {
+            EndTask(task, "Gesichert");
             job.State = "Completed";
             job.Phase = JobPhase.Completed;
             job.BytesRead = read;
@@ -927,7 +925,8 @@ public sealed partial class BackupTaskExecutor(
                 .OrderByDescending(job => job.Id)
                 .FirstOrDefault();
             var isFurtherAttempt = false;
-            if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned) (isFurtherAttempt, planned.NextRetryDate) = (planned.NextRetryDate is not null, null);
+            if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned)
+                (isFurtherAttempt, planned.NextRetryDate, planned.State, planned.UpdateDate) = (planned.NextRetryDate is not null, null, "Läuft", DateTimeOffset.UtcNow);
             if (previous?.State == "Fehler" && !string.IsNullOrWhiteSpace(previous.TransferId) && (isFurtherAttempt || !BackupScheduler.StartsAnew(task, source.Kind)))
             {
                 id = previous.Id;
@@ -1044,6 +1043,8 @@ public sealed partial class BackupTaskExecutor(
     {
         store.UpdateTask(taskId, task =>
         {
+            // CompleteStreamedJob has done it already.
+            if (state == "Gesichert" && task.State != "Läuft") return;
             task.State = state;
             task.UpdateDate = DateTimeOffset.UtcNow;
             if (state is "Gesichert" or "Fehler" or "Abgebrochen")
@@ -1052,6 +1053,21 @@ public sealed partial class BackupTaskExecutor(
                 task.NextRetryDate = null;
             }
         });
+    }
+
+    private void Complete(long jobId, long total, string destination, string? checkpoint = null, string taskState = "Gesichert") => store.UpdateRun(jobId, (job, task) =>
+    {
+        Apply(job, "Completed", total, total, checkpoint ?? destination, speed: 0, resolvedDestination: destination);
+        EndTask(task, taskState);
+    });
+
+    private static void EndTask(BackupTask? task, string state)
+    {
+        if (task is null) return;
+        var now = DateTimeOffset.UtcNow;
+        (task.LastRun, task.UpdateDate) = (now, now);
+        // Asked for again while it was running: that start is still to come.
+        if (task.State != "Geplant") (task.State, task.NextRetryDate) = (state, null);
     }
 
     private async Task CancelJobAsync(BackupTask task, TransferJob job, string cachePath, string partialPath)
@@ -1065,47 +1081,38 @@ public sealed partial class BackupTaskExecutor(
         }
         TryDelete(cachePath);
         TryDelete(partialPath);
-        MarkJob(job.Id, "Abgebrochen", current.BytesTransferred, current.TotalBytes, cachePath, speed: 0);
-        store.UpdateJob(job.Id, stored =>
+        store.UpdateRun(job.Id, (stored, planned) =>
         {
-            stored.Phase = JobPhase.Cancelled;
+            Apply(stored, "Abgebrochen", current.BytesTransferred, current.TotalBytes, cachePath, speed: 0);
             stored.CancelRequested = false;
-            stored.UpdateDate = DateTimeOffset.UtcNow;
+            if (planned is null) return;
+            var now = DateTimeOffset.UtcNow;
+            (planned.State, planned.NextRetryDate, planned.LastRun, planned.UpdateDate) = ("Abgebrochen", null, now, now);
         });
-        MarkTask(task.Id, "Abgebrochen");
         AppendStep(job.Id, "Abschluss", "Cancelled", TransferJobLogic.IsRestorable(current)
             ? "Backup wurde auf Benutzerwunsch abgebrochen. Die schon gesicherten Gäste bleiben erhalten."
             : "Backup wurde auf Benutzerwunsch abgebrochen; Teilartefakte wurden entfernt.", "Primary", cachePath);
         logger.LogInformation("Task {TaskId} ({TaskName}) job {JobId} was cancelled by the user", task.Id, task.Name, job.Id);
     }
 
-    private RetryScheduleResult ScheduleRetry(long taskId, int attempt)
+    /// <summary>Plans the next attempt of a job whose run has failed, or none if it has used them all.</summary>
+    internal static RetryScheduleResult PlanRetry(BackupTask? task, int attempt)
     {
-        var result = new RetryScheduleResult(Math.Max(1, attempt), 1, null);
-        store.Update(data =>
+        var currentAttempt = Math.Max(1, attempt);
+        if (task is null) return new RetryScheduleResult(currentAttempt, 1, null);
+        var maxAttempts = Math.Clamp(task.MaxRetryAttempts, 1, 20);
+        if (currentAttempt >= maxAttempts)
         {
-            var task = data.Tasks.FirstOrDefault(current => current.Id == taskId);
-            if (task is null) return;
-            var now = DateTimeOffset.UtcNow;
-            var maxAttempts = Math.Clamp(task.MaxRetryAttempts, 1, 20);
-            var currentAttempt = Math.Max(1, attempt);
-            task.LastRun = now;
-            task.UpdateDate = now;
-            if (currentAttempt >= maxAttempts)
-            {
-                task.State = "Fehler";
-                task.NextRetryDate = null;
-                result = new RetryScheduleResult(currentAttempt, maxAttempts, null);
-                return;
-            }
+            EndTask(task, "Fehler");
+            return new RetryScheduleResult(currentAttempt, maxAttempts, null);
+        }
 
-            var exponent = Math.Min(10, currentAttempt - 1);
-            var delayMinutes = Math.Min(1440, Math.Clamp(task.RetryDelayMinutes, 1, 1440) * (1 << exponent));
-            task.NextRetryDate = now.AddMinutes(delayMinutes);
-            task.State = BackupScheduler.RetryWaitingState;
-            result = new RetryScheduleResult(currentAttempt, maxAttempts, task.NextRetryDate);
-        });
-        return result;
+        var exponent = Math.Min(10, currentAttempt - 1);
+        var delayMinutes = Math.Min(1440, Math.Clamp(task.RetryDelayMinutes, 1, 1440) * (1 << exponent));
+        EndTask(task, BackupScheduler.RetryWaitingState);
+        // Asked for again while it was running, it need not wait.
+        task.NextRetryDate = task.State == "Geplant" ? task.UpdateDate : task.UpdateDate.AddMinutes(delayMinutes);
+        return new RetryScheduleResult(currentAttempt, maxAttempts, task.NextRetryDate);
     }
 
     private void MarkJob(
@@ -1116,26 +1123,25 @@ public sealed partial class BackupTaskExecutor(
         string checkpoint,
         string? error = null,
         long? speed = null,
-        string? resolvedDestination = null)
+        string? resolvedDestination = null) => store.UpdateJob(jobId, job => Apply(job, state, bytes, total, checkpoint, error, speed, resolvedDestination));
+
+    private static void Apply(TransferJob job, string state, long bytes, long? total, string checkpoint, string? error = null, long? speed = null, string? resolvedDestination = null)
     {
-        store.UpdateJob(jobId, job =>
+        job.State = state;
+        job.Phase = state switch
         {
-            job.State = state;
-            job.Phase = state switch
-            {
-                "Completed" => JobPhase.Completed,
-                "Fehler" or "Failed" => JobPhase.Failed,
-                "Abgebrochen" => JobPhase.Cancelled,
-                _ => job.Phase
-            };
-            job.BytesTransferred = bytes;
-            if (total is not null) job.TotalBytes = total.Value;
-            job.CheckpointPath = checkpoint;
-            job.Error = error ?? job.Error;
-            if (speed is not null) job.SpeedBytesPerSecond = speed.Value;
-            if (!string.IsNullOrWhiteSpace(resolvedDestination)) job.ResolvedDestination = resolvedDestination;
-            job.UpdateDate = DateTimeOffset.UtcNow;
-        });
+            "Completed" => JobPhase.Completed,
+            "Fehler" or "Failed" => JobPhase.Failed,
+            "Abgebrochen" => JobPhase.Cancelled,
+            _ => job.Phase
+        };
+        job.BytesTransferred = bytes;
+        if (total is not null) job.TotalBytes = total.Value;
+        job.CheckpointPath = checkpoint;
+        job.Error = error ?? job.Error;
+        if (speed is not null) job.SpeedBytesPerSecond = speed.Value;
+        if (!string.IsNullOrWhiteSpace(resolvedDestination)) job.ResolvedDestination = resolvedDestination;
+        job.UpdateDate = DateTimeOffset.UtcNow;
     }
 
     private void MarkWriteProgress(long jobId, long written, long total, string checkpoint, long speed)
@@ -1292,5 +1298,5 @@ public sealed partial class BackupTaskExecutor(
     }
 
     private sealed record JobStartResult(long JobId, bool Resumed);
-    private sealed record RetryScheduleResult(int Attempt, int MaxAttempts, DateTimeOffset? NextRetryDate);
+    internal sealed record RetryScheduleResult(int Attempt, int MaxAttempts, DateTimeOffset? NextRetryDate);
 }

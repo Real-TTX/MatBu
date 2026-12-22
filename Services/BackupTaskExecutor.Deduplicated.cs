@@ -204,20 +204,19 @@ public sealed partial class BackupTaskExecutor
         foreach (var warning in result.Warnings.Take(shown)) AppendStep(job.Id, "Hinweis", "Warning", warning, sourceInstance.Name, job.SourceLocation);
         if (result.WarningCount > shown) AppendStep(job.Id, "Hinweis", "Warning", $"Insgesamt gibt es {RunFormat.Count(result.WarningCount)} Hinweise; nur die ersten stehen hier.", sourceInstance.Name, job.SourceLocation);
 
-        MarkJob(job.Id, "Completed", stats.Bytes, stats.Bytes, destination, speed: 0, resolvedDestination: destination);
+        // The connection was gone for so long that this version is not the backup this start was meant to make.
+        var isTooOld = result.WasCompletedBefore && DateTimeOffset.UtcNow - version.CreatedUtc > TimeSpan.FromHours(1);
+        Complete(job.Id, stats.Bytes, destination, taskState: isTooOld ? "Geplant" : "Gesichert");
         var saved = $"{RunFormat.Count(stats.Files)} Dateien, {RunFormat.Bytes(stats.Bytes)}. Gelesen: {RunFormat.Bytes(stats.ReadBytes)}, neu gespeichert: {RunFormat.Bytes(stats.StoredBytes)}.";
         AppendStep(job.Id, "Sicherung", "Completed", saved, targetInstance.Name, destination, stats.StoredBytes, stats.Bytes);
         if (result.SourceShrank)
             AppendStep(job.Id, "Retention", "Warning", $"Die Quelle ist stark geschrumpft (vorher {RunFormat.Count(result.ParentFiles)} Dateien, jetzt {RunFormat.Count(stats.Files)}). Alte Versionen bleiben deshalb erhalten, bis die Aufbewahrung im Job wieder freigegeben wird.", sourceInstance.Name, job.SourceLocation);
 
-        // The connection was gone for so long that this version is not the backup this start was meant to make.
-        if (result.WasCompletedBefore && DateTimeOffset.UtcNow - version.CreatedUtc > TimeSpan.FromHours(1))
+        if (isTooOld)
         {
             AppendStep(job.Id, "Abschluss", "Completed", $"Diese Version war schon am {version.CreatedUtc.InAppZone():dd.MM.yyyy HH:mm} fertig, nur die Bestätigung ging verloren. Die Quelle wird jetzt noch einmal gesichert.", $"{sourceInstance.Name} → {targetInstance.Name}", destination);
-            MarkTask(task.Id, "Geplant");
             return;
         }
-        MarkTask(task.Id, "Gesichert");
         AppendStep(job.Id, "Abschluss", "Completed", $"Backup erfolgreich und am Ziel geprüft. Weg: {route}.", $"{sourceInstance.Name} → {targetInstance.Name}", destination, stats.StoredBytes, stats.Bytes);
         logger.LogInformation("Task {TaskId} ({TaskName}) saved version {Version} with {Files} files; {Stored} bytes were new", task.Id, task.Name, version.Id, stats.Files, stats.StoredBytes);
     }
