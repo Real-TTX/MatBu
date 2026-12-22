@@ -121,6 +121,8 @@ internal sealed class RepositoryIndex : IDisposable
             var old = oldPacks.ToHashSet();
             using var transaction = _connection.BeginTransaction();
             var added = newPacks.Select(pack => InsertPack(transaction, pack.Id, pack.Kind, pack.Size, pack.Entries, now, takeOver: true)).ToList();
+            // A pack whose blocks are all needed is replaced by itself and must not be forgotten.
+            old.ExceptWith(added.Select(pack => pack.No));
             var lists = new List<(string Id, int[] Packs)>();
             using (var command = Command("SELECT id, packs FROM snapshot;", transaction))
             using (var reader = command.ExecuteReader())
