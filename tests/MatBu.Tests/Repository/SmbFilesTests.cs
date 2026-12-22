@@ -132,6 +132,49 @@ public sealed class SmbFilesTests
     }
 
     [Fact]
+    public async Task A_file_the_server_does_not_deliver_does_not_end_the_run()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var repository = await RepositoryFixture.CreateAsync();
+        var source = share.Location + @"\Quelle";
+        await WriteAsync(share, source, "a.txt", "a"u8.ToArray(), Summer);
+        await WriteAsync(share, source, "b.bin", Random(1, 300_000), Summer);
+        await SaveAsync(repository, share, source, "lauf-1");
+
+        // Only this one has to be read again, and only reading gets no answer.
+        await WriteAsync(share, source, "b.bin", Random(2, 300_000));
+        share.Fault = (name, _) => name == "read" ? SmbFault.RequestLost : SmbFault.None;
+        var second = await SaveAsync(repository, share, source, "lauf-2");
+        Assert.Equal((2, 1), (second.Snapshot.Stats.Files, second.WarningCount));
+        Assert.Equal("„b.bin“: Lesefehler: Der Server antwortet dafür nicht – Stand der letzten Version", Assert.Single(second.Warnings));
+
+        // A server that was away for longer than one question waits only costs time.
+        share.CountFromHere();
+        share.Fault = (name, number) => name == "read" && share.Count("read") <= 8 ? SmbFault.RequestLost : SmbFault.None;
+        Assert.Equal(0, (await SaveAsync(repository, share, source, "lauf-3")).WarningCount);
+
+        // Many in a row are not the fault of the files.
+        for (var index = 0; index < 30; index++) await WriteAsync(share, source, $"neu/{index}", [(byte)index]);
+        share.Fault = (name, _) => name == "read" ? SmbFault.RequestLost : SmbFault.None;
+        Assert.Contains("liefert keine Dateien mehr", (await Assert.ThrowsAsync<SnapshotSourceException>(() => SaveAsync(repository, share, source, "lauf-4"))).Message);
+    }
+
+    [Fact]
+    public async Task A_folder_the_server_does_not_list_does_not_end_the_run()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var repository = await RepositoryFixture.CreateAsync();
+        var source = share.Location + @"\Quelle";
+        await WriteAsync(share, source, "a.txt", "a"u8.ToArray(), Summer);
+        await WriteAsync(share, source, "tief/b.txt", "b"u8.ToArray(), Summer);
+        await SaveAsync(repository, share, source, "lauf-1");
+        share.CountFromHere();
+        share.Fault = (name, _) => name == "list" && share.Count("list") > 1 ? SmbFault.RequestLost : SmbFault.None;
+        var second = await SaveAsync(repository, share, source, "lauf-2");
+        Assert.Equal((2, 1), (second.Snapshot.Stats.Files, second.WarningCount));
+    }
+
+    [Fact]
     public async Task An_older_server_is_read_as_well()
     {
         await using var share = new SmbTestShare(isReal: false);

@@ -8,17 +8,22 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
 {
     private const uint MountPoint = 0xA0000003, SymbolicLink = 0xA000000C;
     private const int ReadOnly = 1, Hidden = 2, System = 4, Archive = 32;
+    // Each of them costs minutes, and a server that is about to fail must not turn a whole source into warnings.
+    private const int UndeliveredLimit = 20;
 
     // The folders above the current one, and those in them that were seen but not entered yet: a link on the server may lead back into one of them.
     private readonly Stack<(string Path, ulong Id, long Created)> _above = [];
     private readonly Dictionary<string, (ulong Id, long Created)> _ahead = [];
     // The state of files whose last byte was just read.
     private readonly ConcurrentDictionary<string, SmbEntry> _justRead = [];
+    // What the server gave no answer for since it delivered the content of a file the last time.
+    private readonly ConcurrentDictionary<string, bool> _undelivered = [];
 
     protected override async Task ConnectAsync(CancellationToken cancellationToken)
     {
         _above.Clear();
         _ahead.Clear();
+        _undelivered.Clear();
         if (!await AskAsync(() => smb.FolderExistsAsync(location, credential, cancellationToken))) throw Missing();
     }
 
@@ -33,10 +38,31 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
         catch (SmbOperationException ex) when (ex.IsTransient) { throw new SnapshotSourceException($"Die Quelle „{location}“ antwortet nicht mehr: {ex.Message}", ex); }
     }
 
+    /// <summary>
+    /// For a single file or subfolder. A server that still answers for the source itself has a problem with this one only (a damaged sector, a slow archive), and that must
+    /// not end every run at the same place. It is asked for once more first: the server may have been away for just as long as all tries took.
+    /// </summary>
+    private async Task<T> AskAboutAsync<T>(string path, Func<Task<T>> question, CancellationToken cancellationToken)
+    {
+        for (var isRepeat = false; ; isRepeat = true)
+        {
+            try { return await question(); }
+            catch (SmbOperationException ex) when (ex.IsTransient)
+            {
+                if (!await AskAsync(() => smb.FolderExistsAsync(location, credential, cancellationToken))) throw Missing();
+                if (!isRepeat) continue;
+                _undelivered[path] = true;
+                if (_undelivered.Count >= UndeliveredLimit) throw new SnapshotSourceException($"Die Quelle „{location}“ liefert keine Dateien mehr: {ex.Message}", ex);
+                throw new IOException("Lesefehler: Der Server antwortet dafür nicht", ex);
+            }
+        }
+    }
+
     protected override async Task<List<ListedEntry>> ListAsync(string folder, CancellationToken cancellationToken)
     {
         Enter(folder);
-        var found = await AskAsync(() => smb.ListSourceAsync(location, folder, credential, cancellationToken));
+        Task<List<SmbEntry>?> AskForList() => smb.ListSourceAsync(location, folder, credential, cancellationToken);
+        var found = await (folder.Length == 0 ? AskAsync(AskForList) : AskAboutAsync(folder, AskForList, cancellationToken));
         if (found is null)
         {
             // Deleted - or the disk of the server was taken away; then the folder of the source itself is empty or gone as well.
@@ -80,7 +106,7 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
     {
         if (!_justRead.TryRemove(entry.Path, out var state))
         {
-            if (await AskAsync(() => smb.FindSourceAsync(location, entry.Path, credential, cancellationToken)) is not { } found) return null;
+            if (await AskAboutAsync(entry.Path, () => smb.FindSourceAsync(location, entry.Path, credential, cancellationToken), cancellationToken) is not { } found) return null;
             state = found;
         }
         return Describe(entry.Folder, state with { Name = entry.Name });
@@ -91,7 +117,8 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
         _justRead.TryRemove(entry.Path, out _);
         return Task.FromResult<Stream>(new SmbSourceStream(entry.Size, async (offset, buffer, isLast, stop) =>
         {
-            var (count, state) = await AskAsync(() => smb.ReadSourceAsync(location, entry.Path, offset, buffer, isLast, credential, stop));
+            var (count, state) = await AskAboutAsync(entry.Path, () => smb.ReadSourceAsync(location, entry.Path, offset, buffer, isLast, credential, stop), stop);
+            _undelivered.Clear();
             if (state is { } last) _justRead[entry.Path] = last;
             return count;
         }));
