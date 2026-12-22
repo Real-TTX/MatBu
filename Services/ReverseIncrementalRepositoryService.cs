@@ -508,28 +508,28 @@ public sealed class ReverseIncrementalRepositoryService(
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            var snapshotId = store.NextId(data.BackupSnapshots.Select(item => item.Id));
-            data.BackupSnapshots.Add(new BackupSnapshot
+            // A run that ended between this and "Completed" is repeated under the same job, which has at most one version.
+            var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.TransferJobId == job.Id);
+            if (snapshot is null)
             {
-                Id = snapshotId,
-                TaskId = task.Id,
-                TransferJobId = job.Id,
-                Token = manifest.SnapshotToken,
-                Method = task.Method,
-                State = "Completed",
-                RootPath = result.Destination,
-                ManifestPath = result.RepositoryManifestPath,
-                FileCount = result.FileCount,
-                TotalBytes = result.TotalBytes,
-                StoredBytes = result.StoredBytes,
-                ReusedBytes = result.ReusedBytes,
-                CreateDate = now,
-                UpdateDate = now
-            });
+                snapshot = new BackupSnapshot { Id = store.NextId(data.BackupSnapshots.Select(item => item.Id)), TransferJobId = job.Id, CreateDate = now };
+                data.BackupSnapshots.Add(snapshot);
+            }
+            snapshot.TaskId = task.Id;
+            snapshot.Token = manifest.SnapshotToken;
+            snapshot.Method = task.Method;
+            snapshot.State = "Completed";
+            snapshot.RootPath = result.Destination;
+            snapshot.ManifestPath = result.RepositoryManifestPath;
+            snapshot.FileCount = result.FileCount;
+            snapshot.TotalBytes = result.TotalBytes;
+            snapshot.StoredBytes = result.StoredBytes;
+            snapshot.ReusedBytes = result.ReusedBytes;
+            snapshot.UpdateDate = now;
             var currentJob = data.TransferJobs.FirstOrDefault(item => item.Id == job.Id);
             if (currentJob is null) return;
             currentJob.Method = task.Method;
-            currentJob.SnapshotId = snapshotId;
+            currentJob.SnapshotId = snapshot.Id;
             currentJob.SourceBytes = result.TotalBytes;
             currentJob.StoredBytes = result.StoredBytes;
             currentJob.ReusedBytes = result.ReusedBytes;

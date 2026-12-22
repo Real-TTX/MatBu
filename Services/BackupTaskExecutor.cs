@@ -289,26 +289,25 @@ public sealed class BackupTaskExecutor(
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            var snapshotId = store.NextId(data.BackupSnapshots.Select(item => item.Id));
-            data.BackupSnapshots.Add(new BackupSnapshot
+            // A run that ended between this and "Completed" is repeated under the same job, which has at most one version.
+            var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.TransferJobId == job.Id);
+            if (snapshot is null)
             {
-                Id = snapshotId,
-                TaskId = task.Id,
-                TransferJobId = job.Id,
-                Token = Guid.NewGuid().ToString("N"),
-                Method = BackupMethod.ProxmoxNative,
-                State = "Completed",
-                RootPath = result.Destination,
-                ManifestPath = JsonSerializer.Serialize(result.Snapshots),
-                FileCount = result.Snapshots.Count,
-                TotalBytes = result.TotalBytes,
-                StoredBytes = result.TotalBytes,
-                CreateDate = now,
-                UpdateDate = now
-            });
+                snapshot = new BackupSnapshot { Id = store.NextId(data.BackupSnapshots.Select(item => item.Id)), TransferJobId = job.Id, Token = Guid.NewGuid().ToString("N"), CreateDate = now };
+                data.BackupSnapshots.Add(snapshot);
+            }
+            snapshot.TaskId = task.Id;
+            snapshot.Method = BackupMethod.ProxmoxNative;
+            snapshot.State = "Completed";
+            snapshot.RootPath = result.Destination;
+            snapshot.ManifestPath = JsonSerializer.Serialize(result.Snapshots);
+            snapshot.FileCount = result.Snapshots.Count;
+            snapshot.TotalBytes = result.TotalBytes;
+            snapshot.StoredBytes = result.TotalBytes;
+            snapshot.UpdateDate = now;
             var currentJob = data.TransferJobs.First(item => item.Id == job.Id);
             currentJob.Method = BackupMethod.ProxmoxNative;
-            currentJob.SnapshotId = snapshotId;
+            currentJob.SnapshotId = snapshot.Id;
             currentJob.SourceBytes = result.TotalBytes;
             currentJob.StoredBytes = result.TotalBytes;
             currentJob.UpdateDate = now;
