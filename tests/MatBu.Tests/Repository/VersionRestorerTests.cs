@@ -205,6 +205,29 @@ public class VersionRestorerTests
         Assert.Equal(3, report.Files);
     }
 
+    [Fact]
+    public async Task ALinkToAFolderThatIsThereAlreadyComesBack()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("lib/x.txt", "x");
+        File.CreateSymbolicLink(Path.Combine(fixture.Source, "lib/up"), "..");
+        File.CreateSymbolicLink(Path.Combine(fixture.Source, "lib64"), "lib");
+        File.CreateSymbolicLink(Path.Combine(fixture.Source, "tmp"), "/tmp");
+        var version = await fixture.BackupAsync();
+        Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored))).Errors);
+        Assert.Equal(Describe(fixture.Source), Describe(fixture.Restored));
+
+        // The same once more in the place of something else.
+        string lib64 = Path.Combine(fixture.Restored, "lib64"), tmp = Path.Combine(fixture.Restored, "tmp");
+        File.Delete(lib64);
+        File.CreateSymbolicLink(lib64, "/usr");
+        File.Delete(tmp);
+        await File.WriteAllTextAsync(tmp, "a file");
+        Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored))).Errors);
+        Assert.Equal(("lib", "/tmp"), (LinuxFile.ReadLink(lib64), LinuxFile.ReadLink(tmp)));
+    }
+
     // ---- Selection ----------------------------------------------------------------------------------------------------------------
 
     [Fact]

@@ -142,7 +142,9 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
                 File.SetAttributes(path, FileAttributes.Normal);
                 break;
         }
-        if (!_isLinux && Directory.Exists(partial)) Directory.Move(partial, path);
+        // File.Move follows a symbolic link to see what it is to move, and refuses one that leads to a folder.
+        if (_isLinux) LinuxFile.Rename(partial, path);
+        else if (Directory.Exists(partial)) Directory.Move(partial, path);
         else File.Move(partial, path, overwrite: true);
     }
 
