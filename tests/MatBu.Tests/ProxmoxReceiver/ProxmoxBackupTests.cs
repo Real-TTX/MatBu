@@ -94,6 +94,32 @@ public sealed class ProxmoxBackupTests
         await Assert.ThrowsAsync<RefusedException>(() => backup.PreviousAsync("drive-scsi1.img.fidx"));
     }
 
+    private sealed class CountingSession(IRepositorySession inner, Action read) : ForwardingSession(inner)
+    {
+        public override Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
+        {
+            read();
+            return base.ReadAsync(ids, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task With_a_repository_far_away_the_last_version_comes_from_this_computer()
+    {
+        var folder = Directory.CreateTempSubdirectory("mbpve-").FullName;
+        try
+        {
+            await using var fixture = await ReceiverFixture.CreateAsync(options => options with { CacheFolder = folder });
+            var reads = 0;
+            fixture.Wrap = (session, _) => new CountingSession(session, () => Interlocked.Increment(ref reads));
+            await fixture.SaveDiskAsync(Disk());
+            await using var client = await fixture.BackupAsync(time: fixture.Now + 60);
+            foreach (var name in new[] { "drive-scsi0.img.fidx", "qemu-server.conf.blob", "index.json.blob" }) await client.PreviousAsync(name);
+            Assert.Equal(0, reads);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     [Fact]
     public async Task A_container_archive_with_blocks_of_any_length_comes_back()
     {

@@ -352,8 +352,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         IRepositorySession? repository = null;
         try
         {
-            repository = await context.Backend.OpenSessionAsync(target.Datastore,
-                new SessionRequest { Purpose = SessionPurpose.Backup, Group = target.Group, RunId = Guid.NewGuid().ToString("N"), Quick = true }, timeout.Token);
+            repository = await OpenInTimeAsync(target.Datastore, new SessionRequest { Purpose = SessionPurpose.Backup, Group = target.Group, RunId = Guid.NewGuid().ToString("N"), Quick = true }, timeout.Token);
             var versions = await repository.ListSnapshotsAsync(target.Group, timeout.Token);
             if (versions.FirstOrDefault() is { TokenId.Length: > 0 } newest && newest.TokenId != target.TokenId)
                 throw new ReceiverException($"Die Sicherungen von {target.Guest} gehören zum Token '{newest.TokenId}'. Zwei Gäste mit derselben Nummer dürfen sich nicht vermischen: Bitte für jeden Cluster einen eigenen Datastore mit eigenem Token anlegen.", status: StatusCodes.Status403Forbidden);
@@ -365,6 +364,18 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         {
             if (repository is not null) await repository.DisposeAsync();
             if (ex is OperationCanceledException && !request.Aborted.IsCancellationRequested) throw new ReceiverException("Das Repository antwortet gerade nicht.", ex, StatusCodes.Status503ServiceUnavailable);
+            throw;
+        }
+    }
+
+    /// <summary>Even a repository that does not listen to being cancelled may not hold up the guest. A session that comes too late is closed.</summary>
+    private async Task<IRepositorySession> OpenInTimeAsync(string datastore, SessionRequest request, CancellationToken cancellationToken)
+    {
+        var opening = Task.Run(() => context.Backend.OpenSessionAsync(datastore, request, cancellationToken), CancellationToken.None);
+        try { return await opening.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException)
+        {
+            _ = opening.ContinueWith(async late => await late.Result.DisposeAsync(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
             throw;
         }
     }

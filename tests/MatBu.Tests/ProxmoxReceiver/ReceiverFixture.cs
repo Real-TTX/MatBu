@@ -29,6 +29,8 @@ internal sealed class ReceiverFixture : IProxmoxReceiverBackend, IAsyncDisposabl
     public ConcurrentQueue<SessionRequest> Opened { get; } = [];
     /// <summary>Puts something between the receiver and the session of the repository.</summary>
     public Func<IRepositorySession, SessionRequest, IRepositorySession> Wrap { get; set; } = (session, _) => session;
+    /// <summary>Opening a session waits for it, whatever the caller wants.</summary>
+    public Task Asleep { get; set; } = Task.CompletedTask;
     public long Now => Repository.Clock.GetUtcNow().ToUnixTimeSeconds();
     /// <summary>Short, because a socket allows only about 100 characters.</summary>
     public string TempFolder { get; } = Path.Combine(Path.GetTempPath(), "mbpve-" + Guid.NewGuid().ToString("N")[..12]);
@@ -55,7 +57,8 @@ internal sealed class ReceiverFixture : IProxmoxReceiverBackend, IAsyncDisposabl
     public async Task<IRepositorySession> OpenSessionAsync(string datastore, SessionRequest request, CancellationToken cancellationToken)
     {
         Opened.Enqueue(request);
-        return Wrap(await Repository.Engine.OpenSessionAsync(request, cancellationToken), request);
+        await Asleep;
+        return Wrap(await Repository.Engine.OpenSessionAsync(request, CancellationToken.None), request);
     }
 
     public Task ReportAsync(string datastore, string guest, SnapshotInfo? snapshot, string? error, CancellationToken cancellationToken)
