@@ -1,6 +1,8 @@
 # MatBu
 
-MatBu (Matthix + Backup) ist die Basis für einen robusten Backup- und Sync-Server mit Primary-/Secondary-Verbindungen über HTTPS.
+MatBu (Matthix + Backup) sichert Ordner, SMB-Freigaben, Docker-Volumes und Proxmox-Gäste, auch von einem Standort zum anderen: Eine Primary steuert alles, eine Secondary im entfernten Netz verbindet sich ausgehend über HTTPS mit ihr.
+
+**Deduplizierende Backups** (die empfohlene Methode) legen alles in einen gemeinsamen Blockspeicher am Ziel. Jede Version ist vollständig, übertragen und gespeichert werden nur Blöcke, die das Ziel noch nicht hat, und nichts davon wird im Cache gesammelt. Proxmox VE kann direkt hineinsichern, als wäre MatBu ein Proxmox Backup Server. Mehr dazu unter [Deduplizierende Backups](#deduplizierende-backups) und [Proxmox VE sichern](#proxmox-ve-sichern).
 
 Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Gateway-Transfers, lokalen Zielkopien sowie vor einem Restore erneut geprüft wird. Beschädigte oder unvollständige Transfers werden verworfen und über den vorhandenen Checkpoint-/Retry-Pfad neu übertragen. „Fertig“ heißt: Die Datei wurde am Ziel zurückgelesen und hat Größe und Prüfsumme der Quelle.
 
@@ -87,7 +89,7 @@ Das Compose lädt dasselbe Image wie die Primary (`:latest`, bei einer Nightly-P
 
 Der GitHub-Workflow `.github/workflows/build.yml` testet jeden Push und jeden Pull Request und veröffentlicht vom Branch `main` die Release-Version mit `:latest`, vom Branch `dev` die Nightly-Version mit `:nightly` (jeweils auch unter der Versionsnummer als Tag). Das GHCR-Package muss nach dem ersten Lauf einmalig öffentlich geschaltet werden, damit entfernte Hosts es ohne `docker login` laden können.
 
-Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewall-Regel. Sie verbindet sich ausschließlich ausgehend zu `MATBU_PRIMARY_ENDPOINT`; bei HTTPS normalerweise über TCP 443. Das Docker-Socket-Mount ist nur nötig, wenn Docker-Volumes dieses entfernten Hosts gesichert werden sollen. Den Verbindungsstatus sieht man auf der Primary unter **Instanzen** oder auf dem Remote-Host mit:
+Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewall-Regel. Einzige Ausnahme: Soll Proxmox direkt in ein Ziel dieser Secondary sichern, öffnet sie in ihrem eigenen Netz Port 8007 (siehe [Proxmox VE sichern](#proxmox-ve-sichern)). Zur Primary verbindet sie sich ausschließlich ausgehend zu `MATBU_PRIMARY_ENDPOINT`; bei HTTPS normalerweise über TCP 443. Das Docker-Socket-Mount ist nur nötig, wenn Docker-Volumes dieses entfernten Hosts gesichert werden sollen. Den Verbindungsstatus sieht man auf der Primary unter **Instanzen** oder auf dem Remote-Host mit:
 
 ```bash
 docker compose logs -f secondary
@@ -115,6 +117,9 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Akzentfarbe `#0b7f8a` aus der MatDesign-Registry
 - alle Zeiten in der Zeitzone aus **Einstellungen → Allgemein**, auch im Container (der selbst auf UTC läuft) und in den Live-Ansichten
 - Monitoring-Health-Endpunkt mit persistentem Admin-Token
+- deduplizierende Backups in einen gemeinsamen Blockspeicher (Repository) mit zweiter Kopie, laufender Prüfung und eigener Seite je Ziel
+- Empfang von Proxmox VE wie ein Proxmox Backup Server: laufende VMs schicken nur geänderte Blöcke
+- Kommandozeile zum Auflisten, Prüfen und Wiederherstellen ohne MatBu-Server
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
 - Proxmox VE als Quelle mit API-Token, VM-/CT-Auswahl und `vzdump`-Snapshots
 - Echtzeit-Job-Fortschritt: Gesamtbalken mit %, Ø-Speed und ETA sowie drei Pipeline-Stufen (Lesen/Übertragen/Schreiben) mit momentaner Geschwindigkeit – in Liste, Dashboard und Detailseite (1-2s-Polling)
@@ -136,7 +141,81 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - `Services/` – die Backup- und Transfer-Engine, `Data/` – SQLite (jede Tabelle mit `CreateDate`, `CreateUserId`, `UpdateDate`, `UpdateUserId`).
 - Logo in Detailstufen unter `wwwroot/img/logo/` (Mark, Logo hell/dunkel, Mono) sowie `wwwroot/favicon.svg` und `wwwroot/img/icon-maskable.svg`; die PNG-Icons rendert `tools/icons.js`.
 
-## Proxmox VE als Quelle
+## Deduplizierende Backups
+
+Backup-Methode **Deduplizierend (empfohlen)** im Job. Quelle kann ein Ordner, eine SMB-Freigabe, ein Docker-Volume oder Proxmox sein, Ziel ein Ordner oder eine SMB-Freigabe, jeweils an der Primary oder an einer Secondary.
+
+- **Ein Speicher je Ziel:** Alle Jobs eines Ziels teilen sich das Repository unter `MatBu/repository/`. Gleicher Inhalt liegt dort einmal, egal aus welcher Datei, Version, VM oder von welchem Standort er kommt. Umbenannte und verschobene Dateien werden nicht noch einmal übertragen; bei einer geänderten Datei nur die geänderten Stellen.
+- **Jede Version ist vollständig.** Es gibt keine Kette aus Voll- und Teilsicherungen; jede Version lässt sich einzeln löschen.
+- **Kein Zwischenspeichern:** Gelesen, verglichen, gepackt und übertragen wird im Strom. Weder die Primary noch die Secondary braucht Platz für eine Kopie der Quelle.
+- **Unterbrechungen:** Blöcke, die schon am Ziel liegen, gehen kein zweites Mal über die Leitung. Eine Version erscheint erst, wenn alle ihre Blöcke geschrieben und zurückgelesen sind.
+- **Dateien, die sich nicht lesen lassen,** brechen den Lauf nicht ab. Er endet mit Hinweisen, und der letzte lesbare Stand der Datei bleibt erhalten.
+- **Verschwindet ein großer Teil der Quelle,** etwa weil eine Festplatte nicht eingehängt ist, hält MatBu die alten Versionen fest, bis jemand das auf der Seite des Repositorys bestätigt.
+
+Das Verfahren ersetzt die älteren Methoden für neue Jobs. Bestehende Jobs und ihre Versionen bleiben unverändert und wiederherstellbar; ein Job, der umgestellt wird, beginnt im Repository mit einer ersten vollständigen Übertragung.
+
+### Seite „Repository“
+
+**Objects → Ziel → Repository** zeigt Belegung, Versionen je Job und Gast, Schäden und den Stand der zweiten Kopie. Einmal am Tag wendet MatBu die Aufbewahrung an, räumt auf und liest einen Teil der Blöcke zur Kontrolle neu, sodass nach etwa 30 Tagen alles einmal geprüft ist. **Alle Blöcke prüfen** und **Speicher freigeben** erledigen das sofort.
+
+Gelöschtes gibt Platz verzögert frei: Blöcke ohne Version bleiben 14 Tage und danach mindestens 3 Tage im Papierkorb des Repositorys, damit ein Versehen nicht endgültig ist. **Speicher freigeben** wartet das nicht ab.
+
+Eine Secondary, an der nur die Quelle liegt, kann Versionen ihres Jobs hinzufügen, aber keine löschen und keine anderer Jobs lesen. Wer diesen Rechner übernimmt, kann vorhandene Backups also nicht vernichten.
+
+### Zweite Kopie
+
+Im Job unter **Aufbewahrung** (bei Proxmox im Zugang) lässt sich ein **zweites Ziel** wählen. Jede Version kommt nach dem Lauf auch dorthin, mit eigener Aufbewahrung und ohne die Quelle noch einmal zu lesen. Übertragen wird nur, was dort fehlt. Schlägt das über Stunden fehl, meldet MatBu es wie einen fehlgeschlagenen Lauf.
+
+### Ohne MatBu-Server
+
+Das Repository enthält alles, was zum Wiederherstellen nötig ist; die Datenbank von MatBu ist dafür nicht erforderlich. Nach einem Serverausfall das Ziel in einem neuen MatBu als Object anlegen und auf der Seite **Repository** übernehmen, dann erscheinen die Versionen wieder. Oder direkt auf der Kommandozeile, mit nur lesend eingebundenem Ziel:
+
+```bash
+docker run --rm -v /mnt/nas/backup:/ziel:ro ghcr.io/real-ttx/matbu repository ls /ziel
+docker run --rm -v /mnt/nas/backup:/ziel:ro ghcr.io/real-ttx/matbu repository verify /ziel
+docker run --rm -v /mnt/nas/backup:/ziel:ro -v /mnt/neu:/ausgabe ghcr.io/real-ttx/matbu \
+  repository restore /ziel --version <Kennung> --to /ausgabe
+```
+
+Der Aufbau der Dateien steht in [docs/REPOSITORY-FORMAT.md](docs/REPOSITORY-FORMAT.md).
+
+**Die Blöcke sind nicht verschlüsselt.** Wer das Ziel lesen kann, kann auch die Daten lesen. Ein Ziel außer Haus gehört deshalb auf ein verschlüsseltes Volume.
+
+### Bekannte Grenzen
+
+- Ein Repository gehört genau einem MatBu. Zwei Installationen dürfen nicht in dasselbe Ziel schreiben; das zweite wird abgewiesen.
+- Bei Docker-Volumes werden erweiterte Attribute (ACLs) nicht gesichert.
+- Solange eine Version dauerhaft beschädigt ist, werden angebrochene Blockdateien nicht zusammengefasst. Ganz ungenutzte gibt MatBu trotzdem frei.
+- Ein Ziel, das schon Backups älterer Methoden enthält, behält sie daneben; zwischen beiden wird nicht dedupliziert.
+
+## Proxmox VE sichern
+
+Es gibt drei Wege. Empfohlen ist der erste.
+
+| Weg | Backup-Methode | Übertragen werden | Zusätzlich nötig |
+|---|---|---|---|
+| Direkt in MatBu | Deduplizierend | nur geänderte Blöcke | Port 8007 von Proxmox zu MatBu |
+| Über einen gemeinsamen Dump-Ordner | Full, Incremental, Differential | der ganze Dump | gemeinsamer Ordner mit Platz für einen vollen Dump |
+| In einen Proxmox Backup Server | Proxmox Native (PBS) | nur geänderte Blöcke | ein eigener PBS |
+
+### Direkt in MatBu
+
+MatBu verhält sich gegenüber Proxmox wie ein Proxmox Backup Server. Proxmox liest selbst und schickt von einer laufenden VM nur die Blöcke, die sich seit dem letzten Backup geändert haben (Dirty Bitmap). Nach einem Neustart der VM liest es die Festplatte einmal ganz, schickt aber weiterhin nur Neues. Ein Zwischenspeicher ist nirgends nötig.
+
+1. Den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Zugang gibt; dort einmal neu einspielen.
+2. **Objects → Ziel → Repository → Direkt von Proxmox sichern → Zugang erstellen.** Jeder Cluster und jeder einzelne Proxmox-Server braucht einen eigenen Zugang, damit sich gleiche VM-Nummern nicht vermischen. Aufbewahrung und zweite Kopie stehen im Zugang.
+3. Den angezeigten Befehl (`pvesm add pbs …`) auf einem Proxmox-Server als root ausführen. Er enthält Adresse, Token und Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter.
+4. In Proxmox unter **Datacenter → Backup** den neuen Storage `matbu-<Zugang>` wählen. Oder in MatBu einen Job mit Proxmox als Quelle und der Methode **Deduplizierend** anlegen; dann startet MatBu das Backup, und das API-Token braucht `VM.Backup` für die Gäste sowie `Datastore.AllocateSpace` und `Datastore.Audit` auf diesem Storage.
+
+Wiederhergestellt wird in Proxmox selbst: den Storage öffnen, unter **Backups** die Version wählen und **Wiederherstellen**. Einzelne Festplatten (Rohabbild) und die Konfiguration lassen sich auch im Datei-Explorer von MatBu herunterladen.
+
+Alte Versionen löscht MatBu, nicht Proxmox; der Befehl setzt dafür `keep-all=1`. Backups, die Proxmox selbst verschlüsselt (Schlüssel im Storage), nimmt MatBu nicht an, weil es ihren Inhalt nicht prüfen kann.
+
+Läuft auf dem Rechner bereits ein Proxmox Backup Server, ist Port 8007 belegt. Dann bekommt MatBu über `MATBU_PROXMOX_PORT` einen anderen, und im Compose steht außen wie innen dieselbe Nummer (z. B. `"8017:8017"`).
+
+Geprüft ist das mit dem Proxmox-Backup-Client und mit QEMU aus Proxmox gegen einen echten MatBu-Container, einschließlich bitgleicher Wiederherstellung. Eine VM mit 1 GiB kam beim ersten Mal mit 126 MB aus, nach 6 MiB leicht komprimierbarer Änderung mit unter 1 kB. Der Betrieb an einem vollständigen Proxmox-VE-Server steht noch aus; vor dem Produktiveinsatz deshalb einmal ein Backup **und** eine Wiederherstellung durchführen.
+
+### Über einen gemeinsamen Dump-Ordner
 
 MatBu startet den nativen `vzdump`-Snapshot auf Proxmox und nimmt die entstandene VMA-/LXC-Datei anschließend in den normalen, wiederaufnehmbaren Backup-Transfer auf. Das funktioniert auch über eine Secondary: Die Secondary verbindet sich ausgehend mit der Primary, startet `vzdump` in ihrem Netz und überträgt nur über diese bestehende Verbindung.
 
@@ -165,13 +244,14 @@ Als Benutzer wird die vollständige Token-ID wie `matbu@pve!backup`, als Passwor
 
 ## Backup-Methoden
 
+- **Deduplizierend (empfohlen):** gemeinsamer Blockspeicher je Ziel, jede Version vollständig, übertragen wird nur Neues; siehe [Deduplizierende Backups](#deduplizierende-backups).
 - **Full:** jedes Mal ein eigenständiges Archiv; einfach, aber höchster Speicher- und Transferbedarf.
 - **Forward Incremental:** vergleicht gegen den letzten Stand und überträgt nur neue SHA-256-Chunks.
 - **Differential:** vergleicht jeden Lauf gegen die feste Baseline; ein Restore benötigt logisch nur Baseline und gewünschten Stand.
 - **Reverse Incremental:** hält `current` als direkt lesbaren aktuellen Stand und versioniert ersetzte Chunks im Repository.
 - **Proxmox Native (PBS):** PVE schreibt VM-Disks blockbasiert und Container dateibasiert direkt in einen bereits in PVE konfigurierten PBS-Storage. MatBu orchestriert und protokolliert den Lauf, liegt aber nicht im Datenpfad.
 
-Alle blockbasierten Varianten verwenden 4, 8, 16 oder 32 MiB große Chunks, deduplizieren identische Inhalte und behalten Manifest, Parent, Baseline und Chain-Tiefe pro Snapshot. Bei Verbindungsabbruch bleiben geprüfte Chunks und Transfer-Checkpoints erhalten; der nächste Versuch setzt fehlende Daten fort. Unveränderte Dateien auf einem SMB-Ziel werden dort geprüft, ohne sie in den Cache zu kopieren; beim Schreiben liegt immer nur eine Datei im Cache.
+Forward Incremental, Differential und Reverse Incremental verwenden 4, 8, 16 oder 32 MiB große Chunks, deduplizieren identische Inhalte und behalten Manifest, Parent, Baseline und Chain-Tiefe pro Snapshot. Bei Verbindungsabbruch bleiben geprüfte Chunks und Transfer-Checkpoints erhalten; der nächste Versuch setzt fehlende Daten fort. Unveränderte Dateien auf einem SMB-Ziel werden dort geprüft, ohne sie in den Cache zu kopieren; beim Schreiben liegt immer nur eine Datei im Cache.
 
 ### Native PBS-Konfiguration
 
@@ -194,6 +274,8 @@ Die Quellgröße wird parallel zum Transfer ermittelt, sodass Lesen und Übertra
 Laufende Ausführungen lassen sich über den Abbrechen-Button in Liste, Dashboard und Detailseite stoppen (Administratoren und Operatoren; nicht für reine Benutzer-Rollen). Ein Abbruch ist grazil: der Lauf endet im Zustand **Abgebrochen** ohne automatischen Retry, Teilartefakte (Quell-Cache, Ziel-Checkpoint, Konsistenz-Lease) werden aufgeräumt, und ein auf einer Secondary laufendes Kommando wird über den Fortschritts-Kanal ebenfalls abgebrochen. Der Abbruchwunsch wird persistiert und überlebt einen Worker-Neustart.
 
 ## Transfer-Cache und Backpressure
+
+Dieser Abschnitt gilt für die älteren Methoden (Full, Incremental, Differential). Deduplizierende Backups brauchen keinen Transfer-Cache.
 
 Beim Gateway-Streaming baut die Secondary das Quellarchiv in einen lokalen Transfer-Cache (`<data>/transfer-cache`) und überträgt es parallel. Eine **Backpressure** drosselt den Archiv-Build, wenn der noch nicht übertragene Rückstand eine Schwelle übersteigt, und bereits übertragene Cache-Bereiche werden per Sparse-File-Hole-Punching physisch freigegeben. Dadurch bleibt der Cache-Bedarf der Secondary nahe am Rückstand statt bei der vollen Archivgröße.
 
@@ -303,7 +385,7 @@ Full-Jobs können optional Docker-Container nur während der lokalen Quellaufnah
 
 Bei einer neuen Development- oder Produktionsdatenbank lautet der initiale lokale Zugang `admin` / `admin`. Das Passwort kann später in der Benutzerverwaltung geändert werden. Anmeldeversuche sind auf fünf Versuche pro Minute und Quell-IP begrenzt. Sessions bleiben über Container-Neustarts erhalten, weil Datenbank und Data-Protection-Schlüssel im persistenten Volume liegen.
 
-Vor der Freigabe müssen mindestens ein erfolgreicher Backup- und Restore-Lauf pro tatsächlich eingesetztem Object-Typ durchgeführt werden. Für Proxmox VE und PBS benötigt dieser Test echte Testendpunkte und API-Token; reine Unit-Tests ersetzen diesen Infrastrukturtest nicht.
+Vor der Freigabe müssen mindestens ein erfolgreicher Backup- und Restore-Lauf pro tatsächlich eingesetztem Object-Typ durchgeführt werden. Für Proxmox VE (auch beim direkten Sichern in MatBu) und PBS benötigt dieser Test echte Testendpunkte und API-Token; reine Unit-Tests ersetzen diesen Infrastrukturtest nicht.
 
 ## Tests
 
