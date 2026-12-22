@@ -24,7 +24,8 @@ public abstract class FolderTreeSource(IReadOnlyList<string> selection, Snapshot
 {
     private const string OldMethodFolder = ".matbu";
 
-    public SnapshotSourceInfo Info => info;
+    /// <summary>Always with the real selection: what is not in it does not count as gone.</summary>
+    public SnapshotSourceInfo Info { get; } = info with { Selection = selection };
 
     /// <summary>Checks that the source is there; otherwise a <see cref="SnapshotSourceException"/>.</summary>
     protected abstract Task ConnectAsync(CancellationToken cancellationToken);

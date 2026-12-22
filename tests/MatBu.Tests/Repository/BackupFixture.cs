@@ -132,6 +132,7 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
 {
     private readonly Lock _gate = new();
     private long _inFlight;
+    private int _reads;
 
     public int Puts { get; private set; }
     public int PutChunks { get; private set; }
@@ -144,6 +145,8 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public Func<int, Task>? BeforePut { get; set; }
     public Func<Task>? BeforeMissing { get; set; }
     public Action? AfterCommit { get; set; }
+    /// <summary>Called with the number of the call.</summary>
+    public Action<int>? BeforeRead { get; set; }
     public bool? ParentIntact { get; set; }
     /// <summary>Blocks the repository pretends not to have.</summary>
     public HashSet<ChunkId> Lost { get; } = [];
@@ -201,6 +204,7 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public async Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
     {
         lock (_gate) Read.AddRange(ids);
+        BeforeRead?.Invoke(Interlocked.Increment(ref _reads));
         // As the engine does it: one missing block spoils the whole answer.
         if (ids.Where(Lost.Contains).ToList() is { Count: > 0 } lost) throw new RepositoryDamagedException("Ein Block fehlt.", lost);
         var chunks = await inner.ReadAsync(ids, cancellationToken);

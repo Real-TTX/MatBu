@@ -394,6 +394,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             if (LinuxFile.GetStatus(path)?.Permissions != permissions) TryDetail(() => LinuxFile.SetPermissions(path, permissions), RightsNote);
         }
         if (!isLink && entry.ExtendedAttributes is { Count: > 0 }) SetAttributes(isAccessList: true);
+        // A folder can pass an access list on to everything created in it, and that may allow more than the original did. A warning says that the attributes were not readable.
+        if (!isLink && entry is { Mode: not null, Warning: null }) RemoveInheritedAccess();
         if (LinuxFile.GetStatus(path)?.Modified != entry.Modified) TryDetail(() => LinuxFile.SetModified(path, entry.Modified), TimeNote);
 
         void SetAttributes(bool isAccessList)
@@ -403,6 +405,14 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             foreach (var (name, value) in entry.ExtendedAttributes!)
                 if (name.StartsWith(AccessListPrefix, StringComparison.Ordinal) == isAccessList && !(known?.TryGetValue(name, out var old) == true && old.AsSpan().SequenceEqual(value)))
                     TryDetail(() => LinuxFile.SetAttribute(path, name, value), AttributesNote);
+        }
+
+        void RemoveInheritedAccess()
+        {
+            Dictionary<string, byte[]>? known = null;
+            TryDetail(() => known = LinuxFile.GetAttributes(path), AttributesNote);
+            foreach (var name in known?.Keys.Where(name => name.StartsWith(AccessListPrefix, StringComparison.Ordinal) && entry.ExtendedAttributes?.ContainsKey(name) != true) ?? [])
+                TryDetail(() => LinuxFile.RemoveAttribute(path, name), RightsNote);
         }
     }
 

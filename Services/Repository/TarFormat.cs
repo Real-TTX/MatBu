@@ -96,6 +96,8 @@ public sealed class TarItemReader(Stream input)
                     continue;
                 default:
                     var item = CreateItem(type, size, pax, longName, longLink);
+                    // GNU: the list of the holes goes on in more headers before the data.
+                    for (var isLonger = type == 'S' && _block[482] != 0; isLonger; isLonger = _block[504] != 0) await FillAsync(_block, cancellationToken);
                     _rest = item.HasData ? item.Size : 0;
                     _padding = TarFormat.PaddingAfter(_rest);
                     return item;
@@ -117,8 +119,10 @@ public sealed class TarItemReader(Stream input)
     private TarItem CreateItem(char type, long size, Dictionary<string, byte[]> pax, byte[]? longName, byte[]? longLink)
     {
         var isUstar = _block.AsSpan(257, 6).SequenceEqual("ustar\0"u8);
-        var name = pax.GetValueOrDefault("path") ?? longName ?? Field(0, 100).ToArray();
-        if (isUstar && !pax.ContainsKey("path") && longName is null && Field(345, 155) is { Length: > 0 } prefix) name = [.. prefix, (byte)'/', .. name];
+        // For a file with holes "path" is a made-up name.
+        var givenName = pax.GetValueOrDefault("GNU.sparse.name") ?? pax.GetValueOrDefault("path") ?? longName;
+        var name = givenName ?? Field(0, 100).ToArray();
+        if (isUstar && givenName is null && Field(345, 155) is { Length: > 0 } prefix) name = [.. prefix, (byte)'/', .. name];
         var isText = TryText(name, out var text);
         TryText(pax.GetValueOrDefault("linkpath") ?? longLink ?? Field(157, 100).ToArray(), out var link);
         if (type is '\0' or '7') type = TarItem.File;
