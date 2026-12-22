@@ -1,0 +1,241 @@
+using MatBu.Data;
+using MatBu.Models;
+using MatBu.Services.Repository;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
+
+namespace MatBu.Api;
+
+/// <summary>
+/// Repositories between a Primary and its Secondaries (<c>/api/secondary/repository/v1</c> on the Primary, called with the token of a Secondary). <c>sessions/*</c>: a
+/// Secondary uses a repository the Primary has opened for it. <c>next</c> and <c>calls/*</c>: a Secondary that has a repository fetches what the Primary wants from it.
+/// </summary>
+public static class RepositoryApi
+{
+    // One MiB more than the largest body, so that what is too long is answered with an explanation and not with a broken line.
+    private static readonly RequestSizeLimitAttribute BodyLimit = new(RepositoryWire.MaximumBodyLength + 1024L * 1024);
+
+    public static void MapRepositoryApi(this IEndpointRouteBuilder app)
+    {
+        // From here on no Secondary can answer any more: nobody may wait for one, or stopping MatBu would take longer than Docker allows.
+        var relay = app.ServiceProvider.GetRequiredService<RepositoryRelay>();
+        app.ServiceProvider.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(relay.Dispose);
+        var api = app.MapGroup("/api/secondary/repository/v1");
+        api.MapGet("/sessions/{sessionId}", DescribeAsync);
+        api.MapPost("/sessions/{sessionId}/{operation}", InvokeAsync).WithMetadata(BodyLimit);
+        api.MapPost("/next", NextAsync);
+        api.MapPost("/calls/{callId}", AnswerAsync).WithMetadata(BodyLimit);
+        api.MapPost("/calls/{callId}/alive", Alive);
+    }
+
+    // ---- A Secondary uses a repository --------------------------------------------------------------------------------------------
+
+    private static Task DescribeAsync(HttpContext context, string sessionId, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime) =>
+        WithSessionAsync(context, sessionId, registry, store, lifetime, (session, guard) => WriteAsync(context, isError: false, RepositoryJson.ToBytes(session.Info), guard));
+
+    private static Task InvokeAsync(HttpContext context, string sessionId, string operation, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime) =>
+        WithSessionAsync(context, sessionId, registry, store, lifetime, async (session, guard) =>
+        {
+            if (!Guid.TryParse(context.Request.Headers[RepositoryHeaders.Request].FirstOrDefault(), out var requestId))
+            {
+                Refuse(context, StatusCodes.Status400BadRequest, RepositoryHeaders.Error);
+                return;
+            }
+            if (operation == RepositoryWire.Close)
+            {
+                await registry.ReleaseAsync(session.Id);
+                await WriteAsync(context, isError: false, default, guard);
+                return;
+            }
+            var (state, known, answer) = await session.InvokeAsync(requestId, operation, context.Request.Headers.ContainsKey(RepositoryHeaders.Repeat), context.Request.ContentLength, async token =>
+            {
+                // From here on the bytes have to move; the time the request waited for memory does not count.
+                guard.Moved();
+                return await RepositoryWire.ReceiveAsync(context.Request.Body, context.Request.ContentLength, guard.Moved, token);
+            }, guard.Token);
+            guard.Moved();
+            switch (state)
+            {
+                case OperationState.Finished:
+                    await WriteAsync(context, answer.IsError, answer.Body, guard);
+                    if (known is not null) session.Delivered(known);
+                    break;
+                case OperationState.Pending:
+                    Refuse(context, StatusCodes.Status202Accepted, RepositoryHeaders.Pending);
+                    await context.Response.WriteAsJsonAsync(new { pending = true }, guard.Token);
+                    break;
+                case OperationState.Unknown:
+                    Refuse(context, StatusCodes.Status409Conflict, RepositoryHeaders.Unknown);
+                    break;
+                default:
+                    Busy(context);
+                    break;
+            }
+        });
+
+    private static async Task WithSessionAsync(HttpContext context, string sessionId, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime, Func<RegisteredSession, StallGuard, Task> action)
+    {
+        if (Authenticate(context, store) is not { } instance) return;
+        if (registry.Find(sessionId) is not { } session)
+        {
+            Refuse(context, StatusCodes.Status404NotFound, RepositoryHeaders.Lost);
+            return;
+        }
+        if (session.InstanceId != instance.Id)
+        {
+            Refuse(context, StatusCodes.Status403Forbidden, RepositoryHeaders.Error);
+            return;
+        }
+        session.Enter();
+        try { await GuardAsync(context, registry.Options, lifetime, guard => action(session, guard)); }
+        finally { session.Leave(); }
+    }
+
+    // ---- A Secondary has a repository ----------------------------------------------------------------------------------------------
+
+    private static async Task NextAsync(HttpContext context, RepositoryRelay relay, PersistentStore store, IHostApplicationLifetime lifetime)
+    {
+        if (Authenticate(context, store) is not { } instance) return;
+        var host = context.Request.Headers[RepositoryHeaders.Host].FirstOrDefault() ?? "";
+        context.Response.Headers[RepositoryHeaders.Primary] = relay.StartId;
+        await GuardAsync(context, relay.Options, lifetime, async guard =>
+        {
+            var call = await relay.NextAsync(instance.Id, host, guard.Token);
+            if (call is null)
+            {
+                Refuse(context, StatusCodes.Status204NoContent, RepositoryHeaders.Ok);
+                return;
+            }
+            var isDelivered = false;
+            try
+            {
+                guard.Moved();
+                context.Response.Headers[RepositoryHeaders.Call] = call.Id;
+                context.Response.Headers[RepositoryHeaders.Session] = call.Session.Id;
+                context.Response.Headers[RepositoryHeaders.Operation] = call.Operation;
+                await WriteAsync(context, isError: false, call.Body, guard, () => relay.Delivering(call));
+                isDelivered = true;
+            }
+            finally
+            {
+                if (!isDelivered) relay.DeliveryFailed(call);
+            }
+        });
+    }
+
+    private static async Task AnswerAsync(HttpContext context, string callId, RepositoryRelay relay, PersistentStore store, IHostApplicationLifetime lifetime)
+    {
+        var host = context.Request.Headers[RepositoryHeaders.Host].FirstOrDefault() ?? "";
+        if (FindCall(context, callId, host, relay, store) is not { } call) return;
+        await GuardAsync(context, relay.Options, lifetime, async guard =>
+        {
+            relay.Touch(call, host);
+            var room = await relay.Answers.TryReserveAsync(context.Request.ContentLength ?? RepositoryWire.MaximumBodyLength, relay.Options.AnswerWithin, guard.Token);
+            if (room is null)
+            {
+                Busy(context);
+                return;
+            }
+            try
+            {
+                guard.Moved();
+                var body = await RepositoryWire.ReceiveAsync(context.Request.Body, context.Request.ContentLength, () =>
+                {
+                    guard.Moved();
+                    relay.Touch(call);
+                }, guard.Token);
+                if (!relay.Answer(call, host, context.Request.Headers[RepositoryHeaders.Status].FirstOrDefault() == RepositoryHeaders.Error, body, room))
+                {
+                    NotWaiting(context, callId, call.Session.InstanceId, host, relay);
+                    return;
+                }
+                // It belongs to the one who waits for the answer now.
+                room = null;
+                await WriteAsync(context, isError: false, default, guard);
+            }
+            finally { room?.Dispose(); }
+        });
+    }
+
+    private static void Alive(HttpContext context, string callId, RepositoryRelay relay, PersistentStore store)
+    {
+        var host = context.Request.Headers[RepositoryHeaders.Host].FirstOrDefault() ?? "";
+        if (FindCall(context, callId, host, relay, store) is not { } call) return;
+        relay.Touch(call, host);
+        Refuse(context, StatusCodes.Status200OK, RepositoryHeaders.Ok);
+    }
+
+    private static RelayCall? FindCall(HttpContext context, string callId, string host, RepositoryRelay relay, PersistentStore store)
+    {
+        if (Authenticate(context, store) is not { } instance) return null;
+        var call = relay.Find(callId);
+        if (call is null) NotWaiting(context, callId, instance.Id, host, relay);
+        else if (call.Session.InstanceId != instance.Id)
+        {
+            Refuse(context, StatusCodes.Status403Forbidden, RepositoryHeaders.Error);
+            return null;
+        }
+        return call;
+    }
+
+    /// <summary>Nobody waits for this answer (any more), except when it has already arrived and only the Secondary does not know that.</summary>
+    private static void NotWaiting(HttpContext context, string callId, long instanceId, string host, RepositoryRelay relay)
+    {
+        if (relay.HasOpened(callId, instanceId, host)) Refuse(context, StatusCodes.Status200OK, RepositoryHeaders.Ok);
+        else Refuse(context, StatusCodes.Status410Gone, RepositoryHeaders.Lost);
+    }
+
+    // ---- Helpers ------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>The gate in Program.cs also lets a signed-in person through; only a Secondary may come here.</summary>
+    private static MatBuInstance? Authenticate(HttpContext context, PersistentStore store)
+    {
+        var instance = store.FindSecondary(context.Request.Headers[RepositoryHeaders.Token].FirstOrDefault());
+        if (instance is null) Refuse(context, StatusCodes.Status401Unauthorized, RepositoryHeaders.Error);
+        return instance;
+    }
+
+    /// <summary>
+    /// A slow line may take its time, one that is dead may not: the lower limits of Kestrel (240 bytes a second) are switched off, and a request ends when
+    /// nothing has moved for a while. A MatBu that is being stopped does not wait for held requests; the Secondary asks again.
+    /// </summary>
+    private static async Task GuardAsync(HttpContext context, RepositoryConnectionOptions options, IHostApplicationLifetime lifetime, Func<StallGuard, Task> action)
+    {
+        if (context.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } request) request.MinDataRate = null;
+        if (context.Features.Get<IHttpMinResponseDataRateFeature>() is { } response) response.MinDataRate = null;
+        using var guard = new StallGuard(options.StallTimeout, context.RequestAborted, lifetime.ApplicationStopping);
+        try { await action(guard); }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or InvalidDataException)
+        {
+            // Too late for an answer: only a broken line tells the other side that this one is incomplete.
+            if (context.RequestAborted.IsCancellationRequested || context.Response.HasStarted) context.Abort();
+            else if (exception is InvalidDataException || exception is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }) Refuse(context, StatusCodes.Status413PayloadTooLarge, RepositoryHeaders.Error);
+            else Busy(context);
+        }
+    }
+
+    private static void Refuse(HttpContext context, int statusCode, string state)
+    {
+        context.Response.StatusCode = statusCode;
+        context.Response.Headers[RepositoryHeaders.Status] = state;
+    }
+
+    private static void Busy(HttpContext context)
+    {
+        Refuse(context, StatusCodes.Status503ServiceUnavailable, RepositoryHeaders.Busy);
+        context.Response.Headers.RetryAfter = "5";
+    }
+
+    private static async Task WriteAsync(HttpContext context, bool isError, ReadOnlyMemory<byte> body, StallGuard guard, Action? moved = null)
+    {
+        Refuse(context, StatusCodes.Status200OK, isError ? RepositoryHeaders.Error : RepositoryHeaders.Ok);
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentLength = body.Length;
+        await RepositoryWire.SendAsync(context.Response.Body, body, () =>
+        {
+            guard.Moved();
+            moved?.Invoke();
+        }, guard.Token);
+        await context.Response.CompleteAsync();
+    }
+}
