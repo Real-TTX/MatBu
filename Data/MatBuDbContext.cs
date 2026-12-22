@@ -22,6 +22,8 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
     public DbSet<BackupChunk> BackupChunks => Set<BackupChunk>();
     public DbSet<TransferChunk> TransferChunks => Set<TransferChunk>();
     public DbSet<NotificationDelivery> NotificationDeliveries => Set<NotificationDelivery>();
+    public DbSet<RepositoryRecord> Repositories => Set<RepositoryRecord>();
+    public DbSet<ProxmoxAccess> ProxmoxAccesses => Set<ProxmoxAccess>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -42,6 +44,10 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
         modelBuilder.Entity<BackupChunk>().ToTable("BackupChunk");
         modelBuilder.Entity<TransferChunk>().ToTable("TransferChunk");
         modelBuilder.Entity<NotificationDelivery>().ToTable("NotificationDelivery");
+        modelBuilder.Entity<RepositoryRecord>().ToTable("Repository");
+        modelBuilder.Entity<ProxmoxAccess>().ToTable("ProxmoxAccess");
+        modelBuilder.Entity<RepositoryRecord>().HasIndex(x => x.ObjectId).IsUnique();
+        modelBuilder.Entity<ProxmoxAccess>().HasIndex(x => x.Name).IsUnique();
         modelBuilder.Entity<BackupObject>().Property(x => x.Kind).HasConversion<string>();
         modelBuilder.Entity<BackupObject>().Property(x => x.Direction).HasConversion<string>();
         modelBuilder.Entity<BackupObject>().Property(x => x.Status).HasConversion<string>();

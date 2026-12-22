@@ -13,6 +13,8 @@ public static class BackupMethodPolicy
         BackupMethod.Differential => "Differential",
         BackupMethod.ReverseIncremental => "Reverse Incremental",
         BackupMethod.ProxmoxNative => "Proxmox Native (PBS)",
-        _ => "Full"
+        BackupMethod.Deduplicated => "Deduplizierend",
+        BackupMethod.Full => "Full",
+        _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Unbekannte Backup-Methode.")
     };
 }

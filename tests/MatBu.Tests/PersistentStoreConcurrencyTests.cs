@@ -183,6 +183,46 @@ public sealed class PersistentStoreConcurrencyTests
         }
     }
 
+    [Fact]
+    public void AnOlderDatabaseIsCopiedOnceBeforeItsTablesChange()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "matbu-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var previous = Environment.GetEnvironmentVariable("MATBU_DATA_PATH");
+        Environment.SetEnvironmentVariable("MATBU_DATA_PATH", null);
+        try
+        {
+            var environment = new TestHostEnvironment(directory);
+            new PersistentStore(environment).Update(data => data.Tasks.Add(new BackupTask { Id = 77, Name = "Alt", Method = BackupMethod.ReverseIncremental }));
+            SqliteConnection.ClearAllPools();
+            var file = Assert.Single(Directory.GetFiles(directory, "*.db", SearchOption.AllDirectories));
+            using (var connection = new SqliteConnection("Data Source=" + file))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; DROP TABLE Repository; DROP TABLE ProxmoxAccess;";
+                command.ExecuteNonQuery();
+            }
+            SqliteConnection.ClearAllPools();
+
+            for (var start = 0; start < 2; start++)
+            {
+                var data = new PersistentStore(environment).Read();
+                var task = Assert.Single(data.Tasks, item => item.Id == 77);
+                Assert.Equal((1, false, BackupMethod.ReverseIncremental), (task.KeepAtLeast, task.RetentionHold, task.Method));
+                Assert.Empty(data.Repositories);
+                Assert.Empty(data.ProxmoxAccesses);
+                Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(file)!, "db-backups"), "*.db"));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("MATBU_DATA_PATH", previous);
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private sealed class TestHostEnvironment(string contentRootPath) : IHostEnvironment
     {
         public string EnvironmentName { get; set; } = "Test";

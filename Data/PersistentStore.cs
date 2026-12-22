@@ -40,6 +40,7 @@ public sealed class PersistentStore
         using var initializationLock = AcquireProcessLock();
         using var db = new MatBuDbContext(_options);
         db.Database.EnsureCreated();
+        KeepCopyBeforeChange(db, Path.Combine(directory, "db-backups"));
         // Migrate the short-lived AUTOINCREMENT sequence implementation without
         // losing its high-water mark, then keep only one durable sequence row.
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS GlobalIdSequence (Id INTEGER NOT NULL CONSTRAINT PK_GlobalIdSequence PRIMARY KEY AUTOINCREMENT)");
@@ -153,6 +154,18 @@ public sealed class PersistentStore
         try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN CreateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
         try { db.Database.ExecuteSqlRaw("ALTER TABLE SmbCredential ADD COLUMN UpdateUserId INTEGER NOT NULL DEFAULT 0"); } catch (SqliteException) { }
         db.Database.ExecuteSqlRaw("UPDATE SmbCredential SET CreateDate = UpdateDate WHERE CreateDate = ''");
+        // Deduplicated backups (22.12.2026).
+        AddColumn(db, "BackupTask", "KeepAtLeast INTEGER NOT NULL DEFAULT 1");
+        AddColumn(db, "BackupTask", "RetentionHold INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "BackupTask", "CopyTargetId INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "BackupTask", "CopyRetention TEXT NOT NULL DEFAULT ''");
+        AddColumn(db, "TransferJob", "WarningCount INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "MatBuInstance", "Version TEXT NOT NULL DEFAULT ''");
+        AddColumn(db, "MatBuInstance", "Capabilities TEXT NOT NULL DEFAULT ''");
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS Repository (Id INTEGER NOT NULL CONSTRAINT PK_Repository PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, RepositoryId TEXT NOT NULL, State TEXT NOT NULL, Message TEXT NOT NULL, StoredBytes INTEGER NOT NULL, VersionBytes INTEGER NOT NULL, VersionCount INTEGER NOT NULL, DamagedVersions INTEGER NOT NULL, DamagedPacks INTEGER NOT NULL, UncheckedPacks INTEGER NOT NULL, FreeBytes INTEGER NOT NULL, TotalBytes INTEGER NOT NULL, LastCleanupDate TEXT NULL, LastCheckDate TEXT NULL, LastCareDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_Repository_ObjectId ON Repository (ObjectId)");
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS ProxmoxAccess (Id INTEGER NOT NULL CONSTRAINT PK_ProxmoxAccess PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Name TEXT NOT NULL, TokenId TEXT NOT NULL, SecretHash TEXT NOT NULL, Enabled INTEGER NOT NULL, Retention TEXT NOT NULL, KeepAtLeast INTEGER NOT NULL, CopyTargetId INTEGER NOT NULL, CopyRetention TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_ProxmoxAccess_Name ON ProxmoxAccess (Name)");
         if (!db.Users.Any()) ImportOrSeed(db);
         if (!db.Instances.Any())
         {
@@ -163,6 +176,29 @@ public sealed class PersistentStore
         BackfillTaskTokens(db);
         BackfillLegacyJobRoutes(db);
         DisableLegacySeedTasks(db);
+    }
+
+    private static void AddColumn(MatBuDbContext db, string table, string definition)
+    {
+        var name = definition[..definition.IndexOf(' ')];
+        if (HasColumn(db, table, name)) return;
+#pragma warning disable EF1003 // names and types from this file, never input
+        db.Database.ExecuteSqlRaw("ALTER TABLE " + table + " ADD COLUMN " + definition);
+#pragma warning restore EF1003
+    }
+
+    private static bool HasColumn(MatBuDbContext db, string table, string column) =>
+        db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM pragma_table_info({0}) WHERE name = {1}", table, column).AsEnumerable().First() > 0;
+
+    /// <summary>
+    /// A copy of the database before its tables change for a new version of MatBu: with it the older version works again. The last three are kept.
+    /// </summary>
+    private static void KeepCopyBeforeChange(MatBuDbContext db, string folder)
+    {
+        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast")) return;
+        Directory.CreateDirectory(folder);
+        db.Database.ExecuteSqlRaw("VACUUM INTO {0}", Path.Combine(folder, $"matbu-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.db"));
+        foreach (var old in Directory.EnumerateFiles(folder, "matbu-*.db").OrderDescending(StringComparer.Ordinal).Skip(3)) File.Delete(old);
     }
 
     /// <summary>All tables. For a screen or a one-off question; code that runs often asks with <see cref="Query"/> or for a single row.</summary>
@@ -190,7 +226,9 @@ public sealed class PersistentStore
                 BackupFileChunks = tables.Load<BackupFileChunk>(),
                 BackupChunks = tables.Load<BackupChunk>(),
                 TransferChunks = tables.Load<TransferChunk>(),
-                NotificationDeliveries = tables.Load<NotificationDelivery>()
+                NotificationDeliveries = tables.Load<NotificationDelivery>(),
+                Repositories = tables.Load<RepositoryRecord>(),
+                ProxmoxAccesses = tables.Load<ProxmoxAccess>()
             };
         }
     }
@@ -240,7 +278,9 @@ public sealed class PersistentStore
                 TransferJobs = db.TransferJobs.AsNoTracking().ToList(),
                 BackupSnapshots = db.BackupSnapshots.AsNoTracking().ToList(),
                 JobLabels = db.JobLabels.AsNoTracking().ToList(),
-                BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList()
+                BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList(),
+                Repositories = db.Repositories.AsNoTracking().ToList(),
+                ProxmoxAccesses = db.ProxmoxAccesses.AsNoTracking().ToList()
             };
         }
     }

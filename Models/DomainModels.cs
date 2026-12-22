@@ -22,9 +22,12 @@ public enum SecondaryCommandKind
     ExportIncrementalSnapshot,
     ApplyRetention,
     BrowseSource,
-    CreateProxmoxNativeBackup
+    CreateProxmoxNativeBackup,
+    CreateRepositorySnapshot,
+    RestoreRepositorySnapshot,
+    ConfigureProxmoxReceiver
 }
-public enum BackupMethod { Full, ForwardIncremental, Differential, ReverseIncremental, ProxmoxNative }
+public enum BackupMethod { Full, ForwardIncremental, Differential, ReverseIncremental, ProxmoxNative, Deduplicated }
 public enum BackupCompression { None, Fast, Balanced, Maximum }
 public enum BackupConsistencyMode { None, DockerPause, DockerExec }
 
@@ -62,6 +65,9 @@ public sealed class MatBuInstance : AuditedEntity
     public InstanceStatus Status { get; set; } = InstanceStatus.Unknown;
     public DateTimeOffset? LastSeenDate { get; set; }
     public string LastMessage { get; set; } = "";
+    /// <summary>What a Secondary said about itself at its last poll; empty for one that is older than this information.</summary>
+    public string Version { get; set; } = "";
+    public string Capabilities { get; set; } = "";
 }
 
 public sealed class SmbCredential : AuditedEntity
@@ -116,6 +122,8 @@ public sealed class TransferJob : AuditedEntity
     public string ResolvedDestination { get; set; } = "";
     public string ArchiveSha256 { get; set; } = "";
     public bool RetentionExpired { get; set; }
+    /// <summary>Files or folders the run could not save as they are; the protocol of the run names them.</summary>
+    public long WarningCount { get; set; }
     public string Error { get; set; } = "";
     public bool CancelRequested { get; set; }
 }
@@ -165,6 +173,14 @@ public sealed class BackupTask : AuditedEntity
     public int ChunkSizeMiB { get; set; } = 8;
     public string Schedule { get; set; } = "Täglich · 02:00";
     public string Retention { get; set; } = "30 Tage";
+    /// <summary>Deduplicated: so many versions stay, however old they are.</summary>
+    public int KeepAtLeast { get; set; } = 1;
+    /// <summary>Deduplicated: a source lost a large part of its files, so nothing is deleted until somebody has looked.</summary>
+    public bool RetentionHold { get; set; }
+    /// <summary>Deduplicated: every version also goes to the repository of this object (0 = no second copy).</summary>
+    public long CopyTargetId { get; set; }
+    /// <summary>How long the second copy keeps versions; empty = like <see cref="Retention"/>.</summary>
+    public string CopyRetention { get; set; } = "";
     public int MaxRetryAttempts { get; set; } = 5;
     public int RetryDelayMinutes { get; set; } = 2;
     public bool Enabled { get; set; } = true;
@@ -294,6 +310,8 @@ public sealed class AppData
     private List<BackupChunk>? _backupChunks;
     private List<TransferChunk>? _transferChunks;
     private List<NotificationDelivery>? _notificationDeliveries;
+    private List<RepositoryRecord>? _repositories;
+    private List<ProxmoxAccess>? _proxmoxAccesses;
 
     public AppData() { }
     internal AppData(Data.IAppTables tables) => _tables = tables;
@@ -315,6 +333,8 @@ public sealed class AppData
     public List<BackupChunk> BackupChunks { get => Get(ref _backupChunks); set => Set(ref _backupChunks, value); }
     public List<TransferChunk> TransferChunks { get => Get(ref _transferChunks); set => Set(ref _transferChunks, value); }
     public List<NotificationDelivery> NotificationDeliveries { get => Get(ref _notificationDeliveries); set => Set(ref _notificationDeliveries, value); }
+    public List<RepositoryRecord> Repositories { get => Get(ref _repositories); set => Set(ref _repositories, value); }
+    public List<ProxmoxAccess> ProxmoxAccesses { get => Get(ref _proxmoxAccesses); set => Set(ref _proxmoxAccesses, value); }
 
     private List<T> Get<T>(ref List<T>? list) where T : class => list ??= _tables?.Load<T>() ?? [];
 
@@ -327,4 +347,46 @@ public sealed class AppData
         loaded.Clear();
         loaded.AddRange(rows);
     }
+}
+
+/// <summary>What MatBu knows about the repository in a target object, for lists and warnings; the repository itself is the truth.</summary>
+public sealed class RepositoryRecord : AuditedEntity
+{
+    public long ObjectId { get; set; }
+    public string RepositoryId { get; set; } = "";
+    /// <summary>"Ok", "Fehler" or "Beschädigt".</summary>
+    public string State { get; set; } = "Ok";
+    public string Message { get; set; } = "";
+    public long StoredBytes { get; set; }
+    /// <summary>The sum of the sizes of all versions, as if each had been copied completely.</summary>
+    public long VersionBytes { get; set; }
+    public long VersionCount { get; set; }
+    public long DamagedVersions { get; set; }
+    public long DamagedPacks { get; set; }
+    public long UncheckedPacks { get; set; }
+    public long FreeBytes { get; set; }
+    public long TotalBytes { get; set; }
+    public DateTimeOffset? LastCleanupDate { get; set; }
+    public DateTimeOffset? LastCheckDate { get; set; }
+    /// <summary>The last time the keeper went through everything (retention, cleanup, check).</summary>
+    public DateTimeOffset? LastCareDate { get; set; }
+}
+
+/// <summary>
+/// One Proxmox cluster that backs up straight into the repository of a target object: a name ("datastore" for Proxmox) and a token of its own, so that
+/// VM 100 of two clusters are never taken for the same one.
+/// </summary>
+public sealed class ProxmoxAccess : AuditedEntity
+{
+    /// <summary>The target object whose repository it writes into.</summary>
+    public long ObjectId { get; set; }
+    public string Name { get; set; } = "";
+    public string TokenId { get; set; } = "";
+    /// <summary>The token itself is shown once and not kept.</summary>
+    public string SecretHash { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+    public string Retention { get; set; } = "30 Tage";
+    public int KeepAtLeast { get; set; } = 3;
+    public long CopyTargetId { get; set; }
+    public string CopyRetention { get; set; } = "";
 }
