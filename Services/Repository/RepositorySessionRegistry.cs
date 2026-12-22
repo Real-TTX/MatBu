@@ -158,6 +158,8 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
                 var body = await receive(cancellationToken);
                 operation = Start(requestId, name, body, ref room);
             }
+            // Whoever sends it waits a moment and sends it again; meanwhile what is running gives its memory back.
+            catch (OutOfMemoryException) { return (OperationState.Busy, null, default); }
             finally { room?.Dispose(); }
             if (operation is null) return (OperationState.Busy, null, default);
         }

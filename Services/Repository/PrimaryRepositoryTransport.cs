@@ -16,6 +16,8 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
 
     /// <summary>A smaller request is simply sent again; the Primary recognises it by its id.</summary>
     private const int AskFirstLength = 64 * 1024;
+    /// <summary>So often an operation may end with an unexpected error of the Primary until that error counts.</summary>
+    private const int MaximumFailures = 4;
 
     private readonly PrimaryRepositoryConnection _primary;
     private readonly string _sessionId;
@@ -55,6 +57,7 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
         var delay = _options.FirstRetryDelay;
         // The Primary has the request, or may have it: ask for the answer without sending everything again.
         var isSent = false;
+        var failures = 0;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -84,6 +87,9 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
                         // Our earlier attempt never arrived completely. This is no progress, so the patience does not start anew.
                         isSent = false;
                         continue;
+                    // Something went wrong over there that has nothing to do with this request, or it will go wrong every time.
+                    case HttpStatusCode.InternalServerError when ++failures < MaximumFailures:
+                        throw new PrimaryUnavailableException("HTTP 500");
                     default:
                         throw Refused(response);
                 }

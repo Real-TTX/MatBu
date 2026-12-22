@@ -4,7 +4,7 @@ namespace MatBu.Services.Repository;
 public sealed record SnapshotBuilderLimits
 {
     /// <summary>For blocks on their way to the repository and the buffer files are read into.</summary>
-    public long MemoryBytes { get; init; } = 48L * 1024 * 1024;
+    public long MemoryBytes { get; init; } = MemoryShare.Of(48L * 1024 * 1024);
     /// <summary>Batches of blocks that are sent at the same time.</summary>
     public int Senders { get; init; } = 4;
     /// <summary>So many blocks of a file stand in its entry; a longer file has them in lists.</summary>

@@ -356,10 +356,18 @@ public sealed record RepositoryConnectionOptions
     /// <summary>So many calls a Secondary fetches at the same time while it has a session.</summary>
     public int Pollers { get; init; } = 6;
     /// <summary>Memory for requests on their way to a Secondary and, apart from them, for answers on their way back; together 48 MiB.</summary>
-    public long RelayRequestBytes { get; init; } = 32L * 1024 * 1024;
-    public long RelayAnswerBytes { get; init; } = 16L * 1024 * 1024;
+    public long RelayRequestBytes { get; init; } = MemoryShare.Of(32L * 1024 * 1024);
+    public long RelayAnswerBytes { get; init; } = MemoryShare.Of(16L * 1024 * 1024);
     /// <summary>Memory for requests to repositories of the Primary itself.</summary>
-    public long RequestBytes { get; init; } = 48L * 1024 * 1024;
+    public long RequestBytes { get; init; } = MemoryShare.Of(48L * 1024 * 1024);
     /// <summary>Memory for answers that were not fetched yet.</summary>
-    public long AnswerBytes { get; init; } = 48L * 1024 * 1024;
+    public long AnswerBytes { get; init; } = MemoryShare.Of(48L * 1024 * 1024);
+}
+
+/// <summary>Buffers are smaller where there is little memory: in a container with a limit, or on a small NAS.</summary>
+internal static class MemoryShare
+{
+    private const long Least = 16L * 1024 * 1024;
+
+    public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 8));
 }

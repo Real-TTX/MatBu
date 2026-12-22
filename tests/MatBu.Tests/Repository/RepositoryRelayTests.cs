@@ -579,6 +579,17 @@ public sealed class RepositoryRelayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_request_there_is_no_memory_for_is_sent_again_later()
+    {
+        await using var site = StartSite();
+        await using var session = await OpenRelayedAsync(SessionPurpose.Backup, run: "run-1");
+        var registered = _primary.Registry.Find(_primary.Registry.Register(session, SiteA))!;
+        var (state, operation, _) = await registered.InvokeAsync(Guid.NewGuid(), RepositoryWire.Put, isRepeat: false, 1000, _ => throw new OutOfMemoryException(), default);
+        Assert.Equal((OperationState.Busy, null), (state, operation));
+        Assert.Equal(0, _primary.Relay.BufferedBytes);
+    }
+
+    [Fact]
     public async Task Many_reads_and_writes_at_once_do_not_block_each_other()
     {
         await using var site = StartSite();
