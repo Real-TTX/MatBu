@@ -75,7 +75,10 @@ public sealed class RepositoryWireTests
         var listed = Assert.Single(await manager.ListSnapshotsAsync("task/a", default));
         Assert.Equal(("vor dem Umzug „alt“", true), (listed.Notes, listed.Protected));
 
-        Assert.Equal(await direct.GetStatusAsync(default), await manager.GetStatusAsync(default));
+        var state = await manager.GetStatusAsync(default);
+        Assert.True(state.FreeBytes > 0);
+        // Others write to the same disk between the two questions.
+        Assert.Equal((await direct.GetStatusAsync(default)) with { FreeBytes = state.FreeBytes }, state);
         Assert.Equal(1, await manager.DeleteSnapshotsAsync([second.Id], default));
         Assert.Equal([second.Id], await manager.ListDeletedSnapshotsAsync(default));
         var result = await manager.MaintainAsync(new MaintenanceRequest { Retention = new Dictionary<string, RetentionRule> { ["task/a"] = new(30, 1) { Hold = true } }, Cleanup = true, CheckPart = 1 }, default);
