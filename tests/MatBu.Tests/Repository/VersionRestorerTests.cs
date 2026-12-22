@@ -1,6 +1,9 @@
 using System.Formats.Tar;
 using System.Text;
+using MatBu.Models;
+using MatBu.Services;
 using MatBu.Services.Repository;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MatBu.Tests.Repository;
 
@@ -366,6 +369,42 @@ public class VersionRestorerTests
         Assert.Equal("still here", Encoding.UTF8.GetString(fixture.ReadRestored("unread")));
     }
 
+    private static RestoreRunner Runner(BackupFixture fixture) =>
+        new(null!, new VersionRestorer(NullLogger<VersionRestorer>.Instance), new DockerVolumes(NullLogger<DockerVolumes>.Instance), null!, fixture.State) { KeepAlive = TimeSpan.FromMilliseconds(40) };
+
+    [Fact]
+    public async Task ARestoreThatOnlyComparesKeepsItsSession()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.BackupAsync(new MemorySource().Add("a", Text("a")));
+        await using var session = new TestSession(await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Snapshot.Id }, CancellationToken.None));
+        Directory.CreateDirectory(fixture.Restored);
+        var order = new RestoreOrder { SnapshotId = version.Snapshot.Id, Target = new GatewayTargetRequest(1, ObjectKind.LocalFolder, fixture.Restored, null, null), FolderName = "zurück" };
+        // Nothing is asked of the repository for a while.
+        var report = await Runner(fixture).RunAsync(order, session, new DirectProgress<RestoreProgress>(_ => Thread.Sleep(500)), CancellationToken.None);
+        Assert.Equal((1, 0), (report.Files, report.ErrorCount));
+        Assert.True(session.KeepAlives > 0);
+    }
+
+    [Fact]
+    public async Task ReadingBackALongFileIsProgressAsWell()
+    {
+        const int size = 9_000_000;
+        await using var fixture = await BackupFixture.CreateAsync();
+        await using var share = new SmbTestShare(isReal: false);
+        var version = await fixture.BackupAsync(new MemorySource().Add("long", size, () => new NoiseStream(size, 1)));
+        var entry = await fixture.EntryAsync(version.Snapshot.Id, "long");
+        foreach (var target in new IRestoreTarget[] { new LocalRestoreTarget(fixture.Restored), new SmbRestoreTarget(share.Smb, share.Location, "zurück", share.Credential) })
+        {
+            var positions = new List<long>();
+            ((IRestoreTargetDetails)target).Advanced = (_, position) => positions.Add(position);
+            await using (target) Assert.False(await fixture.ReadAsync(version.Snapshot.Id, (_, reader) => target.WriteFileAsync(entry, reader, CancellationToken.None)));
+            Assert.Equal(positions.Order(), positions);
+            Assert.Equal(entry.Content.Count, positions.Count(position => position > size / 2));
+            Assert.Equal(size, positions[^1]);
+        }
+    }
+
     [Fact]
     public async Task ALostSessionEndsTheRestore()
     {
@@ -376,7 +415,7 @@ public class VersionRestorerTests
         await Assert.ThrowsAsync<RepositorySessionLostException>(() => fixture.ReadAsync(version.Snapshot.Id, async (snapshot, reader) =>
         {
             await using var target = new FailingTarget(new LocalRestoreTarget(fixture.Restored), 10, () => new RepositorySessionLostException("Sitzung verloren"));
-            return await new VersionRestorer(Microsoft.Extensions.Logging.Abstractions.NullLogger<VersionRestorer>.Instance).RunAsync(snapshot, reader, [], target, null, CancellationToken.None);
+            return await new VersionRestorer(NullLogger<VersionRestorer>.Instance).RunAsync(snapshot, reader, [], target, null, CancellationToken.None);
         }));
     }
 

@@ -81,10 +81,11 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
         }
 
         var partial = $"{path}.{Guid.NewGuid().ToString("N")[..8]}.partial";
+        var (writing, readingBack) = RestoreContent.InHalves(entry.Size, advanced);
         try
         {
-            await WriteAsync(partial, entry, reader, advanced, cancellationToken);
-            if (!await RestoreContent.IsSameAsync(entry, reader, new PieceReader(this, partial, entry.Size).ReadAsync, null, cancellationToken)) throw new IOException("Die Datei kam nicht so auf der Freigabe an, wie sie geschrieben wurde");
+            await WriteAsync(partial, entry, reader, writing, cancellationToken);
+            if (!await RestoreContent.IsSameAsync(entry, reader, new PieceReader(this, partial, entry.Size).ReadAsync, readingBack, cancellationToken)) throw new IOException("Die Datei kam nicht so auf der Freigabe an, wie sie geschrieben wurde");
             await AskAsync(() => smb.FinishTargetAsync(location, partial, path, entry.Modified, Attributes(entry), credential, cancellationToken));
             return false;
         }

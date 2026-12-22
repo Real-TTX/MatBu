@@ -30,7 +30,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
 
     /// <summary>
     /// <paramref name="selection"/>: paths as they stand in the version, empty = everything. The folders above a selected path are restored as well (only
-    /// themselves). While files are being compared the repository may hear nothing for a long time: whoever opened the session keeps it alive.
+    /// themselves). While files are being compared the repository may hear nothing for a long time: <see cref="RestoreRunner"/> keeps the session alive.
     /// </summary>
     public async Task<RestoreReport> RunAsync(SnapshotDocument snapshot, RepositoryReader reader, IReadOnlyList<string> selection, IRestoreTarget target, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
     {

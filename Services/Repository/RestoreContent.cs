@@ -31,6 +31,10 @@ public static class RestoreContent
         }
     }
 
+    /// <summary>The progress of a file that is written and then read back to be compared. Both take a similar time, so each is one half of the way.</summary>
+    public static (Action<long>? Writing, Action<long>? ReadingBack) InHalves(long size, Action<long>? advanced) =>
+        advanced is null ? (null, null) : (position => advanced(position / 2), position => advanced((size + position) / 2));
+
     /// <summary>Whether a file of the right size already has exactly the content of the entry. Stops at the first difference.</summary>
     public static async Task<bool> IsSameAsync(ManifestEntry entry, RepositoryReader reader, ReadPiece read, Action<long>? advanced, CancellationToken cancellationToken)
     {

@@ -20,6 +20,9 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
 {
     private readonly MetadataCache _cache = new(Path.Combine(dataPath, "source-state", "restore-metadata"));
 
+    /// <summary>The longest silence in a session: comparing what is there already may take hours in which nothing is asked for.</summary>
+    public TimeSpan KeepAlive { get; init; } = TimeSpan.FromSeconds(60);
+
     public async Task<RestoreReport> RunLocalAsync(RestoreOrder order, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
     {
         var repository = order.Repository ?? throw new InvalidOperationException("Der Auftrag nennt kein Repository.");
@@ -34,9 +37,10 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
 
     public async Task<RestoreReport> RunAsync(RestoreOrder order, IRepositorySession session, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
     {
-        var snapshot = await session.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
+        await using var watched = new WatchedSession(session, KeepAlive);
+        var snapshot = await watched.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
         if (snapshot.Kind != SnapshotDocument.FilesKind) throw new RepositoryException("Eine VM oder ein Container wird in Proxmox wiederhergestellt; dort steht MatBu als Storage.");
-        var reader = CreateReader(session);
+        var reader = CreateReader(watched);
 
         async Task<RestoreReport> WriteAsync(IRestoreTarget target)
         {

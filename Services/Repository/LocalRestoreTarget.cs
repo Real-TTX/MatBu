@@ -163,6 +163,7 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
         }
 
         var partial = PartialOf(path);
+        var (writing, readingBack) = RestoreContent.InHalves(entry.Size, advanced);
         try
         {
             var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.Read, BufferSize = 0, Options = FileOptions.Asynchronous };
@@ -171,11 +172,11 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             await using (var output = new FileStream(partial, options))
             {
                 var handle = output.SafeFileHandle;
-                await RestoreContent.WriteAsync(entry, reader, existing is null ? null : (ReadExisting, length), (offset, content, token) => RandomAccess.WriteAsync(handle, content, offset, token), advanced, cancellationToken);
+                await RestoreContent.WriteAsync(entry, reader, existing is null ? null : (ReadExisting, length), (offset, content, token) => RandomAccess.WriteAsync(handle, content, offset, token), writing, cancellationToken);
                 RandomAccess.SetLength(handle, entry.Size);
                 output.Flush(flushToDisk: true);
                 PosixFile.DropFromCache(handle);
-                if (!await RestoreContent.IsSameAsync(entry, reader, (offset, buffer, token) => ReadAsync(handle, offset, buffer, token), null, cancellationToken))
+                if (!await RestoreContent.IsSameAsync(entry, reader, (offset, buffer, token) => ReadAsync(handle, offset, buffer, token), readingBack, cancellationToken))
                     throw new IOException("Die Datei kam nicht so am Ziel an, wie sie geschrieben wurde");
             }
             if (_isLinux) ApplyDetails(partial, entry);
