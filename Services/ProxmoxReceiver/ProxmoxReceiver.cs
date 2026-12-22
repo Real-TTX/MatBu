@@ -218,7 +218,7 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
         {
             await (session is null ? api.HandleAsync(request) : session.HandleAsync(request));
         }
-        catch (Exception) when (http.RequestAborted.IsCancellationRequested) { }
+        catch (Exception) when (http.RequestAborted.IsCancellationRequested || request.IsCutOff || session is { IsLeft: true }) { }
         catch (Exception exception)
         {
             var (status, message) = Describe(exception, session);
@@ -271,7 +271,7 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
             if (_app is not { } app) return;
             await _stopping!.CancelAsync();
             await _housekeeping;
-            _bridge!.Close("MatBu wird beendet.");
+            _bridge!.Close("MatBu wurde während der Sicherung beendet.");
             await _api!.WaitForSessionsAsync(TimeSpan.FromSeconds(10));
             try { await app.StopAsync(cancellationToken); }
             finally

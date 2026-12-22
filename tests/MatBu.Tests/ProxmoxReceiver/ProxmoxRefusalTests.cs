@@ -318,7 +318,7 @@ public sealed class ProxmoxRefusalTests
         await Task.WhenAny(sending);
         await client.DisposeAsync();
         await Task.WhenAll(sending.Select(task => task.ContinueWith(_ => { })));
-        Assert.NotNull((await fixture.NextReportAsync()).Error);
+        Assert.Equal("Der Proxmox-Host hat die Verbindung beendet, bevor die Sicherung fertig war.", (await fixture.NextReportAsync()).Error);
         await fixture.WaitForEndAsync();
         await (await fixture.BackupAsync()).DisposeAsync();
     }

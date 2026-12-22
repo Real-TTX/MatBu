@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace MatBu.Services.ProxmoxReceiver;
@@ -28,6 +29,18 @@ internal sealed partial class ReceiverRequest(HttpContext context)
 
     public HttpContext Context => context;
     public CancellationToken Aborted => context.RequestAborted;
+    /// <summary>The connection ended while the body was read. <see cref="Aborted"/> says so too, but often a moment later.</summary>
+    public bool IsCutOff { get; private set; }
+
+    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        try { return await context.Request.Body.ReadAsync(buffer, cancellationToken); }
+        catch (Exception ex) when (ex is IOException and not Microsoft.AspNetCore.Http.BadHttpRequestException or ConnectionAbortedException)
+        {
+            IsCutOff = true;
+            throw;
+        }
+    }
 
     /// <summary>Reads the parameters in the body. Not for requests whose body is a block.</summary>
     public async Task ReadBodyParametersAsync()
@@ -54,7 +67,7 @@ internal sealed partial class ReceiverRequest(HttpContext context)
     {
         using var output = new MemoryStream();
         var buffer = new byte[16 * 1024];
-        for (int read; (read = await context.Request.Body.ReadAsync(buffer, Aborted)) > 0;)
+        for (int read; (read = await ReadAsync(buffer, Aborted)) > 0;)
         {
             if (output.Length + read > maximumLength) throw new ReceiverException("Die Anfrage ist zu groß.", status: StatusCodes.Status413PayloadTooLarge);
             output.Write(buffer, 0, read);

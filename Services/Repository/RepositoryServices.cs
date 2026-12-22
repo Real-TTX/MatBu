@@ -22,7 +22,7 @@ public static class RepositoryServices
         services.AddSingleton(provider => new RestoreRunner(provider.GetRequiredService<RepositoryHost>(), provider.GetRequiredService<VersionRestorer>(), provider.GetRequiredService<DockerVolumes>(), provider.GetRequiredService<SmbClientService>(), dataPath));
         services.AddSingleton<RepositoryRestoreService>();
         services.AddSingleton<ProxmoxRuns>();
-        services.AddSingleton<ReceiverReports>();
+        services.AddSingleton(provider => new ReceiverReports(provider, provider.GetRequiredService<IHttpClientFactory>(), dataPath, provider.GetRequiredService<ILogger<ReceiverReports>>()));
         services.AddSingleton(provider => new ProxmoxReceiverHost(provider.GetRequiredService<RepositoryHost>(), provider.GetRequiredService<PersistentStore>(), provider.GetRequiredService<ReceiverReports>(), provider.GetRequiredService<ILoggerFactory>(), dataPath, NameOf(provider.GetRequiredService<PersistentStore>())) { Port = proxmoxPort });
         services.AddSingleton<ProxmoxAccessWorker>();
         return services;
