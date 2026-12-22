@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 
 namespace MatBu.Tests.Engine;
 
-/// <summary>Plays the Docker engine on a unix socket as far as MatBu reads a volume: a container with the volume, and the archive of its content.</summary>
+/// <summary>Plays the Docker engine on a unix socket as far as MatBu reads a volume (a container with the volume, and the archive of its content) or restores to one.</summary>
 internal sealed class FakeDocker : IAsyncDisposable
 {
     private readonly WebApplication _app;
@@ -15,6 +15,10 @@ internal sealed class FakeDocker : IAsyncDisposable
     private readonly string _socket;
 
     private FakeDocker(WebApplication app, string socket) { _app = app; _socket = socket; }
+
+    public string Version { get; set; } = "28.5.1";
+    /// <summary>The archive that was sent to be unpacked in the volume.</summary>
+    public byte[] Unpacked { get; private set; } = [];
 
     /// <param name="files">The content of the volume "daten".</param>
     public static async Task<FakeDocker> StartAsync(SortedDictionary<string, byte[]> files)
@@ -37,8 +41,15 @@ internal sealed class FakeDocker : IAsyncDisposable
             foreach (var (path, content) in files)
                 await writer.WriteEntryAsync(new GnuTarEntry(TarEntryType.RegularFile, "source/" + path) { DataStream = new MemoryStream(content) });
         });
-        await app.StartAsync();
         var docker = new FakeDocker(app, socket);
+        app.MapGet("/v1.41/version", () => Results.Json(new { docker.Version }));
+        app.MapPut("/v1.41/containers/c1/archive", async (HttpContext context) =>
+        {
+            using var content = new MemoryStream();
+            await context.Request.Body.CopyToAsync(content);
+            docker.Unpacked = content.ToArray();
+        });
+        await app.StartAsync();
         Environment.SetEnvironmentVariable("DOCKER_SOCKET_PATH", socket);
         return docker;
     }

@@ -25,6 +25,18 @@ public sealed class DockerVolumes(ILogger<DockerVolumes> logger)
         return true;
     }
 
+    /// <summary>
+    /// Whether the engine unpacks symbolic links that lead out of the volume. Before 29.7 it stops at the first one, and everything behind it in the archive is missing.
+    /// </summary>
+    public async Task<bool> TakesLinksOutAsync(CancellationToken cancellationToken)
+    {
+        using var client = ArchiveService.CreateDockerClient();
+        using var answer = await client.GetAsync($"{Api}/version", cancellationToken);
+        await EnsureSuccessAsync(answer, cancellationToken);
+        var version = (await answer.Content.ReadFromJsonAsync<EngineVersion>(cancellationToken))?.Version ?? "";
+        return Version.TryParse(version.Split('-', '+')[0], out var number) && number >= new Version(29, 7);
+    }
+
     /// <summary>A shell in a container with the volume (read only) below /source; it runs one command after the other.</summary>
     internal async Task<VolumeShell> OpenShellAsync(string volume, CancellationToken cancellationToken)
     {
@@ -146,6 +158,7 @@ public sealed class DockerVolumes(ILogger<DockerVolumes> logger)
     }
 
     private sealed record CreatedContainer(string Id);
+    private sealed record EngineVersion(string Version);
     private sealed record DockerError(string Message);
 
     /// <summary>The body of a request that is written while it is sent.</summary>

@@ -3,6 +3,7 @@ using System.Text;
 using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.Repository;
+using MatBu.Tests.Engine;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MatBu.Tests.Repository;
@@ -416,7 +417,7 @@ public class VersionRestorerTests
         Assert.Equal("still here", Encoding.UTF8.GetString(fixture.ReadRestored("unread")));
     }
 
-    private static RestoreRunner Runner(BackupFixture fixture) =>
+    internal static RestoreRunner Runner(BackupFixture fixture) =>
         new(null!, new VersionRestorer(NullLogger<VersionRestorer>.Instance), new DockerVolumes(NullLogger<DockerVolumes>.Instance), null!, fixture.State) { KeepAlive = TimeSpan.FromMilliseconds(40) };
 
     [Fact]
@@ -431,6 +432,27 @@ public class VersionRestorerTests
         var report = await Runner(fixture).RunAsync(order, session, new DirectProgress<RestoreProgress>(_ => Thread.Sleep(500)), CancellationToken.None);
         Assert.Equal((1, 0), (report.Files, report.ErrorCount));
         Assert.True(session.KeepAlives > 0);
+    }
+
+    [Theory]
+    [InlineData("20.10.24+dfsg1", false)]
+    [InlineData("29.6.2", false)]
+    [InlineData("29.7.0-rc.1", true)]
+    public async Task ALinkOutOfADockerVolumeCostsOnlyItself(string engine, bool takesLinksOut)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        ManifestEntry Link(string path, string target) => Entry(path, EntryType.SymbolicLink, target);
+        var version = await fixture.CommitAsync(
+            (Link("absolute", "/etc/hosts"), null), (Entry("app", EntryType.Folder), null), (Link("out", "../../config"), null), (Link("top", "../beside"), null), (Entry("z"), Text("z")),
+            (Link("app/inside", "../z"), null), (Link("app/out", "./x/../../../../config"), null), (Entry("app/y"), Text("y")));
+        await using var docker = await FakeDocker.StartAsync([]);
+        docker.Version = engine;
+        await using var session = await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Id }, CancellationToken.None);
+        var order = new RestoreOrder { SnapshotId = version.Id, Target = new GatewayTargetRequest(1, ObjectKind.DockerVolume, "daten", null, null), FolderName = "zurück" };
+        var report = await Runner(fixture).RunAsync(order, session, null, CancellationToken.None);
+        Assert.Equal(takesLinksOut ? [] : ["app/out", "out"], report.Errors.Select(PathOf).Order(StringComparer.Ordinal));
+        var expected = new[] { "absolute", "app/", "out", "top", "z", "app/inside", "app/out", "app/y", "app/" }.Where(name => takesLinksOut || !name.EndsWith("out")).Select(name => "zurück/" + name);
+        Assert.Equal(expected, (await ReadAllAsync(new MemoryStream(docker.Unpacked))).Select(item => item.Item.Name));
     }
 
     [Fact]
