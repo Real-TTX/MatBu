@@ -30,6 +30,7 @@ public sealed partial class BackupTaskExecutor(
     RepositoryCare repositoryCare,
     ProxmoxService proxmox,
     ProxmoxRuns proxmoxRuns,
+    TransferSettingsStore transferSettings,
     ILogger<BackupTaskExecutor> logger)
 {
     public async Task ExecuteAsync(BackupTask task, CancellationToken cancellationToken)

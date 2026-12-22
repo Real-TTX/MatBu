@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using MatBu.Data;
@@ -11,6 +12,13 @@ public sealed partial class BackupTaskExecutor
 {
     // A run that stored this much has got further: its attempts start again, so a long first backup over a slow line never runs out of them.
     private const long ProgressThatCounts = 64L * 1024 * 1024;
+
+    /// <summary>The runs that were left behind in a call into their source, by group.</summary>
+    private readonly ConcurrentDictionary<string, Task> _hanging = [];
+    /// <summary>Instead of the setting, which begins at two minutes; used only by tests.</summary>
+    internal TimeSpan? StallWindow { get; set; }
+    /// <summary>How long a run that was cancelled gets to end; tests shorten it.</summary>
+    internal TimeSpan CancelPatience { get; set; } = TimeSpan.FromMinutes(1);
 
     private async Task ExecuteDeduplicatedAsync(
         BackupTask task,
@@ -54,7 +62,7 @@ public sealed partial class BackupTaskExecutor
         if (sourceInstance.Role == InstanceRole.Primary)
         {
             await using var session = await repositories.OpenAsync(target, SessionOf(order), cancellationToken);
-            result = await snapshotRunner.RunAsync(order, session, new JobProgress(store, job.Id), cancellationToken);
+            result = await RunSnapshotHereAsync(order, session, new JobProgress(store, job.Id), cancellationToken);
         }
         else if (sourceInstance.Id == targetInstance.Id)
         {
@@ -112,6 +120,39 @@ public sealed partial class BackupTaskExecutor
         if (command.State != "Completed")
             throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary konnte die Quelle nicht sichern." : command.Error);
         return RepositoryJson.FromBytes<SnapshotRunResult>(System.Text.Encoding.UTF8.GetBytes(command.ResultJson));
+    }
+
+    /// <summary>
+    /// A frozen mount holds its caller in the kernel, and no cancellation ends that. Such a run is left behind: the job ends with a message and makes room for the
+    /// others, and a next run of the same group waits until this one is gone, because both would write the same state.
+    /// </summary>
+    private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, CancellationToken cancellationToken)
+    {
+        if (_hanging.TryGetValue(order.Group, out var earlier) && !earlier.IsCompleted)
+            throw new IOException("Der vorige Lauf hängt noch in einem Zugriff auf die Quelle fest. Sobald sie wieder antwortet oder MatBu neu gestartet wurde, geht es weiter.");
+        var window = StallWindow ?? TimeSpan.FromSeconds(transferSettings.Read().SecondaryBuildStallSeconds);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = stop.Token;
+        var running = Task.Run(() => snapshotRunner.RunAsync(order, session, progress, token), CancellationToken.None);
+        var isStalled = false;
+        while (await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)) != running && !cancellationToken.IsCancellationRequested && !isStalled)
+            isStalled = progress.IsSilentFor(window);
+        if (!running.IsCompleted)
+        {
+            stop.Cancel();
+            if (await Task.WhenAny(running, Task.Delay(CancelPatience, CancellationToken.None)) != running)
+            {
+                _hanging[order.Group] = running;
+                logger.LogWarning("The run of {Group} hangs in its source and is left behind", order.Group);
+                _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "The run of {Group} that was left behind has ended", order.Group), TaskScheduler.Default);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new IOException(Reason());
+            }
+        }
+        try { return await running; }
+        catch (OperationCanceledException) when (isStalled && !cancellationToken.IsCancellationRequested) { throw new IOException(Reason()); }
+
+        string Reason() => $"Seit {window.TotalMinutes:0} Minuten kommen keine Daten mehr{(string.IsNullOrEmpty(progress.Current) ? "" : $" (zuletzt: {progress.Current})")}. Ist die Quelle noch erreichbar?";
     }
 
     private void RecordVersion(BackupTask task, TransferJob job, SnapshotRunResult result)
@@ -190,12 +231,24 @@ public sealed partial class BackupTaskExecutor
         private long _done;
         private long _read;
         private long _sent;
+        private long _movedAt = Stopwatch.GetTimestamp();
+        private SnapshotProgress? _last;
+
+        /// <summary>The path the run is at; empty once the source has been read completely.</summary>
+        public string? Current { get { lock (_gate) return _last?.Current; } }
+
+        /// <summary>The source gives nothing any more. After its end the repository may take its time to finish the version.</summary>
+        public bool IsSilentFor(TimeSpan window)
+        {
+            lock (_gate) return _last?.Current != "" && Stopwatch.GetElapsedTime(_movedAt) >= window;
+        }
 
         public void Report(SnapshotProgress value)
         {
             lock (_gate)
             {
                 var now = Stopwatch.GetTimestamp();
+                if (value != _last) (_last, _movedAt) = (value, now);
                 var elapsed = _reported == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(_reported, now);
                 if (_reported != 0 && elapsed < TimeSpan.FromSeconds(1)) return;
                 var seconds = Math.Max(0.001, elapsed.TotalSeconds);
