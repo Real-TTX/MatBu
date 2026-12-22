@@ -148,6 +148,7 @@ Backup-Methode **Deduplizierend (empfohlen)** im Job. Quelle kann ein Ordner, ei
 - **Ein Speicher je Ziel:** Alle Jobs eines Ziels teilen sich das Repository unter `MatBu/repository/`. Gleicher Inhalt liegt dort einmal, egal aus welcher Datei, Version, VM oder von welchem Standort er kommt. Umbenannte und verschobene Dateien werden nicht noch einmal übertragen; bei einer geänderten Datei nur die geänderten Stellen.
 - **Jede Version ist vollständig.** Es gibt keine Kette aus Voll- und Teilsicherungen; jede Version lässt sich einzeln löschen.
 - **Kein Zwischenspeichern:** Gelesen, verglichen, gepackt und übertragen wird im Strom. Weder die Primary noch die Secondary braucht Platz für eine Kopie der Quelle.
+- **Wenig Arbeitsspeicher:** MatBu richtet sich nach dem, was der Container bekommt. Ein Testlauf mit 2,5 GB, darunter 15.000 kleine Dateien, lief auch mit 192 MB je Container fehlerfrei durch; ohne Grenze belegte die Primary höchstens rund 420 MB, die Secondary rund 260 MB.
 - **Unterbrechungen:** Blöcke, die schon am Ziel liegen, gehen kein zweites Mal über die Leitung. Eine Version erscheint erst, wenn alle ihre Blöcke geschrieben und zurückgelesen sind.
 - **Dateien, die sich nicht lesen lassen,** brechen den Lauf nicht ab. Er endet mit Hinweisen, und der letzte lesbare Stand der Datei bleibt erhalten.
 - **Verschwindet ein großer Teil der Quelle,** etwa weil eine Festplatte nicht eingehängt ist, hält MatBu die alten Versionen fest, bis jemand das auf der Seite des Repositorys bestätigt.

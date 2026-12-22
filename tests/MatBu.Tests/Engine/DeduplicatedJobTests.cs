@@ -115,6 +115,51 @@ public sealed class DeduplicatedJobTests
     }
 
     [Fact]
+    public async Task The_explorer_says_which_folders_could_not_be_read()
+    {
+        using var rig = CreateRig();
+        Fill(rig.Source);
+        TransferJob job;
+        using (Forbid(Path.Combine(rig.Source, "bilder"))) job = await rig.RunSuccessfullyAsync();
+
+        var top = await rig.Get<RepositoryRestoreService>().BrowseAsync(job, "", CancellationToken.None);
+        Assert.Contains("fehlt in dieser Version", Assert.Single(top, entry => entry.Name == "bilder").Note);
+        Assert.Null(Assert.Single(top, entry => entry.Name == "groß").Note);
+    }
+
+    /// <summary>Nobody can list the folder until the result is disposed.</summary>
+    private static Forbidden Forbid(string folder) => new(folder);
+
+    private sealed class Forbidden : IDisposable
+    {
+        private readonly DirectoryInfo _folder;
+
+        public Forbidden(string folder)
+        {
+            _folder = new DirectoryInfo(folder);
+            if (OperatingSystem.IsWindows()) Change(_folder, isForbidden: true);
+            else _folder.UnixFileMode = UnixFileMode.None;
+        }
+
+        public void Dispose()
+        {
+            if (OperatingSystem.IsWindows()) Change(_folder, isForbidden: false);
+            else _folder.UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        private static void Change(DirectoryInfo folder, bool isForbidden)
+        {
+            var security = folder.GetAccessControl();
+            var rule = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+                System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+            if (isForbidden) security.AddAccessRule(rule);
+            else security.RemoveAccessRule(rule);
+            folder.SetAccessControl(security);
+        }
+    }
+
+    [Fact]
     public async Task ASecondaryThatIsRestartedGoesOnWithTheSameRun()
     {
         using var rig = new SecondaryRig(BackupMethod.Deduplicated, targetInstance: 1);
