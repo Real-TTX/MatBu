@@ -75,11 +75,9 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
     {
         var final = Resolve(path);
-        if (File.Exists(final))
-        {
-            if (await HashAsync(path, cancellationToken) is { } present && present.Hash == hash) return;
-            await MoveAsync(path, replacedTo, cancellationToken);
-        }
+        // Only what lies directly in the repository may create its folder: a share that is not mounted leaves an empty one, and nothing must be written beside it.
+        if (path.Contains('/') && !Directory.Exists(_root)) throw new IOException($"Der Ordner '{_root}' ist nicht da. Ist der Datenträger oder die Freigabe eingehängt?");
+        if (await HasContentAsync(path, hash, cancellationToken)) return;
 
         var partialPath = $"{Incoming}/{Guid.NewGuid():N}.partial";
         var partial = Resolve(partialPath);
@@ -104,6 +102,16 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
                 throw new IOException($"Die Datei '{path}' kam nicht so am Ziel an, wie sie geschrieben wurde.");
             var folder = Path.GetDirectoryName(final)!;
             Directory.CreateDirectory(folder);
+            // Something else has this name: damaged, or just written by someone else. It goes only now that its replacement is complete.
+            if (File.Exists(final))
+            {
+                if (await HasContentAsync(path, hash, cancellationToken))
+                {
+                    File.Delete(partial);
+                    return;
+                }
+                await MoveAsync(path, replacedTo, cancellationToken);
+            }
             File.Move(partial, final, overwrite: false);
             PosixFile.FlushFolder(folder);
         }
@@ -112,6 +120,14 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
             try { File.Delete(partial); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             throw;
         }
+    }
+
+    /// <summary>A file that cannot be read does not have it: it is replaced like a damaged one.</summary>
+    private async Task<bool> HasContentAsync(string path, ChunkId hash, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(Resolve(path))) return false;
+        try { return await HashAsync(path, cancellationToken) is { } present && present.Hash == hash; }
+        catch (IOException) { return false; }
     }
 
     public Task<bool> MoveAsync(string from, string to, CancellationToken cancellationToken)

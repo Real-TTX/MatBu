@@ -44,13 +44,10 @@ public sealed partial class RepositoryEngine
             if (messages.Count == 0) _index.SetMetaTime("last-cleanup", Now);
         }
         if (request.CheckPart > 0) (checkedPacks, damaged) = await CheckPacksAsync(request.CheckPart, cancellationToken);
-        // Also when nothing new was found: a later backup may have brought back what a damaged version was missing.
-        if (damaged > 0 || _index.Snapshots().Any(item => item.State != SnapshotState.Ok))
-        {
-            await _exclusive.WaitAsync(cancellationToken);
-            try { await RefreshSnapshotStatesAsync(cancellationToken); }
-            finally { _exclusive.Release(); }
-        }
+        // Also when nothing new was found: a restore may have met the damage before, or a later backup may have brought back what a damaged version was missing.
+        await _exclusive.WaitAsync(cancellationToken);
+        try { await RefreshSnapshotStatesAsync(cancellationToken); }
+        finally { _exclusive.Release(); }
 
         return new MaintenanceResult
         {
@@ -337,6 +334,13 @@ public sealed partial class RepositoryEngine
             messages.Add(ex.Message);
             return (0, 0);
         }
+        catch (RepositoryDamagedException ex)
+        {
+            // The pack is marked now and will be left out; what was rewritten before it is done.
+            _logger.LogError("Packs of repository {Repository} were not written anew: {Message}", Location, ex.Message);
+            await RefreshSnapshotStatesAsync(cancellationToken);
+            return (0, 0);
+        }
         finally { _exclusive.Release(); }
     }
 
@@ -357,7 +361,14 @@ public sealed partial class RepositoryEngine
         foreach (var pack in unit)
         {
             if (!live.TryGetValue(pack.No, out var needed)) continue;
-            var (_, entries) = await ReadPackTableAsync(pack.Path, pack.Size, cancellationToken);
+            IReadOnlyList<PackEntry> entries;
+            try { entries = (await ReadPackTableAsync(pack.Path, pack.Size, cancellationToken)).Entries; }
+            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
+            {
+                await EnsurePresentAsync(cancellationToken);
+                MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
+                throw new RepositoryDamagedException(ex.Message);
+            }
             for (var slot = 0; slot < entries.Count; slot++)
             {
                 if (slot >= needed.Slots.Length || !needed.Slots[slot] || builder.Find(entries[slot].Id) is not null) continue;
@@ -365,7 +376,7 @@ public sealed partial class RepositoryEngine
                 var record = new byte[PackFormat.RecordHeaderLength + entry.StoredLength];
                 await ReadPackAsync(pack, entry.Offset, record, entry.Id, cancellationToken);
                 var chunk = new StoredChunk(entry.Id, pack.Kind, entry.Encoding, entry.RawLength, record.AsMemory(PackFormat.RecordHeaderLength));
-                try { ChunkCodec.Decode(chunk); }
+                try { ChunkCodec.Verify(chunk); }
                 catch (InvalidDataException ex)
                 {
                     MarkPack(pack, PackState.Damaged);
@@ -396,19 +407,22 @@ public sealed partial class RepositoryEngine
 
     /// <summary>
     /// Reads packs again and compares them with their name. Every pack was already read back when it was written, but that answer may have come from the memory
-    /// of the NAS: new packs are therefore checked a second time after half a day, the others in turn.
+    /// of the NAS: new packs are therefore checked a second time after half a day, the others in turn. Damaged ones are always read again: it may have been the way
+    /// to them, or the memory of the NAS.
     /// </summary>
     private async Task<(int Checked, int Damaged)> CheckPacksAsync(int part, CancellationToken cancellationToken)
     {
         var packs = _index.Packs.Where(pack => pack.State == PackState.Ok).ToList();
         var fresh = packs.Where(pack => pack.Checks == 0 && (part == 1 || Now - pack.WrittenUtc > TimeSpan.FromHours(12))).ToList();
-        var others = packs.Where(pack => pack.Checks > 0).OrderBy(pack => pack.CheckedUtc).Take(part == 1 ? int.MaxValue : (packs.Count + part - 1) / part);
+        var others = packs.Where(pack => pack.Checks > 0).OrderBy(pack => pack.CheckedUtc).Take(part == 1 ? int.MaxValue : (packs.Count + part - 1) / part).ToList();
         int count = 0, damaged = 0;
-        foreach (var pack in fresh.Concat(others))
+        foreach (var pack in _index.Packs.Where(pack => pack.State == PackState.Damaged).ToList().Concat(fresh).Concat(others))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            (long Length, ChunkId Hash)? actual = null;
-            await RetryAsync(async () => actual = await _storage.HashAsync(pack.Path, cancellationToken), cancellationToken);
+            (long Length, ChunkId Hash)? actual;
+            var wasDamaged = pack.State == PackState.Damaged;
+            try { actual = await ReadPackFileAsync(() => _storage.HashAsync(pack.Path, cancellationToken), pack.State, cancellationToken); }
+            catch (InvalidDataException) { actual = (-1, default); }
             // Cleaned up while this was running.
             if (_index.FindPack(pack.No) is null) continue;
             if (actual is null) await EnsurePresentAsync(cancellationToken);
@@ -416,8 +430,10 @@ public sealed partial class RepositoryEngine
             if (actual is { } found && found.Hash == pack.Id && found.Length == pack.Size)
             {
                 _index.SetPackChecked(pack.No, Now);
+                if (wasDamaged) lock (_gate) _index.SetPackState(pack.No, PackState.Ok);
                 continue;
             }
+            if (wasDamaged && actual is not null) continue;
             damaged++;
             MarkPack(pack, actual is null ? PackState.Missing : PackState.Damaged);
         }

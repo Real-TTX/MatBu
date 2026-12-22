@@ -244,7 +244,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         var today = Today;
         foreach (var chunk in chunks)
         {
-            if (verify) ChunkCodec.Decode(chunk);
+            if (verify) ChunkCodec.Verify(chunk);
             await WaitForRoomAsync(cancellationToken);
             lock (_gate)
             {
@@ -400,15 +400,22 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         foreach (var pack in wanted.GroupBy(item => item.Pack.No))
         {
             var items = pack.OrderBy(item => item.Location.Offset).ToList();
+            var isOneByOne = false;
             for (var start = 0; start < items.Count;)
             {
                 // Neighbours are read in one go.
                 var end = start;
                 var from = items[start].Location.Offset;
                 var to = End(items[start].Location);
-                while (end + 1 < items.Count && items[end + 1].Location.Offset - to <= 64 * 1024 && End(items[end + 1].Location) - from <= 2 * ReadAnswerLimit) to = Math.Max(to, End(items[++end].Location));
+                while (!isOneByOne && end + 1 < items.Count && items[end + 1].Location.Offset - to <= 64 * 1024 && End(items[end + 1].Location) - from <= 2 * ReadAnswerLimit) to = Math.Max(to, End(items[++end].Location));
                 var buffer = new byte[to - from];
-                await ReadPackAsync(items[start].Pack, from, buffer, items[start].Id, cancellationToken);
+                try { await ReadPackAsync(items[start].Pack, from, buffer, items[start].Id, cancellationToken); }
+                catch (RepositoryDamagedException) when (end > start)
+                {
+                    // Which of them it is, and whether it is one of them at all and not a gap between them.
+                    isOneByOne = true;
+                    continue;
+                }
                 for (; start <= end; start++)
                 {
                     var (position, id, location, packInfo) = items[start];
@@ -437,14 +444,35 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     private async Task ReadPackAsync(PackInfo pack, long offset, Memory<byte> buffer, ChunkId id, CancellationToken cancellationToken)
     {
-        try { await RetryAsync(() => _storage.ReadRangeAsync(pack.Path, offset, buffer, cancellationToken), cancellationToken); }
-        catch (Exception ex) when (ex is FileNotFoundException or EndOfStreamException)
+        try { await ReadPackFileAsync(async () => { await _storage.ReadRangeAsync(pack.Path, offset, buffer, cancellationToken); return true; }, pack.State, cancellationToken); }
+        catch (Exception ex) when (ex is FileNotFoundException or EndOfStreamException or InvalidDataException)
         {
             if (_index.FindPack(pack.No) is null) throw new PackReplacedException();
             // Everything looks missing when the share is not mounted; that is no damage.
             await EnsurePresentAsync(cancellationToken);
             MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
             throw new RepositoryDamagedException($"Der Block {id} fehlt im Repository: {ex.Message}", [id]);
+        }
+    }
+
+    /// <summary>
+    /// Reads from the file of a pack. A target that does not answer is waited for. When it does answer and still this one file cannot be read (a bad sector), an
+    /// <see cref="InvalidDataException"/> says so after about a minute: only the pack is damaged, and neither a restore nor a check may end because of it.
+    /// </summary>
+    private async Task<T> ReadPackFileAsync<T>(Func<Task<T>> read, PackState state, CancellationToken cancellationToken)
+    {
+        var delay = _options.FirstRetryDelay;
+        for (var left = state == PackState.Ok ? 5 : 0; ; left--)
+        {
+            try { return await read(); }
+            catch (Exception ex) when (_storage.IsTransient(ex) && !cancellationToken.IsCancellationRequested)
+            {
+                await RetryAsync(() => EnsurePresentAsync(cancellationToken), cancellationToken);
+                if (left == 0) throw new InvalidDataException($"Die Blockdatei lässt sich nicht lesen ({ex.Message})", ex);
+                _logger.LogWarning("A pack of repository {Repository} cannot be read, next try in {Delay}: {Message}", Location, delay, ex.Message);
+                await Task.Delay(delay, _options.Clock, cancellationToken);
+                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(30).Ticks));
+            }
         }
     }
 

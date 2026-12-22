@@ -36,7 +36,8 @@ public class RepositoryModel : AppPageModel
     public bool HasFailed => View.Record?.State == "Fehler";
     public IReadOnlyList<string> RetentionChoices => BackupTaskLogic.RetentionChoices;
     /// <summary>The address Proxmox reaches this MatBu at. That of a Secondary is not known here.</summary>
-    public string Server => View.Instance.Role == InstanceRole.Primary ? Request.Host.Host : "<Adresse von " + View.Instance.Name + ">";
+    public bool IsOnPrimary => View.Instance.Role == InstanceRole.Primary;
+    public string Server => IsOnPrimary ? Request.Host.Host : "<Adresse von " + View.Instance.Name + ">";
 
     public ActionBarModel Actions => new(
     [

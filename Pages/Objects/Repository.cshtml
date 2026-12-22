@@ -160,7 +160,7 @@ else if (view.Groups.Count > 0)
                             <div class="mat-accordion__body mat-stack">
                                 <pre class="mat-code" id="@commandId"><code>@row.CommandFor(Model.Server, secret)</code></pre>
                                 <div class="mat-row"><button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#@commandId"><icon name="copy" /><span>Befehl kopieren</span></button></div>
-                                <p class="mat-hint">Danach in Proxmox unter „Datacenter → Backup“ den Storage „@row.StorageName“ wählen, oder hier einen Job mit Proxmox als Quelle anlegen. Der Port @access.ReceiverPort muss von Proxmox aus erreichbar sein.</p>
+                                <p class="mat-hint">Danach in Proxmox unter „Datacenter → Backup“ den Storage „@row.StorageName“ wählen, oder hier einen Job mit Proxmox als Quelle anlegen. Der Port @access.ReceiverPort muss von Proxmox aus erreichbar sein@(Model.IsOnPrimary ? ", im Compose also unter „ports“ stehen." : ". Das Compose der Secondary (Instanzen → Setup & Compose) enthält ihn, sobald es diesen Zugang gibt; dort einmal neu einspielen.")</p>
                             </div>
                         </details>
                     }

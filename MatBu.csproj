@@ -4,6 +4,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- One heap instead of one per processor: a backup hands blocks of up to 4 MiB through, and with a heap per processor hundreds of MB stay reserved for them. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
     <Company>Matthias Schmoldt</Company>
     <Authors>Matthias Schmoldt</Authors>
     <Product>MatBu</Product>

@@ -71,8 +71,13 @@ public sealed partial class RepositoryEngine
             }
             catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
             {
-                // It was never finished or is damaged; no version can rely on what is not in the index.
                 _logger.LogWarning("Pack {Pack} of repository {Repository} cannot be read in: {Message}", id, Location, ex.Message);
+                // A pack gets its name only when it is complete, so versions may rely on it: whatever is left of it is kept for them.
+                if (await ScanPackAsync(PackInfo.PathOf(id), length, cancellationToken) is { Entries.Count: > 0 } rest)
+                {
+                    lock (_gate) _index.SetPackState(_index.AddPack(id, rest.Kind, length, rest.Entries, Now).No, PackState.Damaged);
+                    continue;
+                }
                 if (!_options.ReadOnly) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
             }
         }
@@ -88,13 +93,44 @@ public sealed partial class RepositoryEngine
     {
         if (length < PackFormat.HeaderLength + PackFormat.TrailerLength) throw new InvalidDataException("Die Blockdatei ist zu kurz.");
         var header = new byte[PackFormat.HeaderLength];
-        await RetryAsync(() => _storage.ReadRangeAsync(path, 0, header, cancellationToken), cancellationToken);
+        await ReadAsync(0, header);
         var trailer = new byte[PackFormat.TrailerLength];
-        await RetryAsync(() => _storage.ReadRangeAsync(path, length - trailer.Length, trailer, cancellationToken), cancellationToken);
+        await ReadAsync(length - trailer.Length, trailer);
         var (tableOffset, tableLength, _) = PackFormat.ReadTrailer(trailer, length);
         var table = new byte[tableLength];
-        await RetryAsync(() => _storage.ReadRangeAsync(path, tableOffset, table, cancellationToken), cancellationToken);
+        await ReadAsync(tableOffset, table);
         return (PackFormat.ReadHeader(header), PackFormat.ReadTable(table, trailer));
+
+        Task ReadAsync(long offset, byte[] buffer) => ReadPackFileAsync(async () => { await _storage.ReadRangeAsync(path, offset, buffer, cancellationToken); return true; }, PackState.Ok, cancellationToken);
+    }
+
+    /// <summary>For a pack whose table is gone: every block carries its own head, so all of them up to the damage are found from the front.</summary>
+    private async Task<(ChunkKind Kind, IReadOnlyList<PackEntry> Entries)> ScanPackAsync(string path, long length, CancellationToken cancellationToken)
+    {
+        var entries = new List<PackEntry>();
+        var kind = ChunkKind.Data;
+        try
+        {
+            kind = PackFormat.ReadHeader(await ReadAsync(0, PackFormat.HeaderLength));
+            for (long offset = PackFormat.HeaderLength; offset + PackFormat.RecordHeaderLength <= length && entries.Count < PackFormat.MaximumRecords;)
+            {
+                var head = PackFormat.ReadRecordHeader(await ReadAsync(offset, PackFormat.RecordHeaderLength));
+                if (offset + PackFormat.RecordHeaderLength + head.StoredLength > length) break;
+                entries.Add(new PackEntry(head.Id, offset, head.RawLength, head.StoredLength, head.Encoding));
+                offset += PackFormat.RecordHeaderLength + head.StoredLength;
+            }
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
+        {
+            _logger.LogDebug(ex, "Pack {Path} ends after {Count} readable blocks", path, entries.Count);
+        }
+        return (kind, entries);
+
+        async Task<byte[]> ReadAsync(long offset, int count)
+        {
+            var buffer = new byte[count];
+            return await ReadPackFileAsync(async () => { await _storage.ReadRangeAsync(path, offset, buffer, cancellationToken); return buffer; }, PackState.Damaged, cancellationToken);
+        }
     }
 
     /// <summary>A pack that was cleaned up although a version still needs it (the index was lost meanwhile) comes back.</summary>

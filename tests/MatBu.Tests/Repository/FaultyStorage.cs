@@ -13,6 +13,13 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public StorageSpace? Space { get; set; }
     public int Changes => _changes;
     public Func<string, Task>? BeforeMove { get; set; }
+    /// <summary>A file with a bad sector: the target is there, but it cannot be read.</summary>
+    public string? Unreadable { get; set; }
+
+    private void EnsureReadable(string path)
+    {
+        if (Unreadable is { } bad && path.EndsWith(bad, StringComparison.Ordinal)) throw new IOException("E/A-Fehler");
+    }
 
     private void Change()
     {
@@ -30,8 +37,18 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public Task<bool> TargetExistsAsync(CancellationToken cancellationToken) => inner.TargetExistsAsync(cancellationToken);
     public Task<IReadOnlyList<StorageEntry>> ListAsync(string folder, CancellationToken cancellationToken) => inner.ListAsync(folder, cancellationToken);
     public Task<byte[]?> ReadFileAsync(string path, int maximumLength, CancellationToken cancellationToken) => inner.ReadFileAsync(path, maximumLength, cancellationToken);
-    public Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken) => inner.ReadRangeAsync(path, offset, buffer, cancellationToken);
-    public Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken) => inner.HashAsync(path, cancellationToken);
+
+    public async Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        EnsureReadable(path);
+        await inner.ReadRangeAsync(path, offset, buffer, cancellationToken);
+    }
+
+    public async Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken)
+    {
+        EnsureReadable(path);
+        return await inner.HashAsync(path, cancellationToken);
+    }
 
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
     {

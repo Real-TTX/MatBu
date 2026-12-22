@@ -101,12 +101,13 @@ public sealed class RepositoryEngineTests
         var version = await fixture.SaveAsync(Files());
         Directory.Move(fixture.Folder, fixture.Folder + "-weg");
         await Assert.ThrowsAsync<RepositoryNotFoundException>(() => fixture.ReadAsync(version.Id));
+        // The engine has not looked again yet; what it writes must not land beside the missing share, on the disk of the system.
+        await Assert.ThrowsAnyAsync<IOException>(() => fixture.SaveAsync(Files(3)));
         fixture.Clock.Advance(TimeSpan.FromHours(2));
         await Assert.ThrowsAsync<RepositoryNotFoundException>(() => fixture.SaveAsync(Files(2)));
         await Assert.ThrowsAsync<RepositoryNotFoundException>(() => fixture.MaintainAsync(new MaintenanceRequest { Cleanup = true, CheckPart = 1 }));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Folder, "snapshots")));
+        Assert.False(Directory.Exists(fixture.Folder));
 
-        if (Directory.Exists(fixture.Folder)) Directory.Delete(fixture.Folder, recursive: true);
         Directory.Move(fixture.Folder + "-weg", fixture.Folder);
         AssertSame(Files(), await fixture.ReadAsync(version.Id));
         Assert.All(await fixture.VersionsAsync(), item => Assert.Equal(SnapshotState.Ok, item.State));
@@ -181,6 +182,71 @@ public sealed class RepositoryEngineTests
         Assert.All(await fixture.VersionsAsync(), item => Assert.Equal(SnapshotState.Ok, item.State));
         AssertSame(Files(), await fixture.ReadAsync(version.Id));
         Assert.Equal(0, (await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedPacks);
+    }
+
+    [Fact]
+    public async Task A_pack_that_cannot_be_read_costs_only_what_lies_in_it_and_is_fine_again_when_it_can()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        var bad = await fixture.SaveAsync(Files(1));
+        var known = fixture.PackFiles();
+        var good = await fixture.SaveAsync(new Dictionary<string, byte[]> { ["anderes.bin"] = RepositoryFixture.Random(3 * MiB, 7) }, group: "task/b");
+        storage.Unreadable = Path.GetFileName(known.MaxBy(path => new FileInfo(path).Length)!);
+
+        await Assert.ThrowsAsync<RepositoryDamagedException>(() => fixture.ReadAsync(bad.Id));
+        var check = await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 });
+        Assert.Equal([bad.Id], check.DamagedVersions);
+        Assert.Equal(fixture.PackFiles().Length, check.CheckedPacks);
+        Assert.Single(await fixture.ReadAsync(good.Id));
+
+        // It was the cable, not the disk.
+        storage.Unreadable = null;
+        Assert.Empty((await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedVersions);
+        AssertSame(Files(1), await fixture.ReadAsync(bad.Id));
+    }
+
+    [Fact]
+    public async Task After_a_lost_index_a_pack_without_its_end_still_gives_what_is_left_of_it()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var version = await fixture.SaveAsync(Files());
+        var pack = fixture.PackFiles().MaxBy(path => new FileInfo(path).Length)!;
+        await using (var file = File.OpenWrite(pack)) file.SetLength(file.Length - 100);
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+        await fixture.OpenAsync();
+
+        AssertSame(Files(), await fixture.ReadAsync(version.Id));
+        Assert.Equal(SnapshotState.Damaged, Assert.Single(await fixture.VersionsAsync()).State);
+
+        // The next backup sends these blocks again, and both versions are whole.
+        var again = await fixture.SaveAsync(Files());
+        Assert.Empty((await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedVersions);
+        AssertSame(Files(), await fixture.ReadAsync(version.Id));
+        AssertSame(Files(), await fixture.ReadAsync(again.Id));
+    }
+
+    [Fact]
+    public async Task A_damaged_pack_does_not_end_the_cleanup_that_wants_to_write_it_anew()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        var big = Files(1);
+        for (var index = 0; index < 20; index++) big[$"wechselnd/{index:D2}.bin"] = RepositoryFixture.Random(MiB, 1000 + index);
+        await fixture.SaveAsync(big);
+        fixture.Clock.Advance(TimeSpan.FromDays(1));
+        var version = await fixture.SaveAsync(big.Where(file => file.Key == "wechselnd/03.bin").ToDictionary());
+        fixture.Clock.Advance(TimeSpan.FromDays(40));
+        var pack = fixture.PackFiles().MaxBy(path => new FileInfo(path).Length)!;
+        var bytes = await File.ReadAllBytesAsync(pack);
+        bytes[^70] ^= 0xFF; // the table
+        await File.WriteAllBytesAsync(pack, bytes);
+
+        var result = await fixture.MaintainAsync(Keep(10));
+
+        Assert.Equal((1, 0), (result.DeletedVersions, result.RewrittenPacks));
+        Assert.Equal([version.Id], result.DamagedVersions);
+        Assert.Single(await fixture.ReadAsync(version.Id));
     }
 
     [Fact]

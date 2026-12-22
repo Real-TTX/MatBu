@@ -1,3 +1,4 @@
+using System.Buffers;
 using ZstdSharp;
 
 namespace MatBu.Services.Repository;
@@ -28,26 +29,41 @@ public static class ChunkCodec
     /// <summary>The plain content, compared with length and name of the block. <see cref="InvalidDataException"/> if anything is wrong.</summary>
     public static ReadOnlyMemory<byte> Decode(StoredChunk chunk)
     {
-        if (chunk.RawLength is < 0 or > MaximumRawLength) throw new InvalidDataException($"Block {chunk.Id}: unzulässige Länge {chunk.RawLength}.");
-        ReadOnlyMemory<byte> plain;
-        switch (chunk.Encoding)
-        {
-            case ChunkEncoding.Raw:
-                plain = chunk.Data;
-                break;
-            case ChunkEncoding.Zstd:
-                // The buffer is as long as the block says it is, so a hostile frame cannot make it grow.
-                var buffer = new byte[chunk.RawLength];
-                int written;
-                try { written = (_decompressor ??= new Decompressor()).Unwrap(chunk.Data.Span, buffer); }
-                catch (ZstdException ex) { throw new InvalidDataException($"Block {chunk.Id} lässt sich nicht entpacken: {ex.Message}", ex); }
-                plain = buffer.AsMemory(0, written);
-                break;
-            default:
-                throw new InvalidDataException($"Block {chunk.Id}: unbekannte Kodierung {(byte)chunk.Encoding}.");
-        }
-        if (plain.Length != chunk.RawLength || ChunkId.Of(plain.Span) != chunk.Id)
-            throw new InvalidDataException($"Block {chunk.Id} ist beschädigt.");
+        EnsureForm(chunk);
+        // The buffer is as long as the block says it is, so a hostile frame cannot make it grow.
+        var plain = chunk.Encoding == ChunkEncoding.Raw ? chunk.Data : Unpack(chunk, new byte[chunk.RawLength]);
+        EnsureContent(chunk, plain.Span);
         return plain;
+    }
+
+    /// <summary>The same check for whoever does not need the content: no new array for every block that passes through.</summary>
+    public static void Verify(StoredChunk chunk)
+    {
+        EnsureForm(chunk);
+        if (chunk.Encoding == ChunkEncoding.Raw)
+        {
+            EnsureContent(chunk, chunk.Data.Span);
+            return;
+        }
+        var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(1, chunk.RawLength));
+        try { EnsureContent(chunk, Unpack(chunk, buffer.AsMemory(0, chunk.RawLength)).Span); }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    private static void EnsureForm(StoredChunk chunk)
+    {
+        if (chunk.RawLength is < 0 or > MaximumRawLength) throw new InvalidDataException($"Block {chunk.Id}: unzulässige Länge {chunk.RawLength}.");
+        if (chunk.Encoding is not (ChunkEncoding.Raw or ChunkEncoding.Zstd)) throw new InvalidDataException($"Block {chunk.Id}: unbekannte Kodierung {(byte)chunk.Encoding}.");
+    }
+
+    private static ReadOnlyMemory<byte> Unpack(StoredChunk chunk, Memory<byte> buffer)
+    {
+        try { return buffer[..(_decompressor ??= new Decompressor()).Unwrap(chunk.Data.Span, buffer.Span)]; }
+        catch (ZstdException ex) { throw new InvalidDataException($"Block {chunk.Id} lässt sich nicht entpacken: {ex.Message}", ex); }
+    }
+
+    private static void EnsureContent(StoredChunk chunk, ReadOnlySpan<byte> plain)
+    {
+        if (plain.Length != chunk.RawLength || ChunkId.Of(plain) != chunk.Id) throw new InvalidDataException($"Block {chunk.Id} ist beschädigt.");
     }
 }
