@@ -82,10 +82,13 @@ public sealed class SecondaryTransferTests : IDisposable
     public async Task A_backup_whose_source_changed_starts_again()
     {
         await WriteReceivedAsync(40 * MiB);
-        var changed = Path.Combine(_source, "file-0.bin");
-        var written = File.GetLastWriteTimeUtc(changed);
-        File.WriteAllBytes(changed, RandomNumberGenerator.GetBytes(16 * MiB));
-        File.SetLastWriteTimeUtc(changed, written);
+        // All of them: the order in the archive is the one of the file system, and a change behind the received part is no reason to start again.
+        foreach (var changed in Directory.GetFiles(_source))
+        {
+            var written = File.GetLastWriteTimeUtc(changed);
+            File.WriteAllBytes(changed, RandomNumberGenerator.GetBytes(16 * MiB));
+            File.SetLastWriteTimeUtc(changed, written);
+        }
 
         var command = await RunSecondaryAsync();
 
