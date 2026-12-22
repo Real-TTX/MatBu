@@ -245,6 +245,7 @@ public sealed class SmbRepositoryStorageTests
         }));
         await done.CancelAsync();
         await cutter;
+        Assert.True(share.Storage.ConnectionLosses > 0);
         await WriteAsync(share.Storage, "packs/ff/x.pack", [1]);
         Assert.Empty(await share.Storage.ListAsync("incoming", default));
     }
@@ -486,11 +487,11 @@ public sealed class SmbRepositoryStorageTests
     {
         await using var share = new SmbTestShare(isReal: true);
         share.Smb.Sessions.Open = SmbSession.Open;
-        var storage = new SmbRepositoryStorage(share.Smb, share.Location, (share.Credential.Username, "falsch"));
+        var storage = new SmbRepositoryStorage(share.Smb, share.Location, (share.Credential.Username, "Gehe1mnis"));
         var error = await Assert.ThrowsAsync<SmbOperationException>(() => storage.TargetExistsAsync(default));
         Assert.Contains("Passwort", error.Message);
         Assert.False(storage.IsTransient(error));
-        Assert.DoesNotContain("falsch", error.Message + storage.Location);
+        Assert.DoesNotContain("Gehe1mnis", error.Message + storage.Location);
         storage = new SmbRepositoryStorage(share.Smb, share.TestFolder[..share.TestFolder.LastIndexOf('\\')] + "-gibt-es-nicht", share.Credential);
         Assert.False(storage.IsTransient(await Assert.ThrowsAsync<SmbOperationException>(() => storage.TargetExistsAsync(default))));
     }
@@ -683,5 +684,6 @@ public sealed class SmbRepositoryEngineTests(ITestOutputHelper output)
             Assert.Equal(1024, found);
             output.WriteLine($"{readers} reader(s): 256 folders listed in {watch.ElapsedMilliseconds} ms");
         }
+        Assert.Fail("Only to see the numbers in the log of this run");
     }
 }
