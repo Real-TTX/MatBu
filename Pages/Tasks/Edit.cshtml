@@ -14,6 +14,9 @@
     var retentionChoices = Model.RetentionChoices.Contains(Model.Input.Retention) || string.IsNullOrWhiteSpace(Model.Input.Retention)
         ? Model.RetentionChoices
         : Model.RetentionChoices.Append(Model.Input.Retention).ToList();
+    var copyRetentionChoices = Model.RetentionChoices.Contains(Model.Input.CopyRetention) || string.IsNullOrWhiteSpace(Model.Input.CopyRetention)
+        ? Model.RetentionChoices
+        : Model.RetentionChoices.Append(Model.Input.CopyRetention).ToList();
     // The folders (or guests) of these sources can be chosen; for the others the choice of contents is hidden (data-show-if).
     ObjectKind[] browsableKinds = [ObjectKind.LocalFolder, ObjectKind.Smb, ObjectKind.DockerVolume, ObjectKind.Proxmox];
     var browsableSources = options.Sources.Where(item => browsableKinds.Contains(item.Kind)).Select(item => item.Id.ToString()).ToList();
@@ -166,13 +169,14 @@
                             <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.Method")">
                                 <label class="mat-label" for="backup-method">Backup-Methode</label>
                                 <select class="mat-select" asp-for="Input.Method" id="backup-method" aria-describedby="backup-method-help">
-                                    <option value="ReverseIncremental">Reverse Incremental (empfohlen)</option>
+                                    <option value="Deduplicated">Deduplizierend (empfohlen)</option>
+                                    <option value="ReverseIncremental">Reverse Incremental</option>
                                     <option value="ForwardIncremental">Forward Incremental</option>
                                     <option value="Differential">Differential</option>
                                     <option value="ProxmoxNative" id="proxmox-native-option">Proxmox Native (PBS/CBT)</option>
                                     <option value="Full">Full</option>
                                 </select>
-                                <span class="mat-hint" id="backup-method-help">Reverse Incremental hält den aktuellen Stand direkt lesbar und überträgt nur geänderte Blöcke.</span>
+                                <span class="mat-hint" id="backup-method-help">Jede Version ist vollständig, gespeichert werden nur neue Blöcke.</span>
                                 <span class="mat-error" asp-validation-for="Input.Method" aria-live="polite"></span>
                             </div>
                             <div class="mat-field @Ui.Invalid(ViewData, "Input.ChunkSizeMiB")" id="chunk-size-field" data-show-if="#backup-method" data-show-value="ReverseIncremental,ForwardIncremental,Differential">
@@ -331,6 +335,52 @@
                                 </select>
                                 <span class="mat-hint">Versionen werden nach dieser Zeit automatisch aus dem Backup-Ziel entfernt.</span>
                                 <span class="mat-error" asp-validation-for="Input.Retention" aria-live="polite"></span>
+                            </div>
+                            <div class="mat-field @Ui.Invalid(ViewData, "Input.KeepAtLeast")" data-show-if="#backup-method" data-show-value="Deduplicated">
+                                <label class="mat-label" for="keep-at-least">Mindestens behalten</label>
+                                <div class="mat-stepper" data-stepper data-unit="Versionen">
+                                    <input class="mat-input" asp-for="Input.KeepAtLeast" id="keep-at-least" type="number" min="1" max="@MatBu.Logic.BackupTaskLogic.MaxKeepAtLeast" step="1" inputmode="numeric" />
+                                </div>
+                                <span class="mat-hint">So viele Versionen bleiben immer, auch wenn sie älter sind.</span>
+                                <span class="mat-error" asp-validation-for="Input.KeepAtLeast" aria-live="polite"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="mat-card" data-show-if="#backup-method" data-show-value="Deduplicated">
+                    <div class="mat-card__head">@Ui.Icon("copy")<h2 class="mat-card__title">Zweite Kopie</h2></div>
+                    <div class="mat-card__body">
+                        <div class="mat-form__grid">
+                            <div class="mat-field @Ui.Invalid(ViewData, "Input.CopyTargetId")">
+                                <label class="mat-label" for="copy-target">Zweites Ziel</label>
+                                <select class="mat-select" asp-for="Input.CopyTargetId" id="copy-target">
+                                    <option value="0">Keine Kopie</option>
+                                    @foreach (var instance in options.Instances)
+                                    {
+                                        var items = options.Targets.Where(item => item.InstanceId == instance.Id && item.Kind is ObjectKind.LocalFolder or ObjectKind.Smb).ToList();
+                                        if (items.Count == 0) continue;
+                                        <optgroup label="@instance.Name · @instance.Role">
+                                            @foreach (var item in items)
+                                            {
+                                                <option value="@item.Id">@item.Name · @item.Kind</option>
+                                            }
+                                        </optgroup>
+                                    }
+                                </select>
+                                <span class="mat-hint">Jede Version kommt nach dem Lauf auch dorthin, am besten an einen anderen Standort.</span>
+                                <span class="mat-error" asp-validation-for="Input.CopyTargetId" aria-live="polite"></span>
+                            </div>
+                            <div class="mat-field @Ui.Invalid(ViewData, "Input.CopyRetention")">
+                                <label class="mat-label" for="copy-retention">Retention der Kopie</label>
+                                <select class="mat-select" asp-for="Input.CopyRetention" id="copy-retention">
+                                    <option value="">Wie am ersten Ziel</option>
+                                    @foreach (var retention in copyRetentionChoices)
+                                    {
+                                        <option value="@retention">@retention</option>
+                                    }
+                                </select>
+                                <span class="mat-hint">Die Kopie kann Versionen länger behalten als das erste Ziel.</span>
+                                <span class="mat-error" asp-validation-for="Input.CopyRetention" aria-live="polite"></span>
                             </div>
                         </div>
                     </div>

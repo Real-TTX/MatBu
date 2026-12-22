@@ -58,14 +58,20 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
 
     public MatBuInstance? FindInstance(string token) => store.FindSecondary(token);
 
-    public SecondaryCommandEnvelope? LeaseNext(string token)
+    /// <param name="version">What the Secondary says about itself; both are empty for one that is older than this information.</param>
+    public SecondaryCommandEnvelope? LeaseNext(string token, string version = "", string capabilities = "")
     {
         var instance = FindInstance(token);
         if (instance is null) return null;
 
         var now = DateTimeOffset.UtcNow;
-        if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(15))
-            store.UpdateInstance(instance.Id, current => MarkContact(current, now));
+        (version, capabilities) = (Shorten(version, 64), Shorten(capabilities, 512));
+        if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(15) || instance.Version != version || instance.Capabilities != capabilities)
+            store.UpdateInstance(instance.Id, current =>
+            {
+                MarkContact(current, now);
+                (current.Version, current.Capabilities) = (version, capabilities);
+            });
 
         var staleBefore = now.AddSeconds(-30);
         foreach (var open in store.OpenCommands().OrderBy(x => x.Id))
@@ -107,6 +113,8 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         }
         return null;
     }
+
+    private static string Shorten(string value, int length) => value.Length <= length ? value : value[..length];
 
     public SecondaryCommand? Get(long id) => store.FindCommand(id);
 

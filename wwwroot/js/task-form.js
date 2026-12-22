@@ -23,6 +23,7 @@
   const methodHelp = byId('backup-method-help');
   const nativeOption = byId('proxmox-native-option');
   const helpTexts = {
+    Deduplicated: 'Jede Version ist vollständig, gespeichert werden nur neue Blöcke. Verschobene oder doppelte Dateien werden nicht noch einmal übertragen.',
     ReverseIncremental: 'Aktueller Stand bleibt direkt lesbar; nur geänderte Blöcke werden übertragen.',
     ForwardIncremental: 'Jede Version speichert die Änderungen zur unmittelbar vorherigen Version.',
     Differential: 'Jede Version speichert die Änderungen seit dem letzten Full-Stand.',
@@ -39,7 +40,7 @@
     }
     const before = method.value;
     if (native) method.value = 'ProxmoxNative';
-    else if (method.value === 'ProxmoxNative') method.value = 'ReverseIncremental';
+    else if (method.value === 'ProxmoxNative') method.value = 'Deduplicated';
     if (method.value !== before) changed(method);
     else updateMethod();
   }

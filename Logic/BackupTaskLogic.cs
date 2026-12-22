@@ -122,6 +122,9 @@ public static class BackupTaskLogic
     /// <summary>The chunk sizes of the block based methods.</summary>
     public static IReadOnlyList<int> ChunkSizesMiB { get; } = [4, 8, 16, 32];
 
+    /// <summary>How many versions a deduplicated job may be told to keep at least.</summary>
+    public const int MaxKeepAtLeast = 1000;
+
     /// <summary>The retention periods the form offers (a job may keep another one that was set through the API).</summary>
     public static IReadOnlyList<string> RetentionChoices { get; } = ["30 Tage", "12 Monate", "8 Wochen"];
 
@@ -358,6 +361,27 @@ public static class BackupTaskLogic
         return result;
     }
 
+    /// <summary>
+    /// Somebody has looked at the source that had lost a large part of its files, and it is right that way: old versions are deleted again.
+    /// </summary>
+    public static bool ReleaseRetention(Biz biz, long id)
+    {
+        biz.RequireEditor();
+        var released = false;
+        biz.Store.Update(current =>
+        {
+            if (current.Tasks.FirstOrDefault(item => item.Id == id) is not { RetentionHold: true } task)
+            {
+                return;
+            }
+
+            task.RetentionHold = false;
+            biz.Stamp(task, created: false);
+            released = true;
+        });
+        return released;
+    }
+
     /// <summary>The folders of a source for the folder picker of the form; on a secondary instance the secondary reads them.</summary>
     public static async Task<SourceBrowseResult> BrowseSourceAsync(Biz biz, long objectId, string? path, CancellationToken cancellationToken)
     {
@@ -399,9 +423,10 @@ public static class BackupTaskLogic
     /// <summary>The defaults of a new job.</summary>
     public static BackupTask NewTask() => new()
     {
-        Method = BackupMethod.ReverseIncremental,
+        Method = BackupMethod.Deduplicated,
         ChunkSizeMiB = 8,
         Compression = BackupCompression.None,
+        KeepAtLeast = 3,
     };
 
     /// <summary>Checks <paramref name="input"/> and answers its editable values, normalized (trimmed, the options of the method only).</summary>
@@ -423,6 +448,7 @@ public static class BackupTaskLogic
 
         ValidateRoute(data, values);
         ValidateMethod(values);
+        ValidateRepository(data, values);
         ValidateConsistency(biz, existing, values);
 
         if (!BackupSchedule.TryParse(values.Schedule, out _))
@@ -495,7 +521,7 @@ public static class BackupTaskLogic
         }
 
         values.Compression = BackupCompression.None;
-        if (values.Method == BackupMethod.ProxmoxNative)
+        if (values.Method is BackupMethod.ProxmoxNative or BackupMethod.Deduplicated)
         {
             values.ChunkSizeMiB = 0;
             return;
@@ -505,6 +531,44 @@ public static class BackupTaskLogic
         if (!ChunkSizesMiB.Contains(values.ChunkSizeMiB))
         {
             throw new BizException("Für blockbasierte Methoden sind 4, 8, 16 oder 32 MiB erlaubt.", nameof(BackupTask.ChunkSizeMiB));
+        }
+    }
+
+    /// <summary>What only deduplicated jobs have: the number of versions that always stay, and a second repository that gets a copy.</summary>
+    private static void ValidateRepository(AppData data, BackupTask values)
+    {
+        values.CopyRetention = values.CopyRetention?.Trim() ?? string.Empty;
+        if (values.Method != BackupMethod.Deduplicated)
+        {
+            values.KeepAtLeast = 1;
+            values.CopyTargetId = 0;
+            values.CopyRetention = string.Empty;
+            return;
+        }
+
+        if (values.KeepAtLeast is < 1 or > MaxKeepAtLeast)
+        {
+            throw new BizException($"Es bleiben immer 1 bis {MaxKeepAtLeast} Versionen erhalten.", nameof(BackupTask.KeepAtLeast));
+        }
+
+        if (values.CopyTargetId == 0)
+        {
+            values.CopyRetention = string.Empty;
+            return;
+        }
+
+        var target = data.Objects.First(item => item.Id == values.TargetId);
+        var copy = data.Objects.FirstOrDefault(item => item.Id == values.CopyTargetId)
+            ?? throw new BizException("Bitte ein vorhandenes zweites Ziel auswählen.", nameof(BackupTask.CopyTargetId));
+        if (copy.Direction == ObjectDirection.Source)
+        {
+            throw new BizException("Das ausgewählte Object kann nicht als Ziel verwendet werden.", nameof(BackupTask.CopyTargetId));
+        }
+
+        var error = BackupRoutePolicy.ValidateCopy(data.Objects.First(item => item.Id == values.SourceId), target, copy);
+        if (error is not null)
+        {
+            throw new BizException(error, nameof(BackupTask.CopyTargetId));
         }
     }
 
@@ -585,6 +649,9 @@ public static class BackupTaskLogic
         to.SourceSelectionJson = from.SourceSelectionJson;
         to.Schedule = from.Schedule;
         to.Retention = from.Retention;
+        to.KeepAtLeast = from.KeepAtLeast;
+        to.CopyTargetId = from.CopyTargetId;
+        to.CopyRetention = from.CopyRetention;
         to.MaxRetryAttempts = from.MaxRetryAttempts;
         to.RetryDelayMinutes = from.RetryDelayMinutes;
         to.Enabled = from.Enabled;

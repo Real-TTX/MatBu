@@ -125,6 +125,7 @@
     {
         BackupMethod.Full => $"{RunFormat.CompressionName(job.Compression)} · geschätzt {RunFormat.Bytes(job.EstimatedStoredBytes)} · Rate {RunFormat.CompressionRate(job)}",
         BackupMethod.ProxmoxNative => "Native PBS-Deduplizierung / CBT",
+        BackupMethod.Deduplicated => $"Neu gespeichert {RunFormat.Bytes(job.StoredBytes)} · Schon vorhanden {RunFormat.Bytes(job.ReusedBytes)}",
         BackupMethod.ForwardIncremental or BackupMethod.Differential or BackupMethod.ReverseIncremental => $"Wiederverwendet {RunFormat.Bytes(job.ReusedBytes)} · Effizienz {RunFormat.Efficiency(job)}",
         _ => throw MatBu.Services.BackupMethodPolicy.Unknown(job.Method),
     };

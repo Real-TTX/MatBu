@@ -342,6 +342,49 @@ public sealed class BackupTaskLogicTests : IDisposable
         Assert.Equal(nameof(BackupTask.Schedule), Assert.Throws<BizException>(() => BackupTaskLogic.Save(biz, saved.Id, reloaded with { Schedule = noDays })).Field);
     }
 
+    [Fact]
+    public void ADeduplicatedJobKeepsItsNumberOfVersionsAndItsCopy_AndTheOthersHaveNeither()
+    {
+        const long copyId = 103;
+        _store.Update(data => data.Objects.Add(new BackupObject { Id = copyId, Name = "Kopie", Kind = ObjectKind.Smb, Direction = ObjectDirection.Target, Location = @"\\nas\kopie", InstanceId = 1 }));
+        var input = ValidTask();
+        (input.Method, input.KeepAtLeast, input.CopyTargetId, input.CopyRetention) = (BackupMethod.Deduplicated, 7, copyId, " 12 Monate ");
+
+        var saved = BackupTaskLogic.Save(As(_operator), null, input);
+
+        Assert.Equal((0, 7, copyId, "12 Monate"), (saved.ChunkSizeMiB, saved.KeepAtLeast, saved.CopyTargetId, saved.CopyRetention));
+        Assert.Equal(nameof(BackupTask.KeepAtLeast), Error(task => task.KeepAtLeast = 0));
+        Assert.Equal(nameof(BackupTask.CopyTargetId), Error(task => task.CopyTargetId = TargetId));
+        Assert.Equal(nameof(BackupTask.CopyTargetId), Error(task => task.CopyTargetId = 999));
+        Assert.Equal(nameof(BackupTask.CopyTargetId), Error(task => task.CopyTargetId = SourceId));
+
+        input.Method = BackupMethod.ReverseIncremental;
+        input.ChunkSizeMiB = 8;
+        var other = BackupTaskLogic.Save(As(_operator), saved.Id, input);
+        Assert.Equal((1, 0L, ""), (other.KeepAtLeast, other.CopyTargetId, other.CopyRetention));
+
+        string? Error(Action<BackupTask> change)
+        {
+            var values = ValidTask();
+            (values.Method, values.KeepAtLeast) = (BackupMethod.Deduplicated, 3);
+            change(values);
+            return Assert.Throws<BizException>(() => BackupTaskLogic.Save(As(_operator), null, values)).Field;
+        }
+    }
+
+    [Fact]
+    public void OnlyAnEditorLetsOldVersionsBeDeletedAgain()
+    {
+        var id = BackupTaskLogic.Save(As(_operator), null, ValidTask()).Id;
+        Assert.False(BackupTaskLogic.ReleaseRetention(As(_operator), id));
+        _store.Update(data => data.Tasks.Single(task => task.Id == id).RetentionHold = true);
+
+        Assert.Throws<ForbiddenException>(() => BackupTaskLogic.ReleaseRetention(As(_viewer), id));
+        Assert.True(_store.Read().Tasks.Single(task => task.Id == id).RetentionHold);
+        Assert.True(BackupTaskLogic.ReleaseRetention(As(_operator), id));
+        Assert.False(_store.Read().Tasks.Single(task => task.Id == id).RetentionHold);
+    }
+
     private BackupTask ValidTask() => new()
     {
         Name = "Job",

@@ -77,6 +77,7 @@
   const efficiency = job => {
     if (job.method === 'Full' || job.method === 0) return `${compressionName(job.compression)} · geschätzt ${formatBytes(job.estimatedStoredBytes)} · Rate ${job.sourceBytes > 0 ? `${number(job.storedBytes * 100 / job.sourceBytes, 1)}%` : '—'}`;
     if (job.method === 'ProxmoxNative') return 'Native PBS-Deduplizierung / CBT';
+    if (job.method === 'Deduplicated') return `Neu gespeichert ${formatBytes(job.storedBytes)} · Schon vorhanden ${formatBytes(job.reusedBytes)}`;
     if (['ForwardIncremental', 'Differential', 'ReverseIncremental'].includes(job.method)) return `Wiederverwendet ${formatBytes(job.reusedBytes)} · Effizienz ${rate(job.reusedBytes, job.sourceBytes)}`;
     return '—';
   };

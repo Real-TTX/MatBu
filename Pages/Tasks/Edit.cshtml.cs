@@ -15,6 +15,7 @@ public class EditModel : AppPageModel
     [
         nameof(BackupTask.Name),
         nameof(BackupTask.Retention),
+        nameof(BackupTask.CopyRetention),
         nameof(BackupTask.ConsistencyContainerNames),
         nameof(BackupTask.PreBackupCommand),
         nameof(BackupTask.PostBackupCommand),

@@ -6,8 +6,8 @@ namespace MatBu.Services;
 /// container on the same volume never runs a job twice).
 /// <list type="bullet">
 /// <item><c>MATBU_INSTANCE_ROLE=Secondary</c>: a remote instance that executes the commands of its Primary, never jobs of its own.</item>
-/// <item><c>MATBU_DOCKER_WORKER=true</c>: the second container of a split installation (Mattiverse): no scheduler and no notifications;
-/// it runs the jobs whenever it holds the executor lock.</item>
+/// <item><c>MATBU_DOCKER_WORKER=true</c>: the second container of a split installation (Mattiverse). It does nothing any more: scheduler, notifications and
+/// jobs run in the web container, the only one a Secondary can reach.</item>
 /// </list>
 /// <c>MATBU_ALL_IN_ONE</c> of older compose files is no longer needed and is ignored.
 /// </summary>
@@ -26,7 +26,7 @@ public static class MatBuRole
 
 /// <summary>
 /// The right to run the jobs of one data folder: an exclusive lock on <c>executor.lock</c> that the process holds while it lives. Two
-/// containers on the same volume (web and worker of a split installation, or an old compose next to a new one) would otherwise start the same
+/// containers on the same volume (an old compose next to a new one) would otherwise start the same
 /// job twice and overwrite each other's archives. The second process waits and takes over when the first one stops; the operating system
 /// frees the lock of a process that crashed.
 /// </summary>

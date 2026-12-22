@@ -55,7 +55,10 @@ public static class GatewayApi
         }).WithMetadata(BlockLimit);
         app.MapPost("/api/secondary/poll", (HttpContext context, SecondaryCommandService commands) =>
         {
-            var command = commands.LeaseNext(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "");
+            // A Secondary that is older than these headers sends none, and then it has none of the newer abilities.
+            var headers = context.Request.Headers;
+            var command = commands.LeaseNext(headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "",
+                headers[MatBuCapabilities.VersionHeader].FirstOrDefault() ?? "", headers[MatBuCapabilities.CapabilitiesHeader].FirstOrDefault() ?? "");
             return command is null ? Results.NoContent() : Results.Ok(command);
         });
         app.MapPost("/api/secondary/commands/{commandId:long}/complete", async (long commandId, SecondaryCommandCompletion completion, HttpContext context, SecondaryCommandService commands) =>

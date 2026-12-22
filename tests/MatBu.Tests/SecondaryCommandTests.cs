@@ -4,6 +4,7 @@ using System.Text.Json;
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using MatBu.Tests.Engine;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,6 +41,22 @@ public sealed class SecondaryCommandTests : IDisposable
             await worker.StopAsync(CancellationToken.None);
             Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", null);
         }
+    }
+
+    [Fact]
+    public void A_secondary_says_what_it_can_do_and_loses_that_when_an_older_version_takes_its_place()
+    {
+        using var primary = Primary(out var store, out var commands);
+
+        commands.LeaseNext(Token, "0.9.1", MatBuCapabilities.All);
+        var secondary = store.Query(data => data.Instances.Single(item => item.Id == 2));
+        Assert.Equal("0.9.1", secondary.Version);
+        MatBuCapabilities.Require(secondary, MatBuCapabilities.Repository);
+
+        commands.LeaseNext(Token);
+        secondary = store.Query(data => data.Instances.Single(item => item.Id == 2));
+        Assert.False(MatBuCapabilities.Has(secondary, MatBuCapabilities.Repository));
+        Assert.Contains("zu alt", Assert.Throws<RepositoryException>(() => MatBuCapabilities.Require(secondary, MatBuCapabilities.Repository)).Message);
     }
 
     [Fact]

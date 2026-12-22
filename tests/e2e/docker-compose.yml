@@ -1,5 +1,5 @@
 # The stack of tests/e2e/Run-MatBuE2E.ps1: primary, worker and secondary built from this repository (port 9294). Primary and worker share
-# one volume like the split installation of Mattiverse; whichever holds /data/executor.lock runs the jobs.
+# one volume like the split installation of Mattiverse; the jobs run in the primary, the worker must stay out of the way.
 services:
   primary:
     build: ../..

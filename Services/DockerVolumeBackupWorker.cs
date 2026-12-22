@@ -5,7 +5,8 @@ namespace MatBu.Services;
 
 /// <summary>
 /// Runs the jobs the scheduler (or "Jetzt ausführen") marked as <c>Geplant</c>. On a Primary exactly one process per data folder does this:
-/// the one that holds the <see cref="JobExecutorLock"/>. A Secondary never runs jobs of its own; it executes the commands of its Primary.
+/// the one that holds the <see cref="JobExecutorLock"/>. A Secondary never runs jobs of its own; it executes the commands of its Primary. Neither does the second
+/// container of a split installation: a Secondary reaches a repository only through the process that answers its requests.
 /// </summary>
 public sealed class DockerVolumeBackupWorker(
     PersistentStore store,
@@ -21,40 +22,67 @@ public sealed class DockerVolumeBackupWorker(
             return;
         }
 
+        if (MatBuRole.IsTransferWorker)
+        {
+            logger.LogInformation("The jobs run in the web container; this second container is no longer needed");
+            return;
+        }
+
         using var executorLock = await JobExecutorLock.AcquireAsync(MatBuRole.DataPath(environment), logger, stoppingToken);
         logger.LogInformation("MatBu job executor started");
 
         // Only the executor pauses containers or runs hooks, so only it finishes what an executor that crashed left behind.
         await RecoverConsistencyLeasesAsync(stoppingToken);
         RecoverInterruptedJobs();
+        var running = new Dictionary<long, (JobRoute Route, Task Work)>();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var tasks = store.Query(data => data.Tasks.Where(task => task.State == "Geplant").ToList());
-                foreach (var task in tasks)
+                foreach (var ended in running.Where(item => item.Value.Work.IsCompleted).Select(item => item.Key).ToList()) running.Remove(ended);
+                foreach (var (task, route) in PlannedJobs())
                 {
-                    // Bridge the persisted cancel flag (set by the API process on the shared volume) to prompt
-                    // in-process cancellation: a 1s watcher fires this job's linked token when a running job of
-                    // this task has CancelRequested. Works in both split-container and all-in-one deployments.
-                    using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                    using var watch = new Timer(_ =>
-                    {
-                        try
-                        {
-                            if (store.IsCancelRequested(task.Id)) jobCts.Cancel();
-                        }
-                        catch { /* watcher is best-effort */ }
-                    }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
-                    try { await executor.ExecuteAsync(task, jobCts.Token); }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
-                    catch (Exception ex) { logger.LogError(ex, "Task {TaskId} execution failed", task.Id); }
+                    // Planned again while it still runs: it starts anew when it is through.
+                    if (running.ContainsKey(task.Id) || !JobLanes.MayStart(route, [.. running.Values.Select(item => item.Route)])) continue;
+                    running.Add(task.Id, (route, Task.Run(() => RunAsync(task, stoppingToken), CancellationToken.None)));
                 }
+                // When a job is through, the next one does not wait for the whole cycle.
+                await Task.WhenAny([Task.Delay(TimeSpan.FromSeconds(5), stoppingToken), .. running.Values.Select(item => item.Work)]);
+                await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex) { logger.LogError(ex, "Transfer worker cycle failed"); }
-            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Transfer worker cycle failed");
+                try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
+                catch (OperationCanceledException) { break; }
+            }
         }
+        // The lock is given back only when nothing runs any more.
+        await Task.WhenAll(running.Values.Select(item => item.Work));
+    }
+
+    private List<(BackupTask Task, JobRoute Route)> PlannedJobs() => store.Query(data => data.Tasks.Where(task => task.State == "Geplant").ToList().Select(task =>
+        (task, new JobRoute(task.Method == BackupMethod.Deduplicated, InstanceOf(data, task.SourceId), InstanceOf(data, task.TargetId)))).ToList());
+
+    private static long InstanceOf(AppData data, long objectId) => data.Objects.FirstOrDefault(item => item.Id == objectId)?.InstanceId ?? 0;
+
+    private async Task RunAsync(BackupTask task, CancellationToken stoppingToken)
+    {
+        // Bridge the persisted cancel flag (set by a request) to prompt in-process cancellation: a 1s watcher fires this job's linked token when a
+        // running job of this task has CancelRequested.
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        using var watch = new Timer(_ =>
+        {
+            try
+            {
+                if (store.IsCancelRequested(task.Id)) jobCts.Cancel();
+            }
+            catch { /* watcher is best-effort */ }
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        try { await executor.ExecuteAsync(task, jobCts.Token); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        catch (Exception ex) { logger.LogError(ex, "Task {TaskId} execution failed", task.Id); }
     }
 
     private async Task RecoverConsistencyLeasesAsync(CancellationToken stoppingToken)

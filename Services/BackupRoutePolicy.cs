@@ -11,10 +11,29 @@ public static class BackupRoutePolicy
             return "Proxmox Native benötigt Proxmox VE als Quelle und Proxmox Backup Server als Ziel.";
         if (target.Kind == ObjectKind.ProxmoxBackupServer && task.Method != BackupMethod.ProxmoxNative)
             return "Ein PBS-Ziel muss mit Proxmox Native verwendet werden.";
+        if (task.Method == BackupMethod.Deduplicated && !CanHoldRepository(target))
+            return RepositoryTargetNeeded;
+        if (task.Method == BackupMethod.Deduplicated && source.Kind == ObjectKind.ProxmoxBackupServer)
+            return "Ein Proxmox Backup Server kann nicht die Quelle eines deduplizierenden Backups sein.";
         if (nativeRoute && source.InstanceId != target.InstanceId)
             return "PVE und PBS müssen derselben MatBu-Instanz zugeordnet sein.";
         if (source.InstanceId == target.InstanceId && IsSameStorage(source, target))
             return "Quelle und Ziel liegen im selben Speicherbereich. Das würde das Backup in seine eigene Quelle schreiben.";
+        return null;
+    }
+
+    private const string RepositoryTargetNeeded = "Deduplizierende Backups brauchen als Ziel einen Ordner oder eine SMB-Freigabe.";
+
+    private static bool CanHoldRepository(BackupObject target) => target.Kind is ObjectKind.LocalFolder or ObjectKind.Smb;
+
+    /// <summary>The second target of a deduplicated job.</summary>
+    public static string? ValidateCopy(BackupObject source, BackupObject target, BackupObject copy)
+    {
+        if (!CanHoldRepository(copy)) return RepositoryTargetNeeded;
+        if (copy.Id == target.Id || copy.InstanceId == target.InstanceId && (IsSameStorage(target, copy) || IsSameStorage(copy, target)))
+            return "Das zweite Ziel liegt im selben Speicherbereich wie das erste. Eine Kopie hilft nur auf einem anderen Speicher.";
+        if (copy.InstanceId == source.InstanceId && IsSameStorage(source, copy))
+            return "Das zweite Ziel liegt in der Quelle. Das würde das Backup in seine eigene Quelle schreiben.";
         return null;
     }
 

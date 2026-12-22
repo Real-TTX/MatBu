@@ -83,6 +83,8 @@ public sealed class SecondaryConnectionWorker(
     private async Task<SecondaryCommandEnvelope?> PollAsync(HttpClient client, CancellationToken cancellationToken)
     {
         using var request = CreateRequest(HttpMethod.Post, "/api/secondary/poll");
+        request.Headers.TryAddWithoutValidation(MatBuCapabilities.VersionHeader, MatBuVersion.Current);
+        request.Headers.TryAddWithoutValidation(MatBuCapabilities.CapabilitiesHeader, MatBuCapabilities.All);
         using var response = await client.SendAsync(request, cancellationToken);
         if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return null;
         response.EnsureSuccessStatusCode();

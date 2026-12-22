@@ -38,7 +38,8 @@ public sealed partial class BackupRetentionService(
     {
         var data = store.ReadOverview();
         var routeJobs = data.TransferJobs
-            .Where(job => IsVersionForRoute(job, task, target, targetInstance) && !job.RetentionExpired)
+            // Deduplicated versions are deleted in their repository. The newest one of the older methods stays, also when the job uses another method now.
+            .Where(job => IsVersionForRoute(job, task, target, targetInstance) && !job.RetentionExpired && job.Method != BackupMethod.Deduplicated)
             .OrderByDescending(job => job.CreateDate)
             .ToList();
         if (routeJobs.Count <= 1) return EmptyResult(task.Retention);
