@@ -203,7 +203,9 @@ internal sealed class VolumeShell(Stream connection, string token, string separa
         while IFS= read -r c; do
           k=${c%% *}; p=$(printf '%bx' "${c#* }"); p=/source${p%x}; n=; : >$E
           case $k in
-            L) find "$p" -mindepth 1 -maxdepth 1 -exec stat -c "$S$A|%n" {} + 2>$E; r=$? ;;
+            L) find "$p" -mindepth 1 -maxdepth 1 -exec stat -c "$S$A|%n" {} + 2>$E; r=$?
+               # What disappeared while the folder was listed is not missing in the list, unless it is the folder itself.
+               if [ $r != 0 ] && [ -s $E ] && [ -d "$p" ] && ! grep -qv ': No such file or directory$' $E && ! grep -Fxq "find: $p: No such file or directory" $E; then r=0; fi ;;
             S) n=$(stat -c "$A" "$p" 2>$E); r=$? ;;
             K) readlink -n "$p" 2>$E; r=$? ;;
             R) if [ -f "$p" ] && [ ! -L "$p" ]; then cat "$p" 2>$E; r=$?; else echo "No such file" >$E; r=1; fi
