@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tries the receiver with the real clients of Proxmox. Runs on a computer with Docker, in this folder of a checkout; needs the images mbspike-client and
-# mbspike-qemu (client.Dockerfile, qemu.Dockerfile), 1.5 GB of memory and 2 GB of disk. Everything it starts is removed at the end.
+# mbspike-qemu (client.Dockerfile, qemu.Dockerfile), 2 GB of memory and 2 GB of disk. Everything it starts is removed at the end.
 #   bash run.sh [client|vm|hang|dead ...]     without a name: client and vm
 #   SERVER_MEMORY=256m bash run.sh client     with less memory for the receiver
 cd "$(dirname "$0")" || exit 1
@@ -13,7 +13,7 @@ trap cleanup EXIT
 cleanup
 
 # Into folders of its own, so that nothing of root is left between the sources.
-docker run --rm $LIMITS -v "$PWD/../..:/src:ro" -v "$PWD:/w" -w /tmp $SDK sh -c 'mkdir -p b/Services b/tests/proxmox && cp -r /src/Services/Repository /src/Services/ProxmoxReceiver b/Services/ && cp -r /src/tests/proxmox/ReceiverHost b/tests/proxmox/ && rm -rf /w/out && dotnet publish b/tests/proxmox/ReceiverHost -c Release -o /w/out -v q --nologo -m:1' || exit 1
+docker run --rm --memory 2g --cpus 2 -v "$PWD/../..:/src:ro" -v "$PWD:/w" -w /tmp $SDK sh -c 'mkdir b && tar -C /src --exclude=.git --exclude=bin --exclude=obj --exclude=./tests/proxmox/data --exclude=./tests/proxmox/out -c . | tar -C b -x && rm -rf /w/out && dotnet publish b/tests/proxmox/ReceiverHost -c Release -o /w/out -v q --nologo -m:1' || exit 1
 docker network create --subnet 10.213.78.0/28 $NET >/dev/null; mkdir -p "$DATA"
 docker run -d --name mbpve-server --network $NET --memory "${SERVER_MEMORY:-600m}" --cpus 2 -e MATBU_TEST_SECRET -v "$PWD/out:/app:ro" -v "$DATA:/data" $ASPNET dotnet /app/ReceiverHost.dll /data >/dev/null
 for i in $(seq 50); do [ -s "$DATA/fingerprint" ] && break; sleep 0.2; done
