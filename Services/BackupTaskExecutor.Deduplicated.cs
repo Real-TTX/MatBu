@@ -61,7 +61,7 @@ public sealed partial class BackupTaskExecutor
         if (sourceInstance.Role == InstanceRole.Primary)
         {
             await using var session = await repositories.OpenAsync(target, SessionOf(order), cancellationToken);
-            result = await RunSnapshotHereAsync(order, session, new JobProgress(store, job.Id), cancellationToken);
+            result = await RunSnapshotHereAsync(order, session, new JobProgress(store, job.Id), targetInstance, cancellationToken);
         }
         else if (sourceInstance.Id == targetInstance.Id)
         {
@@ -101,7 +101,8 @@ public sealed partial class BackupTaskExecutor
         }
         // Before the first run.
         catch (RepositoryNotFoundException) { }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        // A target that is out of contact would keep the run itself waiting for the same time once more.
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !(isBefore && commands.IsAway(targetInstance)))
         {
             // A target that does not answer is reported by the run itself.
             logger.LogWarning(ex, "Old versions of task {TaskId} could not be deleted", task.Id);
@@ -125,7 +126,7 @@ public sealed partial class BackupTaskExecutor
     /// A frozen mount holds its caller in the kernel, and no cancellation ends that. Such a run is left behind: the job ends with a message and makes room for the
     /// others, and a next run of the same group waits until this one is gone, because both would write the same state.
     /// </summary>
-    private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, CancellationToken cancellationToken)
+    private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, MatBuInstance targetInstance, CancellationToken cancellationToken)
     {
         if (_hanging.TryGetValue(order.Group, out var earlier) && !earlier.IsCompleted)
             throw new IOException("Der vorige Lauf hängt noch in einem Zugriff auf die Quelle oder das Ziel fest. Sobald sie wieder antworten oder MatBu neu gestartet wurde, geht es weiter.");
@@ -135,7 +136,11 @@ public sealed partial class BackupTaskExecutor
         var running = Task.Run(() => snapshotRunner.RunAsync(order, session, progress, token), CancellationToken.None);
         var isStalled = false;
         while (await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)) != running && !cancellationToken.IsCancellationRequested && !isStalled)
+        {
+            // The session bridges that for a while, and says so when it is too long.
+            if (commands.IsAway(targetInstance)) progress.CountFromNow();
             isStalled = progress.IsSilentFor(window);
+        }
         if (!running.IsCompleted)
         {
             stop.Cancel();
@@ -240,6 +245,9 @@ public sealed partial class BackupTaskExecutor
         {
             lock (_gate) return Stopwatch.GetElapsedTime(_movedAt) >= StallRules.PatienceFor(window, _last?.Current);
         }
+
+        /// <summary>The silence until now had another reason.</summary>
+        public void CountFromNow() { lock (_gate) _movedAt = Stopwatch.GetTimestamp(); }
 
         public void Report(SnapshotProgress value)
         {

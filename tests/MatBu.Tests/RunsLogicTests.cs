@@ -165,6 +165,15 @@ public sealed class RunsLogicTests : IDisposable
     }
 
     [Fact]
+    public void Cancel_AlsoARunThatWaitsForItsSecondary()
+    {
+        _store.UpdateJob(102, job => job.State = TransferJobLogic.Waiting);
+        Assert.Equal(CancelOutcome.Requested, TransferJobLogic.Cancel(Operator, 102));
+        Assert.True(Job(102).CancelRequested);
+        Assert.Contains(TransferJobLogic.Waiting, TransferJobLogic.States);
+    }
+
+    [Fact]
     public void Cancel_OnlyARunningRun()
     {
         Assert.Equal(CancelOutcome.NotRunning, TransferJobLogic.Cancel(Admin, 100));

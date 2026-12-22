@@ -106,7 +106,7 @@
                                 }
                                 @if (Model.CanEdit && TransferJobLogic.IsActive(job.State))
                                 {
-                                    <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="button" data-job-cancel="@job.Id" hidden="@(job.State != TransferJobLogic.Running || job.CancelRequested)" aria-label="Ausführung @job.Id abbrechen" data-tip="Abbrechen">@Ui.Icon("stop")</button>
+                                    <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="button" data-job-cancel="@job.Id" hidden="@job.CancelRequested" aria-label="Ausführung @job.Id abbrechen" data-tip="Abbrechen">@Ui.Icon("stop")</button>
                                 }
                             </div>
                         </td>

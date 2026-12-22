@@ -34,21 +34,12 @@ public sealed partial class BackupTaskExecutor(
     TransferSettingsStore transferSettings,
     ILogger<BackupTaskExecutor> logger)
 {
+    /// <summary>How often a run looks whether its Secondary is out of contact; tests shorten it.</summary>
+    internal TimeSpan LineCheck { get; set; } = TimeSpan.FromSeconds(5);
+
     public async Task ExecuteAsync(BackupTask task, CancellationToken cancellationToken)
     {
-        var data = store.ReadOverview();
-        var source = data.Objects.FirstOrDefault(item => item.Id == task.SourceId);
-        var target = data.Objects.FirstOrDefault(item => item.Id == task.TargetId);
-        var sourceInstance = source is null ? null : data.Instances.FirstOrDefault(instance => instance.Id == source.InstanceId);
-        var targetInstance = target is null ? null : data.Instances.FirstOrDefault(instance => instance.Id == target.InstanceId);
-
-        if (source is null || target is null)
-        {
-            MarkTask(task.Id, "Fehler");
-            return;
-        }
-
-        if (sourceInstance is null || targetInstance is null)
+        if (FindRoute(task) is not var (source, target, sourceInstance, targetInstance))
         {
             MarkTask(task.Id, "Fehler");
             return;
@@ -56,10 +47,12 @@ public sealed partial class BackupTaskExecutor(
 
         var start = StartOrResumeJob(task, source, target, sourceInstance, targetInstance);
         var job = ReadJob(start.JobId);
-        var cachePath = Path.Combine(archiveService.CacheDirectory, $"task-{task.Id}-{job.TransferId}.archive");
+        var cachePath = CachePathOf(job);
         var partialPath = cachePath + ".partial";
         var route = $"{source.Name} auf {sourceInstance.Name} → {target.Name} auf {targetInstance.Name}";
         var begin = DateTimeOffset.UtcNow;
+        string? phaseBefore = null;
+        using var line = new Timer(_ => phaseBefore = ShowLine(job.Id, [sourceInstance, targetInstance], phaseBefore), null, LineCheck, LineCheck);
 
         try
         {
@@ -67,7 +60,8 @@ public sealed partial class BackupTaskExecutor(
                 job.Id,
                 "Start",
                 start.Resumed ? "Resumed" : "Started",
-                start.Resumed ? $"Job wird als Versuch {job.Attempt} vom Checkpoint fortgesetzt." : $"Backup-Job wurde gestartet: {route}.",
+                start.HasWaited ? "Die Verbindung ist wieder da; der Lauf geht weiter."
+                    : start.Resumed ? $"Job wird als Versuch {job.Attempt} vom Checkpoint fortgesetzt." : $"Backup-Job wurde gestartet: {route}.",
                 "Primary",
                 cachePath);
             AppendStep(
@@ -197,7 +191,7 @@ public sealed partial class BackupTaskExecutor(
             // User-initiated cancel — the persisted flag is authoritative and covers both cancellation
             // sources (the per-job linked token AND a secondary command reporting "Cancelled", which throws
             // an OCE from WaitForCompletionAsync possibly before the 1s worker watcher trips the token).
-            await CancelJobAsync(task, job, cachePath, partialPath);
+            await CancelJobAsync(job);
             return;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -213,10 +207,25 @@ public sealed partial class BackupTaskExecutor(
             // the retry, and emit a spurious failure notification).
             if (ReadJob(job.Id).CancelRequested)
             {
-                await CancelJobAsync(task, job, cachePath, partialPath);
+                await CancelJobAsync(job);
                 return;
             }
             var currentJob = ReadJob(job.Id);
+            // Not for Proxmox: a guest that failed starts from the beginning anyway, and those that are through are left out.
+            var gotFurther = task.Method == BackupMethod.Deduplicated && source.Kind != ObjectKind.Proxmox && currentJob.BytesWritten >= ProgressThatCounts;
+            // It was the line that ended this one, so it is no attempt used up.
+            if (new[] { sourceInstance, targetInstance }.FirstOrDefault(commands.IsAway) is { } absent)
+            {
+                store.UpdateRun(job.Id, (stored, planned) =>
+                {
+                    MarkWaiting(stored, JobPhase.WaitingFor(absent.Name), commands.LastContact(absent) ?? DateTimeOffset.UtcNow);
+                    if (gotFurther) stored.Attempt = 1;
+                    if (planned is not null) (planned.State, planned.NextRetryDate, planned.UpdateDate) = ("Geplant", null, DateTimeOffset.UtcNow);
+                });
+                AppendWaitingStep(job.Id, absent);
+                logger.LogInformation(ex, "Task {TaskId} ({TaskName}) waits until {Instance} is back", task.Id, task.Name, absent.Name);
+                return;
+            }
             var incrementalCheckpoint = string.IsNullOrWhiteSpace(currentJob.TransferId)
                 ? string.Empty
                 : incrementalSources.TransferDirectory(currentJob.TransferId);
@@ -228,8 +237,6 @@ public sealed partial class BackupTaskExecutor(
             var bytes = chunked
                 ? currentJob.BytesTransferred
                 : File.Exists(checkpoint) ? new FileInfo(checkpoint).Length : 0;
-            // Not for Proxmox: a guest that failed starts from the beginning anyway, and those that are through are left out.
-            var gotFurther = task.Method == BackupMethod.Deduplicated && source.Kind != ObjectKind.Proxmox && currentJob.BytesWritten >= ProgressThatCounts;
             var retry = new RetryScheduleResult(currentJob.Attempt, 1, null);
             store.UpdateRun(job.Id, (stored, planned) =>
             {
@@ -252,6 +259,65 @@ public sealed partial class BackupTaskExecutor(
             logger.LogWarning(ex, "Task {TaskId} ({TaskName}) failed; retry will use the retained checkpoint", task.Id, task.Name);
         }
         finally { WarnAboutMacs(task, job.Id, sourceInstance, source, begin); }
+    }
+
+    private (BackupObject Source, BackupObject Target, MatBuInstance SourceInstance, MatBuInstance TargetInstance)? FindRoute(BackupTask task) => store.Query(data =>
+    {
+        var source = data.Objects.FirstOrDefault(item => item.Id == task.SourceId);
+        var target = data.Objects.FirstOrDefault(item => item.Id == task.TargetId);
+        return data.Instances.FirstOrDefault(item => item.Id == source?.InstanceId) is { } sourceInstance && data.Instances.FirstOrDefault(item => item.Id == target?.InstanceId) is { } targetInstance
+            ? (source!, target!, sourceInstance, targetInstance)
+            : ((BackupObject, BackupObject, MatBuInstance, MatBuInstance)?)null;
+    });
+
+    /// <summary>
+    /// The job cannot start while this Secondary is out of contact. Its run waits as long as that takes, uses up no attempt and holds up nobody. The job stays
+    /// "Geplant", so it also goes on by itself after a restart.
+    /// </summary>
+    internal void LetWait(BackupTask task, MatBuInstance absent)
+    {
+        var phase = JobPhase.WaitingFor(absent.Name);
+        if (!commands.IsAway(absent) || store.FindJobs("Queued").Any(job => job.TaskId == task.Id && job.Phase == phase) || FindRoute(task) is not var (source, target, sourceInstance, targetInstance)) return;
+        AppendWaitingStep(StartOrResumeJob(task, source, target, sourceInstance, targetInstance, phase).JobId, absent);
+        logger.LogInformation("Task {TaskId} ({TaskName}) waits until {Instance} is back", task.Id, task.Name, absent.Name);
+    }
+
+    private void AppendWaitingStep(long jobId, MatBuInstance absent) =>
+        AppendStep(jobId, "Verbindung", "Queued", $"{commands.DescribeAway(absent)}. Der Job geht von selbst weiter, sobald der Standort wieder da ist.", absent.Name, "");
+
+    private static void MarkWaiting(TransferJob job, string phase, DateTimeOffset since)
+    {
+        (job.State, job.Phase, job.Error, job.UpdateDate) = ("Queued", phase, "", since);
+        job.SpeedBytesPerSecond = job.ReadSpeedBytesPerSecond = job.WriteSpeedBytesPerSecond = 0;
+    }
+
+    /// <summary>Shows in a run that its Secondary is out of contact for the moment. The work on a repository bridges that.</summary>
+    /// <param name="phaseBefore">What the run showed before that; null while the line is up.</param>
+    private string? ShowLine(long jobId, MatBuInstance[] needed, string? phaseBefore)
+    {
+        var absent = needed.FirstOrDefault(commands.IsAway);
+        if (absent is null && phaseBefore is null) return null;
+        var before = phaseBefore;
+        try
+        {
+            store.UpdateJob(jobId, job =>
+            {
+                if (job.State != "Running" || job.CancelRequested) return;
+                var isShown = needed.Any(item => job.Phase == JobPhase.WaitingFor(item.Name));
+                if (absent is null)
+                {
+                    if (isShown) job.Phase = before!;
+                    before = null;
+                }
+                else if (!isShown)
+                {
+                    (before, job.Phase) = (job.Phase, JobPhase.WaitingFor(absent.Name));
+                    job.SpeedBytesPerSecond = job.ReadSpeedBytesPerSecond = job.WriteSpeedBytesPerSecond = 0;
+                }
+            });
+        }
+        catch (Exception ex) { logger.LogDebug(ex, "The line of run {JobId} could not be shown", jobId); }
+        return before;
     }
 
     /// <summary>The disk image of a Mac that was written to while it was read may be of no use; the version of the next run is.</summary>
@@ -914,33 +980,41 @@ public sealed partial class BackupTaskExecutor(
         BackupObject source,
         BackupObject target,
         MatBuInstance sourceInstance,
-        MatBuInstance targetInstance)
+        MatBuInstance targetInstance,
+        string? waitingPhase = null)
     {
         long id = 0;
-        var resumed = false;
+        var (resumed, hasWaited) = (false, false);
         store.Update(data =>
         {
+            var now = DateTimeOffset.UtcNow;
             var previous = data.TransferJobs
                 .Where(job => job.TaskId == task.Id)
                 .OrderByDescending(job => job.Id)
                 .FirstOrDefault();
             var isFurtherAttempt = false;
             if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned)
-                (isFurtherAttempt, planned.NextRetryDate, planned.State, planned.UpdateDate) = (planned.NextRetryDate is not null, null, "Läuft", DateTimeOffset.UtcNow);
-            if (previous?.State == "Fehler" && !string.IsNullOrWhiteSpace(previous.TransferId) && (isFurtherAttempt || !BackupScheduler.StartsAnew(task, source.Kind)))
+                (isFurtherAttempt, planned.NextRetryDate, planned.State, planned.UpdateDate) = (planned.NextRetryDate is not null, null, waitingPhase is null ? "Läuft" : "Geplant", now);
+            hasWaited = previous?.State == "Queued";
+            // "Running" is one whose end could not be written.
+            if (previous is not null && !string.IsNullOrWhiteSpace(previous.TransferId) &&
+                (hasWaited || previous.State is "Fehler" or "Running" && (isFurtherAttempt || !BackupScheduler.StartsAnew(task, source.Kind))))
             {
                 id = previous.Id;
                 resumed = true;
-                previous.Attempt = Math.Max(1, previous.Attempt) + 1;
+                // A new start has all its attempts, also when it goes on with a run that has used up its own; waiting was none.
+                if (!hasWaited) previous.Attempt = isFurtherAttempt ? Math.Max(1, previous.Attempt) + 1 : 1;
                 previous.State = "Running";
+                previous.Phase = JobPhase.Preparing;
                 previous.Error = "";
-                previous.UpdateDate = DateTimeOffset.UtcNow;
+                previous.UpdateDate = now;
                 ApplyRouteSnapshot(previous, task, source, target, sourceInstance, targetInstance, JobLabelSnapshots.Create(data, task.Id));
+                if (waitingPhase is not null) MarkWaiting(previous, waitingPhase, now);
                 return;
             }
+            if (previous?.State == "Running") (previous.State, previous.Phase) = ("Fehler", JobPhase.Failed);
 
             id = store.NextId(data.TransferJobs.Select(job => job.Id));
-            var now = DateTimeOffset.UtcNow;
             var job = new TransferJob
             {
                 Id = id,
@@ -952,9 +1026,10 @@ public sealed partial class BackupTaskExecutor(
                 UpdateDate = now
             };
             ApplyRouteSnapshot(job, task, source, target, sourceInstance, targetInstance, JobLabelSnapshots.Create(data, task.Id));
+            if (waitingPhase is not null) MarkWaiting(job, waitingPhase, now);
             data.TransferJobs.Add(job);
         });
-        return new JobStartResult(id, resumed);
+        return new JobStartResult(id, resumed, hasWaited);
     }
 
     private static void ApplyRouteSnapshot(
@@ -1070,9 +1145,21 @@ public sealed partial class BackupTaskExecutor(
         if (task.State != "Geplant") (task.State, task.NextRetryDate) = (state, null);
     }
 
-    private async Task CancelJobAsync(BackupTask task, TransferJob job, string cachePath, string partialPath)
+    /// <summary>The runs that wait for a Secondary and that nobody wants any more: they were cancelled, or their job was deleted.</summary>
+    internal List<TransferJob> FindUnwantedWaits()
+    {
+        var waiting = store.FindJobs("Queued");
+        if (waiting.Count == 0) return waiting;
+        var tasks = store.Query(data => data.Tasks.Select(task => task.Id).ToHashSet());
+        return [.. waiting.Where(job => job.CancelRequested || !tasks.Contains(job.TaskId))];
+    }
+
+    private string CachePathOf(TransferJob job) => Path.Combine(archiveService.CacheDirectory, $"task-{job.TaskId}-{job.TransferId}.archive");
+
+    internal async Task CancelJobAsync(TransferJob job)
     {
         var current = ReadJob(job.Id);
+        var cachePath = CachePathOf(current);
         if (Guid.TryParse(current.TransferId, out _))
         {
             try { await transfers.CancelTransferAsync(job.Id, current.TransferId, CancellationToken.None); }
@@ -1080,7 +1167,7 @@ public sealed partial class BackupTaskExecutor(
             TryDeleteDirectory(incrementalSources.TransferDirectory(current.TransferId));
         }
         TryDelete(cachePath);
-        TryDelete(partialPath);
+        TryDelete(cachePath + ".partial");
         store.UpdateRun(job.Id, (stored, planned) =>
         {
             Apply(stored, "Abgebrochen", current.BytesTransferred, current.TotalBytes, cachePath, speed: 0);
@@ -1092,7 +1179,7 @@ public sealed partial class BackupTaskExecutor(
         AppendStep(job.Id, "Abschluss", "Cancelled", TransferJobLogic.IsRestorable(current)
             ? "Backup wurde auf Benutzerwunsch abgebrochen. Die schon gesicherten Gäste bleiben erhalten."
             : "Backup wurde auf Benutzerwunsch abgebrochen; Teilartefakte wurden entfernt.", "Primary", cachePath);
-        logger.LogInformation("Task {TaskId} ({TaskName}) job {JobId} was cancelled by the user", task.Id, task.Name, job.Id);
+        logger.LogInformation("Task {TaskId} ({TaskName}) job {JobId} was cancelled by the user", current.TaskId, current.TaskName, job.Id);
     }
 
     /// <summary>Plans the next attempt of a job whose run has failed, or none if it has used them all.</summary>
@@ -1297,6 +1384,6 @@ public sealed partial class BackupTaskExecutor(
         try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
     }
 
-    private sealed record JobStartResult(long JobId, bool Resumed);
+    private sealed record JobStartResult(long JobId, bool Resumed, bool HasWaited);
     internal sealed record RetryScheduleResult(int Attempt, int MaxAttempts, DateTimeOffset? NextRetryDate);
 }

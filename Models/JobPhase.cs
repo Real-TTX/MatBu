@@ -23,4 +23,7 @@ public static class JobPhase
     public const string Failed = "Fehlgeschlagen";
     public const string Cancelling = "Wird abgebrochen";
     public const string Cancelled = "Abgebrochen";
+
+    /// <summary>The run needs a Secondary that is out of contact, and goes on when it is back.</summary>
+    public static string WaitingFor(string instance) => $"Wartet auf {instance}";
 }

@@ -12,6 +12,7 @@ namespace MatBu.Services;
 public sealed class DockerVolumeBackupWorker(
     PersistentStore store,
     BackupTaskExecutor executor,
+    SecondaryCommandService commands,
     DockerConsistencyService consistency,
     IHostEnvironment environment,
     ILogger<DockerVolumeBackupWorker> logger) : BackgroundService
@@ -47,11 +48,16 @@ public sealed class DockerVolumeBackupWorker(
             {
                 foreach (var ended in running.Where(item => item.Value.Work.IsCompleted).Select(item => item.Key).ToList()) running.Remove(ended);
                 RecoverInterruptedJobs(running.Keys);
-                foreach (var (task, route) in PlannedJobs())
+                foreach (var job in executor.FindUnwantedWaits().Where(job => !running.ContainsKey(job.TaskId)))
+                    running.Add(job.TaskId, (new JobRoute(true, job.SourceInstanceId, 0), Task.Run(() => CancelAsync(job), CancellationToken.None)));
+                foreach (var (task, route, absent) in PlannedJobs())
                 {
                     // Planned again while it still runs: it starts anew when it is through.
-                    if (running.ContainsKey(task.Id) || !JobLanes.MayStart(route, [.. running.Values.Select(item => item.Route)])) continue;
-                    running.Add(task.Id, (route, Task.Run(() => RunAsync(task, stoppingToken), CancellationToken.None)));
+                    if (running.ContainsKey(task.Id)) continue;
+                    if (absent is not null) executor.LetWait(task, absent);
+                    else if (JobLanes.MayStart(route, RoutesAtWork(running.Values.Select(item => item.Route)))) running.Add(task.Id, (route, Task.Run(() => RunAsync(task, stoppingToken), CancellationToken.None)));
+                    // Its Secondary is back, now it only waits for its turn.
+                    else foreach (var job in store.FindJobs("Queued").Where(job => job.TaskId == task.Id && job.Phase != JobPhase.Queued)) store.UpdateJob(job.Id, item => item.Phase = JobPhase.Queued);
                 }
                 // When a job is through, the next one does not wait for the whole cycle.
                 await Task.WhenAny([Task.Delay(CyclePause, stoppingToken), .. running.Values.Select(item => item.Work)]);
@@ -69,14 +75,28 @@ public sealed class DockerVolumeBackupWorker(
         await Task.WhenAll(running.Values.Select(item => item.Work));
     }
 
-    /// <summary>What may start now. A job whose source a Mac is backing up to at the moment stays planned, and keeps nobody else waiting.</summary>
-    internal List<(BackupTask Task, JobRoute Route)> PlannedJobs()
+    /// <summary>
+    /// What may start now, or could if the Secondary named with it were not out of contact. A job whose source a Mac is backing up to at the moment stays planned, and
+    /// keeps nobody else waiting.
+    /// </summary>
+    internal List<(BackupTask Task, JobRoute Route, MatBuInstance? Absent)> PlannedJobs()
     {
         var now = DateTimeOffset.UtcNow;
         var planned = store.Query(data => data.Tasks.Where(task => task.State == "Geplant").ToList().Select(task =>
-            (Task: task, Route: new JobRoute(task.Method == BackupMethod.Deduplicated, InstanceOf(data, task.SourceId), InstanceOf(data, task.TargetId)), Writer: TimeMachineRules.FindWriter(data, task, now)?.Name)).ToList());
+        {
+            var route = new JobRoute(task.Method == BackupMethod.Deduplicated, InstanceOf(data, task.SourceId), InstanceOf(data, task.TargetId));
+            var absent = data.Instances.FirstOrDefault(item => (item.Id == route.SourceInstanceId || item.Id == route.TargetInstanceId) && !commands.IsInContact(item));
+            return (Task: task, Route: route, Absent: absent, Writer: TimeMachineRules.FindWriter(data, task, now)?.Name);
+        }).ToList());
         foreach (var id in _waitingForMac.Keys.Where(id => planned.All(item => item.Task.Id != id || item.Writer is null)).ToList()) _waitingForMac.Remove(id);
-        return [.. planned.Where(item => MayStart(item.Task, item.Writer, now)).Select(item => (item.Task, item.Route))];
+        return [.. planned.Where(item => MayStart(item.Task, item.Writer, now)).Select(item => (item.Task, item.Route, item.Absent))];
+    }
+
+    /// <summary>A run that bridges an outage reads and writes nothing meanwhile and keeps no other one waiting. The older methods share their caches all the same.</summary>
+    private List<JobRoute> RoutesAtWork(IEnumerable<JobRoute> running)
+    {
+        var away = store.Query(data => data.Instances.Where(commands.IsAway).Select(item => item.Id).ToHashSet());
+        return [.. running.Where(route => !route.Deduplicated || !away.Contains(route.SourceInstanceId) && !away.Contains(route.TargetInstanceId))];
     }
 
     private bool MayStart(BackupTask task, string? writer, DateTimeOffset now)
@@ -87,6 +107,12 @@ public sealed class DockerVolumeBackupWorker(
     }
 
     private static long InstanceOf(AppData data, long objectId) => data.Objects.FirstOrDefault(item => item.Id == objectId)?.InstanceId ?? 0;
+
+    private async Task CancelAsync(TransferJob job)
+    {
+        try { await executor.CancelJobAsync(job); }
+        catch (Exception ex) { logger.LogWarning(ex, "Waiting run {JobId} could not be ended", job.Id); }
+    }
 
     private async Task RunAsync(BackupTask task, CancellationToken stoppingToken)
     {
