@@ -4,6 +4,11 @@ namespace MatBu.Services;
 
 public sealed record BackupStorageMetrics(long CurrentBytes, long TotalWithVersionsBytes, int VersionCount)
 {
+    /// <summary>
+    /// The versions lie in a deduplicating repository: <see cref="TotalWithVersionsBytes"/> is what the whole repository occupies, for all jobs that use it, because
+    /// blocks belong to no single one (0 = not known yet). Whoever adds up jobs has to leave it out.
+    /// </summary>
+    public bool IsShared { get; init; }
     public long VersionBytes => Math.Max(0, TotalWithVersionsBytes - CurrentBytes);
     public bool HasBackup => VersionCount > 0;
 }
@@ -23,15 +28,16 @@ public static class BackupStorageMetricsCalculator
 
         var jobIds = jobs.Select(job => job.Id).ToHashSet();
         var snapshots = data.BackupSnapshots
-            .Where(snapshot => snapshot.TaskId == taskId && snapshot.State.Equals("Completed", StringComparison.OrdinalIgnoreCase) && jobIds.Contains(snapshot.TransferJobId))
+            .Where(snapshot => snapshot.TaskId == taskId && snapshot.State is "Completed" or "Damaged" && jobIds.Contains(snapshot.TransferJobId))
             .OrderBy(snapshot => snapshot.CreateDate)
             .ToList();
-        var snapshotsByJob = snapshots.ToDictionary(snapshot => snapshot.TransferJobId);
+        // Several versions only for a run that saved several guests of Proxmox.
+        var snapshotsByJob = snapshots.GroupBy(snapshot => snapshot.TransferJobId).ToDictionary(group => group.Key, group => group.Sum(snapshot => snapshot.TotalBytes));
 
         var latestJob = jobs[^1];
-        var currentBytes = snapshotsByJob.TryGetValue(latestJob.Id, out var latestSnapshot)
-            ? latestSnapshot.TotalBytes
-            : JobSize(latestJob);
+        var currentBytes = snapshotsByJob.TryGetValue(latestJob.Id, out var latestBytes) ? latestBytes : JobSize(latestJob);
+        if (latestJob.Method == BackupMethod.Deduplicated)
+            return new BackupStorageMetrics(currentBytes, data.Repositories.FirstOrDefault(item => item.ObjectId == latestJob.TargetObjectId)?.StoredBytes ?? 0, jobs.Count) { IsShared = true };
 
         // Reverse Incremental speichert beim ersten Lauf den Current-Stand und danach nur
         // die neuen/ersetzten Blöcke. Die Summe der gespeicherten Snapshot-Blöcke bildet
@@ -46,8 +52,8 @@ public static class BackupStorageMetricsCalculator
 
     public static long VersionSize(AppData data, TransferJob job)
     {
-        var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.Id == job.SnapshotId || item.TransferJobId == job.Id);
-        return snapshot?.TotalBytes ?? JobSize(job);
+        var snapshots = data.BackupSnapshots.Where(item => item.Id == job.SnapshotId || item.TransferJobId == job.Id).ToList();
+        return snapshots.Count > 0 ? snapshots.Sum(item => item.TotalBytes) : JobSize(job);
     }
 
     private static bool IsBackupVersion(TransferJob job, long taskId, string? taskToken) =>

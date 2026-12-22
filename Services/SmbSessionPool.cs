@@ -18,6 +18,10 @@ namespace MatBu.Services;
 public sealed class SmbOperationException(string message, bool isTransient, Exception? inner = null) : IOException(message, inner)
 {
     public bool IsTransient { get; } = isTransient;
+    /// <summary>The share has no room left.</summary>
+    public bool IsFull { get; init; }
+    /// <summary>Somebody else has this one file open; the share itself answers.</summary>
+    public bool IsLocked { get; init; }
 }
 
 internal readonly record struct SmbSessionKey(string Server, string ShareName, string Domain, string Username, string Password, bool IsGuest);

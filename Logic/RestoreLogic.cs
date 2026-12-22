@@ -1,16 +1,20 @@
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 
 namespace MatBu.Logic;
 
 /// <summary>A backup version of the timeline.</summary>
 public sealed record RestoreVersion(long Id, DateTimeOffset CreateDate, string TargetInstanceName, string Destination, long SizeBytes);
 
-/// <summary>An object a restore can write into (a local folder or a Docker volume on an enabled instance).</summary>
+/// <summary>An object a restore can write into (a local folder or a Docker volume on an enabled instance, from a repository also a share).</summary>
 public sealed record RestoreTarget(long Id, string Name, ObjectKind Kind, string Location, string InstanceName);
 
 /// <summary>A folder of the path above the list ("Backup › daten › 2026").</summary>
 public sealed record RestoreBreadcrumb(string Label, string Folder);
+
+/// <summary>A restore that was started. <see cref="Result"/> is null while it goes on in the background (<see cref="TransferJobLogic"/> shows how far it is).</summary>
+public sealed record RestoreStart(long RestoreJobId, RestoreExecutionResult? Result);
 
 /// <summary>
 /// What the restore explorer shows: the job, the chosen version (null when the job has none yet), the timeline of its versions, the
@@ -65,7 +69,7 @@ public static class RestoreLogic
 
         task ??= new BackupTask { Id = version!.TaskId, Token = version.TaskToken, Name = version.TaskName };
         var storage = BackupStorageMetricsCalculator.Calculate(data, task.Id, task.Token);
-        var targets = Targets(data);
+        var targets = Targets(data, version);
         if (version is null)
         {
             return new RestoreExplorer(task, null, [], targets, storage, 0, "", "", "", [], [], null);
@@ -80,9 +84,12 @@ public static class RestoreLogic
         string? error = null;
         try
         {
-            currentFolder = RestoreArchiveService.NormalizeFolder(folder);
+            // The names in a repository are exact: a backslash or a space at the end belongs to them.
+            currentFolder = IsInRepository(version) ? (folder ?? "").Trim('/') : RestoreArchiveService.NormalizeFolder(folder);
             breadcrumbs = Breadcrumbs(currentFolder);
-            var all = await biz.Service<RestoreArchiveService>().BrowseAsync(version, currentFolder, cancellationToken);
+            var all = IsInRepository(version)
+                ? await biz.Service<RepositoryRestoreService>().BrowseAsync(version, currentFolder, cancellationToken)
+                : await biz.Service<RestoreArchiveService>().BrowseAsync(version, currentFolder, cancellationToken);
             entries = Sort(Search(all, search), sort);
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
@@ -117,7 +124,9 @@ public static class RestoreLogic
 
         try
         {
-            return await biz.Service<RestoreArchiveService>().OpenFileAsync(version, entryPath ?? "", biz.UserId, cancellationToken);
+            return IsInRepository(version)
+                ? await biz.Service<RepositoryRestoreService>().OpenFileAsync(version, entryPath ?? "", biz.UserId, cancellationToken)
+                : await biz.Service<RestoreArchiveService>().OpenFileAsync(version, entryPath ?? "", biz.UserId, cancellationToken);
         }
         catch (FileNotFoundException)
         {
@@ -129,14 +138,18 @@ public static class RestoreLogic
         }
     }
 
-    /// <summary>Restores the <paramref name="paths"/> of a version into a new folder <paramref name="folderName"/> of the target.</summary>
-    public static async Task<RestoreExecutionResult> RestoreAsync(
+    /// <summary>
+    /// Restores the <paramref name="paths"/> of a version into a new folder <paramref name="folderName"/> of the target; with <paramref name="isWholeVersion"/> everything (only
+    /// from a repository, where nothing has to be packed first).
+    /// </summary>
+    public static async Task<RestoreStart> RestoreAsync(
         Biz biz,
         long versionId,
         long targetId,
         IReadOnlyCollection<string> paths,
         string? folderName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isWholeVersion = false)
     {
         biz.RequireEditor();
         var data = biz.Store.ReadOverview();
@@ -147,12 +160,13 @@ public static class RestoreLogic
             throw new BizException("Diese Backupversion wurde durch die Retention entfernt und kann nicht mehr wiederhergestellt werden.");
         }
 
-        if (Targets(data).All(target => target.Id != targetId))
+        if (Targets(data, version).All(target => target.Id != targetId))
         {
             throw new BizException("Das ausgewählte Restore-Ziel wurde nicht gefunden.", "RestoreTargetId");
         }
 
-        if (paths.All(string.IsNullOrWhiteSpace))
+        isWholeVersion &= IsInRepository(version);
+        if (!isWholeVersion && paths.All(string.IsNullOrWhiteSpace))
         {
             throw new BizException("Wähle mindestens eine Datei oder einen Ordner für den Restore aus.");
         }
@@ -160,7 +174,14 @@ public static class RestoreLogic
         var targetObject = data.Objects.First(item => item.Id == targetId);
         try
         {
-            return await biz.Service<RestoreExecutionService>().ExecuteAsync(version, targetObject, paths, folderName, biz.UserId, cancellationToken);
+            if (IsInRepository(version))
+            {
+                if (!TransferJobLogic.IsBackupVersion(version)) throw new InvalidOperationException("Nur eine erfolgreich abgeschlossene Backupversion kann wiederhergestellt werden.");
+                var selection = isWholeVersion ? [] : paths.Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.Ordinal).ToList();
+                return new RestoreStart(biz.Service<RepositoryRestoreService>().Start(version, targetObject, selection, RestoreExecutionService.NormalizeRestoreFolderName(folderName, version), biz.UserId), null);
+            }
+            var result = await biz.Service<RestoreExecutionService>().ExecuteAsync(version, targetObject, paths, folderName, biz.UserId, cancellationToken);
+            return new RestoreStart(result.RestoreJobId, result);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -169,9 +190,13 @@ public static class RestoreLogic
         }
     }
 
-    /// <summary>The objects a restore can write into: local folders and Docker volumes that are not only a source, on an enabled instance.</summary>
-    private static IReadOnlyList<RestoreTarget> Targets(AppData data) => data.Objects
-        .Where(item => item.Direction != ObjectDirection.Source && item.Kind is ObjectKind.LocalFolder or ObjectKind.DockerVolume)
+    /// <summary>The version lies in a deduplicating repository, not in an archive or in the folders of the older methods.</summary>
+    public static bool IsInRepository(TransferJob version) => version.Method == BackupMethod.Deduplicated;
+
+    /// <summary>The objects a restore can write into: folders, Docker volumes and (from a repository) shares that are not only a source, on an enabled instance.</summary>
+    private static IReadOnlyList<RestoreTarget> Targets(AppData data, TransferJob? version) => data.Objects
+        .Where(item => item.Direction != ObjectDirection.Source &&
+            (item.Kind is ObjectKind.LocalFolder or ObjectKind.DockerVolume || item.Kind == ObjectKind.Smb && version is not null && IsInRepository(version)))
         .Select(item => new { Object = item, Instance = data.Instances.FirstOrDefault(instance => instance.Id == item.InstanceId) })
         .Where(item => item.Instance is { Enabled: true })
         .OrderBy(item => item.Object.Name, StringComparer.OrdinalIgnoreCase)

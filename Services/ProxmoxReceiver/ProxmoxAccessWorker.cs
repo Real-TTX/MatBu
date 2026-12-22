@@ -1,0 +1,111 @@
+using System.Collections.Concurrent;
+using System.Text;
+using MatBu.Data;
+using MatBu.Models;
+using MatBu.Services.Repository;
+
+namespace MatBu.Services.ProxmoxReceiver;
+
+/// <summary>
+/// At the Primary: sees to it that every MatBu with a repository Proxmox may write into runs its receiver with the current accesses - this one directly, a Secondary
+/// by a command. A changed password of a share or a moved target is brought there as well, because everything is compared again and again.
+/// </summary>
+public sealed class ProxmoxAccessWorker(
+    PersistentStore store, RepositoryAccess repositories, RepositoryRelay relay, SecondaryCommandService commands, ProxmoxReceiverHost host, ILogger<ProxmoxAccessWorker> logger) : BackgroundService
+{
+    private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RepeatAfterError = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan CommandPatience = TimeSpan.FromMinutes(2);
+
+    private readonly ConcurrentDictionary<long, (string Fingerprint, ReceiverState State, DateTimeOffset Date)> _applied = new();
+    private readonly ConcurrentDictionary<long, Task> _pushing = new();
+    private readonly SemaphoreSlim _signal = new(0);
+
+    /// <summary>Somebody has just changed an access.</summary>
+    public void Wake() => _signal.Release();
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (MatBuRole.IsSecondary || MatBuRole.IsTransferWorker) return;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                foreach (var instance in store.Query(data => data.Instances.Where(item => item.Enabled).ToList()))
+                    if (!_pushing.TryGetValue(instance.Id, out var running) || running.IsCompleted)
+                        _pushing[instance.Id] = PushAsync(instance, stoppingToken);
+            }
+            catch (Exception ex) { logger.LogError(ex, "Looking after the Proxmox accesses failed"); }
+            try { await _signal.WaitAsync(CheckInterval, stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+        await Task.WhenAll(_pushing.Values);
+    }
+
+    internal ReceiverSettings SettingsFor(long instanceId)
+    {
+        var accesses = store.Query(data => data.ProxmoxAccesses.Where(item => item.Enabled)
+            .Join(data.Objects.Where(item => item.InstanceId == instanceId && RepositoryAccess.CanHoldRepository(item.Kind)), access => access.ObjectId, target => target.Id, (access, target) => (Access: access, Target: target))
+            .OrderBy(item => item.Access.Name, StringComparer.Ordinal).ToList());
+        return new ReceiverSettings
+        {
+            Accesses = [.. accesses.Select(item => new ReceiverAccess { Name = item.Access.Name, TokenId = item.Access.TokenId, SecretHash = item.Access.SecretHash, Target = repositories.Describe(item.Target) })]
+        };
+    }
+
+    private async Task PushAsync(MatBuInstance instance, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var settings = SettingsFor(instance.Id);
+            var fingerprint = settings.Fingerprint();
+            var isKnown = _applied.TryGetValue(instance.Id, out var applied) && applied.Fingerprint == fingerprint;
+            if (instance.Role == InstanceRole.Primary)
+            {
+                var state = isKnown ? host.State : await host.ApplyAsync(settings, cancellationToken);
+                if (!isKnown || state != applied.State) Remember(instance, fingerprint, state);
+                return;
+            }
+            if (isKnown && (applied.State.Error.Length == 0 || DateTimeOffset.UtcNow - applied.Date < RepeatAfterError)) return;
+            if (!MatBuCapabilities.Has(instance, MatBuCapabilities.ProxmoxReceiver) || !relay.IsConnected(instance.Id))
+            {
+                if (settings.Accesses.Count > 0 && !isKnown)
+                    Show(instance, null, MatBuCapabilities.Has(instance, MatBuCapabilities.ProxmoxReceiver)
+                        ? $"Wartet auf die Secondary „{instance.Name}“."
+                        : $"Die Secondary „{instance.Name}“ ist zu alt dafür. Bitte dort MatBu aktualisieren.");
+                return;
+            }
+            var commandId = commands.Queue(instance.Id, SecondaryCommandKind.ConfigureProxmoxReceiver, $"proxmox-receiver-{instance.Id}", settings);
+            var command = await commands.WaitForCompletionAsync(commandId, CommandPatience, cancellationToken);
+            if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary hat nicht geantwortet." : command.Error);
+            Remember(instance, fingerprint, RepositoryJson.FromBytes<ReceiverState>(Encoding.UTF8.GetBytes(command.ResultJson)));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The Proxmox accesses could not be brought to instance {Instance}", instance.Name);
+            Show(instance, null, ex.Message);
+        }
+    }
+
+    private void Remember(MatBuInstance instance, string fingerprint, ReceiverState state)
+    {
+        _applied[instance.Id] = (fingerprint, state, DateTimeOffset.UtcNow);
+        Show(instance, state, state.Error.Length > 0 ? $"Der Empfang auf „{instance.Name}“ läuft nicht: {state.Error}" : "");
+    }
+
+    /// <summary>For the page of the repository.</summary>
+    private void Show(MatBuInstance instance, ReceiverState? state, string message)
+    {
+        var ids = store.Query(data => data.Objects.Where(item => item.InstanceId == instance.Id).Select(item => item.Id).ToHashSet());
+        if (!store.Query(data => data.ProxmoxAccesses.Any(item => ids.Contains(item.ObjectId) && (state is not null || item.ReceiverMessage != message)))) return;
+        store.Update(data =>
+        {
+            foreach (var access in data.ProxmoxAccesses.Where(item => ids.Contains(item.ObjectId)))
+            {
+                (access.ReceiverMessage, access.ReceiverDate) = (message, DateTimeOffset.UtcNow);
+                if (state is { Fingerprint.Length: > 0 }) (access.ReceiverPort, access.ReceiverFingerprint) = (state.Port, state.Fingerprint);
+            }
+        });
+    }
+}

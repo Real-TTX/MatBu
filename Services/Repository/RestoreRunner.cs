@@ -1,0 +1,76 @@
+using MatBu.Models;
+
+namespace MatBu.Services.Repository;
+
+/// <summary>One restore as the computer with the target gets it.</summary>
+public sealed record RestoreOrder
+{
+    public string SnapshotId { get; init; } = "";
+    public IReadOnlyList<string> Paths { get; init; } = [];
+    public GatewayTargetRequest Target { get; init; } = new(0, ObjectKind.LocalFolder, "", null, null);
+    /// <summary>The new folder in the target that takes everything.</summary>
+    public string FolderName { get; init; } = "";
+    /// <summary>The repository is elsewhere: the session the Primary has opened.</summary>
+    public string SessionId { get; init; } = "";
+    public RepositoryTarget? Repository { get; init; }
+}
+
+/// <summary>Writes files of a version where the target is, reading from a repository that may be anywhere. Nothing is packed or cached on the way.</summary>
+public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer, DockerVolumes volumes, SmbClientService smb, string dataPath)
+{
+    private readonly MetadataCache _cache = new(Path.Combine(dataPath, "source-state", "restore-metadata"));
+
+    public async Task<RestoreReport> RunLocalAsync(RestoreOrder order, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
+    {
+        var repository = order.Repository ?? throw new InvalidOperationException("Der Auftrag nennt kein Repository.");
+        await using var session = await host.OpenSessionAsync(repository, SessionOf(order), cancellationToken);
+        return await RunAsync(order, session, progress, cancellationToken);
+    }
+
+    /// <summary>With the cache for lists of files that all restores of this computer share.</summary>
+    public RepositoryReader CreateReader(IRepositorySession session) => new(session, _cache);
+
+    public static SessionRequest SessionOf(RestoreOrder order) => new() { Purpose = SessionPurpose.Read, SnapshotId = order.SnapshotId };
+
+    public async Task<RestoreReport> RunAsync(RestoreOrder order, IRepositorySession session, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
+    {
+        var snapshot = await session.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
+        if (snapshot.Kind != SnapshotDocument.FilesKind) throw new RepositoryException("Eine VM oder ein Container wird in Proxmox wiederhergestellt; dort steht MatBu als Storage.");
+        var reader = CreateReader(session);
+
+        async Task<RestoreReport> WriteAsync(IRestoreTarget target)
+        {
+            await using (target) return await restorer.RunAsync(snapshot, reader, order.Paths, target, progress, cancellationToken);
+        }
+
+        switch (order.Target.Kind)
+        {
+            case ObjectKind.LocalFolder:
+                if (!Directory.Exists(order.Target.Location)) throw new DirectoryNotFoundException($"Der Zielordner '{order.Target.Location}' ist nicht da. Ist die Freigabe eingehängt?");
+                return await WriteAsync(new LocalRestoreTarget(Path.Combine(order.Target.Location, order.FolderName)));
+            case ObjectKind.Smb:
+                (string, string)? credential = string.IsNullOrWhiteSpace(order.Target.SmbUsername) ? null : (order.Target.SmbUsername, order.Target.SmbPassword ?? "");
+                return await WriteAsync(new SmbRestoreTarget(smb, order.Target.Location, order.FolderName, credential));
+            case ObjectKind.DockerVolume:
+                return await volumes.WriteAsync(order.Target.Location, (output, _) => WriteAsync(new SubfolderTarget(new TarRestoreTarget(output), order.FolderName)), cancellationToken);
+            default:
+                throw new RepositoryException($"In Ziele vom Typ {order.Target.Kind} kann MatBu nicht wiederherstellen.");
+        }
+    }
+
+    /// <summary>Puts everything into a folder of the archive.</summary>
+    private sealed class SubfolderTarget(IRestoreTarget inner, string folder) : IRestoreTarget
+    {
+        private ManifestEntry Move(ManifestEntry entry) => entry with
+        {
+            Folder = entry.Folder.Length == 0 ? folder : folder + "/" + entry.Folder,
+            Link = entry.Type == EntryType.HardLink ? folder + "/" + entry.Link : entry.Link
+        };
+
+        public Task WriteFolderAsync(ManifestEntry entry, CancellationToken cancellationToken) => inner.WriteFolderAsync(Move(entry), cancellationToken);
+        public Task<bool> WriteFileAsync(ManifestEntry entry, RepositoryReader reader, CancellationToken cancellationToken) => inner.WriteFileAsync(Move(entry), reader, cancellationToken);
+        public Task WriteLinkAsync(ManifestEntry entry, CancellationToken cancellationToken) => inner.WriteLinkAsync(Move(entry), cancellationToken);
+        public Task FinishAsync(CancellationToken cancellationToken) => inner.FinishAsync(cancellationToken);
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+}

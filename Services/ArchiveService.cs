@@ -355,7 +355,7 @@ public sealed class ArchiveService(IHostEnvironment environment, SmbClientServic
         }
     }
 
-    private static HttpClient CreateDockerClient()
+    internal static HttpClient CreateDockerClient()
     {
         var socket = Environment.GetEnvironmentVariable("DOCKER_SOCKET_PATH") ?? "/var/run/docker.sock";
         var handler = new SocketsHttpHandler

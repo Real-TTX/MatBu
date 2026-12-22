@@ -6,6 +6,8 @@ using MatBu.Logic;
 using MatBu.Models;
 using MatBu.Platform;
 using MatBu.Services;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
 using MatPlatform;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -67,6 +69,11 @@ builder.Services.AddSingleton<ReverseIncrementalRepositoryService>();
 builder.Services.AddSingleton<BackupRetentionService>();
 builder.Services.AddSingleton<RestoreArchiveService>();
 builder.Services.AddSingleton<RestoreExecutionService>();
+builder.Services.AddRepositories(dataPath);
+builder.Services.AddHostedService(provider => provider.GetRequiredService<RepositoryCare>());
+builder.Services.AddHostedService<SecondaryRepositoryWorker>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<ProxmoxReceiverHost>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<ProxmoxAccessWorker>());
 builder.Services.AddSingleton<BackupTaskExecutor>();
 builder.Services.AddSingleton<DockerConsistencyService>();
 builder.Services.AddHostedService<ConsistencyRecoveryWorker>();
@@ -171,6 +178,7 @@ app.Use(async (context, next) =>
 
 app.MapMonitoringApi();
 app.MapGatewayApi();
+app.MapRepositoryApi();
 app.MapTaskApi();
 app.MapTransferJobApi();
 app.MapObjectApi();

@@ -1,0 +1,284 @@
+using System.Collections.Concurrent;
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+using MatBu.Services.ProxmoxReceiver;
+
+namespace MatBu.Services.Repository;
+
+/// <summary>
+/// Looks after every repository once a day, also those behind a Secondary: deletes what is too old, frees the space, reads a part of the packs again and
+/// brings versions to the second target. After a run it does the copy at once. Runs beside the jobs; one repository that does not answer holds nobody else up.
+/// </summary>
+public sealed class RepositoryCare(PersistentStore store, RepositoryAccess access, RepositoryCopier copier, ILogger<RepositoryCare> logger) : BackgroundService
+{
+    // A thirtieth of the packs is read again every day; packs that were never checked come first.
+    private const int CheckPart = 30;
+    private static readonly TimeSpan CareInterval = TimeSpan.FromHours(24);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromHours(1);
+    private readonly ConcurrentDictionary<long, bool> _woken = new();
+    private readonly ConcurrentDictionary<long, DateTimeOffset> _failedAt = new();
+    private readonly ConcurrentDictionary<long, string> _busy = new();
+    private readonly SemaphoreSlim _signal = new(0);
+
+    /// <summary>A run has just written into the repository of this object.</summary>
+    public void Wake(long objectId)
+    {
+        _woken[objectId] = true;
+        _signal.Release();
+    }
+
+    /// <summary>What is being done with the repository right now, for the page ("" = nothing).</summary>
+    public string Activity(long objectId) => _busy.GetValueOrDefault(objectId, "");
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        // The worker of a split installation shares the data folder with the web process, and a repository has only one engine per folder.
+        if (MatBuRole.IsSecondary || MatBuRole.IsTransferWorker) return;
+        EndInterruptedRestores();
+        var running = new Dictionary<long, Task>();
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                foreach (var ended in running.Where(item => item.Value.IsCompleted).Select(item => item.Key).ToList()) running.Remove(ended);
+                foreach (var target in FindTargets())
+                {
+                    if (running.Count >= 3 || running.ContainsKey(target.Id)) continue;
+                    var woken = _woken.TryRemove(target.Id, out _);
+                    var due = IsDue(target.Id);
+                    if (woken || due) running[target.Id] = Task.Run(() => LookAfterAsync(target, due, stoppingToken), stoppingToken);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogError(ex, "Looking after the repositories failed"); }
+            try { await _signal.WaitAsync(TimeSpan.FromMinutes(1), stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+        try { await Task.WhenAll(running.Values); }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>A restore runs in this process alone; what still counts as running at the start is none any more.</summary>
+    private void EndInterruptedRestores() => store.Update(data =>
+    {
+        foreach (var job in data.TransferJobs.Where(item => item.State == TransferJobLogic.Running && item.Method == BackupMethod.Deduplicated && TransferJobLogic.IsRestore(item)))
+            (job.State, job.Phase, job.Error, job.UpdateDate) = (TransferJobLogic.Failed, JobPhase.Failed, RepositoryRules.RestoreInterrupted, DateTimeOffset.UtcNow);
+    });
+
+    /// <summary>Starts something a person asked for on the page; the result stands in the record of the repository.</summary>
+    public void Start(BackupObject target, string activity, Func<IRepositorySession, CancellationToken, Task<string>> work, CancellationToken stopping)
+    {
+        if (!_busy.TryAdd(target.Id, activity)) throw new RepositoryException($"Hier läuft gerade: {_busy.GetValueOrDefault(target.Id)}. Bitte warten, bis das fertig ist.");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string message;
+                await using (var session = await access.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, stopping))
+                {
+                    message = await work(session, stopping);
+                    await RefreshAsync(target, session, null, stopping);
+                }
+                Save(target.Id, record => record.Message = message);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "{Activity} failed for the repository of object {Object}", activity, target.Id);
+                Save(target.Id, record => (record.State, record.Message) = ("Fehler", ex.Message));
+            }
+            finally { _busy.TryRemove(target.Id, out _); }
+        }, CancellationToken.None);
+    }
+
+    private bool IsDue(long objectId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_failedAt.TryGetValue(objectId, out var failed) && now - failed < RetryInterval) return false;
+        var last = store.Query(data => data.Repositories.FirstOrDefault(item => item.ObjectId == objectId)?.LastCareDate);
+        return last is null || now - last >= CareInterval;
+    }
+
+    /// <summary>Objects somebody backs up into with deduplication, directly or as the second copy.</summary>
+    private IReadOnlyList<BackupObject> FindTargets() => store.Query(data =>
+    {
+        var ids = data.Repositories.Select(item => item.ObjectId)
+            .Concat(data.Tasks.Where(task => task.Method == BackupMethod.Deduplicated && task.LastRun is not null).SelectMany(task => new[] { task.TargetId, task.CopyTargetId }))
+            .Concat(data.ProxmoxAccesses.SelectMany(item => new[] { item.ObjectId, item.CopyTargetId }))
+            .ToHashSet();
+        return data.Objects.Where(item => ids.Contains(item.Id) && RepositoryAccess.CanHoldRepository(item.Kind)).ToList();
+    });
+
+    private async Task LookAfterAsync(BackupObject target, bool due, CancellationToken cancellationToken)
+    {
+        if (!_busy.TryAdd(target.Id, due ? "Aufräumen und Prüfen" : "Kopieren"))
+        {
+            _woken[target.Id] = true;
+            return;
+        }
+        try
+        {
+            await using (var session = await access.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, cancellationToken))
+            {
+                MaintenanceResult? result = null;
+                if (due)
+                {
+                    var groups = (await session.ListSnapshotsAsync(null, cancellationToken)).Select(item => item.Group).Distinct(StringComparer.Ordinal).ToList();
+                    result = await session.MaintainAsync(new MaintenanceRequest { Retention = FindRules(target.Id, groups), Cleanup = true, CheckPart = CheckPart }, cancellationToken);
+                }
+                await RefreshAsync(target, session, result, cancellationToken);
+            }
+            await CopyAsync(target, cancellationToken);
+            _failedAt.TryRemove(target.Id, out _);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _failedAt[target.Id] = DateTimeOffset.UtcNow;
+            logger.LogWarning(ex, "The repository of object {Object} ({Name}) could not be looked after; trying again in an hour", target.Id, target.Name);
+            Save(target.Id, record => (record.State, record.Message) = ("Fehler", ex.Message));
+        }
+        finally { _busy.TryRemove(target.Id, out _); }
+    }
+
+    /// <summary>
+    /// The rule of each group that has one. Versions of a deleted job have none and stay until somebody deletes them: the job may be gone by mistake.
+    /// </summary>
+    internal IReadOnlyDictionary<string, RetentionRule> FindRules(long objectId, IEnumerable<string> groups) => store.Query(data =>
+    {
+        var rules = new Dictionary<string, RetentionRule>(StringComparer.Ordinal);
+        foreach (var group in groups)
+        {
+            var task = data.Tasks.FirstOrDefault(item => RepositoryRules.GroupOf(item) == group);
+            var guest = data.ProxmoxAccesses.FirstOrDefault(item => group.StartsWith(RepositoryRules.PrefixOf(item), StringComparison.Ordinal));
+            if (task is not null && task.TargetId == objectId) rules[group] = RepositoryRules.RuleOf(task);
+            else if (task is not null && task.CopyTargetId == objectId) rules[group] = RepositoryRules.CopyRuleOf(task);
+            else if (guest is not null && guest.ObjectId == objectId) rules[group] = RepositoryRules.RuleOf(guest);
+            else if (guest is not null && guest.CopyTargetId == objectId) rules[group] = RepositoryRules.CopyRuleOf(guest);
+        }
+        return rules;
+    });
+
+    private async Task CopyAsync(BackupObject source, CancellationToken cancellationToken)
+    {
+        var (tasks, guests, objects) = store.Query(data => (
+            data.Tasks.Where(task => task.Method == BackupMethod.Deduplicated && task.TargetId == source.Id && task.CopyTargetId > 0).ToList(),
+            data.ProxmoxAccesses.Where(item => item.ObjectId == source.Id && item.CopyTargetId > 0).ToList(),
+            data.Objects.ToList()));
+        var plans = tasks.Select(task => (Group: RepositoryRules.GroupOf(task), task.CopyTargetId, Rule: RepositoryRules.CopyRuleOf(task))).ToList();
+        if (guests.Count > 0)
+        {
+            await using var session = await access.OpenAsync(source, new SessionRequest { Purpose = SessionPurpose.Manage }, cancellationToken);
+            var groups = (await session.ListSnapshotsAsync(null, cancellationToken)).Select(item => item.Group).Distinct(StringComparer.Ordinal).ToList();
+            foreach (var guest in guests)
+                plans.AddRange(groups.Where(group => group.StartsWith(RepositoryRules.PrefixOf(guest), StringComparison.Ordinal)).Select(group => (group, guest.CopyTargetId, RepositoryRules.CopyRuleOf(guest))));
+        }
+
+        var errors = new List<string>();
+        foreach (var (group, targetId, rule) in plans)
+        {
+            var target = objects.FirstOrDefault(item => item.Id == targetId);
+            if (target is null) continue;
+            try
+            {
+                _busy[source.Id] = $"Kopieren nach „{target.Name}“";
+                var count = await copier.RunAsync(group, rule,
+                    request => access.OpenAsync(source, request, cancellationToken),
+                    request => access.OpenAsync(target, request, cancellationToken),
+                    new CopyActivity(value => _busy[source.Id] = $"Kopieren nach „{target.Name}“: Version {value.Version} von {value.Versions}, {Logic.RunFormat.Bytes(value.SentBytes)} gesendet"),
+                    cancellationToken);
+                if (count > 0) Wake(target.Id);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The other groups may go to a target that answers.
+                logger.LogWarning(ex, "Copying {Group} to object {Object} failed", group, targetId);
+                errors.Add($"Kopie nach „{target.Name}“: {ex.Message}");
+            }
+        }
+        if (errors.Count > 0) throw new RepositoryException(string.Join(" ", errors.Distinct()));
+    }
+
+    // Not Progress<T>: that one reports later on another thread, and an activity written after the end would block the repository for good.
+    private sealed class CopyActivity(Action<CopyProgress> show) : IProgress<CopyProgress>
+    {
+        public void Report(CopyProgress value) => show(value);
+    }
+
+    /// <summary>Brings the lists of MatBu in line with the repository, and raises an alarm when damage was found.</summary>
+    private async Task RefreshAsync(BackupObject target, IRepositorySession session, MaintenanceResult? result, CancellationToken cancellationToken)
+    {
+        var status = await session.GetStatusAsync(cancellationToken);
+        var versions = await session.ListSnapshotsAsync(null, cancellationToken);
+        var states = versions.ToDictionary(item => item.Id, item => item.State, StringComparer.Ordinal);
+        store.Update(data =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var record = FindOrAdd(data, target.Id, now);
+            var damagedBefore = record.DamagedVersions;
+            record.RepositoryId = status.Id;
+            record.StoredBytes = status.StoredBytes;
+            record.VersionBytes = status.VersionBytes;
+            record.VersionCount = status.SnapshotCount;
+            record.DamagedVersions = status.DamagedSnapshots;
+            record.DamagedPacks = status.DamagedPacks;
+            record.UncheckedPacks = status.UncheckedPacks;
+            record.FreeBytes = status.FreeBytes ?? 0;
+            record.TotalBytes = status.TotalBytes ?? 0;
+            record.LastCleanupDate = status.LastCleanupUtc;
+            record.LastCheckDate = status.LastCheckUtc;
+            record.State = status.DamagedSnapshots > 0 ? "Beschädigt" : "Ok";
+            record.Message = status.DamagedSnapshots > 0
+                ? $"{status.DamagedSnapshots} Version(en) sind beschädigt. Der nächste Lauf der betroffenen Jobs liest alles neu und ergänzt, was in der Quelle noch da ist."
+                : result is null ? "" : string.Join(" ", result.Messages);
+            if (result is not null) record.LastCareDate = now;
+            record.UpdateDate = now;
+
+            var rows = data.BackupSnapshots.Where(item => item.Method == BackupMethod.Deduplicated && item.RootPath == status.Id && item.State != RepositoryRules.Expired).ToList();
+            RepositoryRules.MarkDeleted(data, rows.Where(item => !states.ContainsKey(item.Token)).Select(item => item.Token), now);
+            foreach (var row in rows)
+                if (states.TryGetValue(row.Token, out var state)) row.State = state == SnapshotState.Ok ? "Completed" : "Damaged";
+
+            ProxmoxRuns.Collect(data, store, target, versions, status.Id, now);
+
+            if (status.DamagedSnapshots > damagedBefore) data.TransferJobs.Add(NewAlarm(store.NextId(data.TransferJobs.Select(item => item.Id)), target, record.Message, now));
+        });
+    }
+
+    /// <summary>Damage appears in the history like a failed run, and so goes out through the notifications.</summary>
+    private static TransferJob NewAlarm(long id, BackupObject target, string message, DateTimeOffset now) => new()
+    {
+        Id = id,
+        TaskName = $"Repository-Prüfung · {target.Name}",
+        TransferId = Guid.NewGuid().ToString("N"),
+        State = "Fehler",
+        Phase = JobPhase.Failed,
+        Method = BackupMethod.Deduplicated,
+        SourceObjectName = "Repository-Prüfung",
+        SourceObjectKind = "Repository",
+        TargetObjectId = target.Id,
+        TargetObjectName = target.Name,
+        TargetObjectKind = target.Kind.ToString(),
+        TargetLocation = target.Location,
+        TargetInstanceId = target.InstanceId,
+        Error = message,
+        CreateDate = now,
+        UpdateDate = now
+    };
+
+    private void Save(long objectId, Action<RepositoryRecord> change) => store.Update(data =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        var record = FindOrAdd(data, objectId, now);
+        change(record);
+        record.UpdateDate = now;
+    });
+
+    private RepositoryRecord FindOrAdd(AppData data, long objectId, DateTimeOffset now)
+    {
+        if (data.Repositories.FirstOrDefault(item => item.ObjectId == objectId) is { } record) return record;
+        record = new RepositoryRecord { Id = store.NextId(data.Repositories.Select(item => item.Id)), ObjectId = objectId, CreateDate = now, UpdateDate = now };
+        data.Repositories.Add(record);
+        return record;
+    }
+}

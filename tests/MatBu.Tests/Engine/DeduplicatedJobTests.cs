@@ -1,0 +1,154 @@
+using MatBu.Data;
+using MatBu.Models;
+using MatBu.Services;
+using MatBu.Services.Repository;
+
+namespace MatBu.Tests.Engine;
+
+/// <summary>The deduplicating method through the real executor: on one MatBu, and with source, repository or both behind a Secondary.</summary>
+public sealed class DeduplicatedJobTests
+{
+    private static byte[] Random(int seed, int length)
+    {
+        var content = new byte[length];
+        new Random(seed).NextBytes(content);
+        return content;
+    }
+
+    private static void Fill(string folder, int seed = 1)
+    {
+        Write(folder, "groß/film.bin", Random(seed, 9_000_000));
+        Write(folder, "brief.txt", "Hallo Welt"u8.ToArray());
+        Write(folder, "leer.txt", []);
+        Write(folder, "bilder/urlaub/strand.jpg", Random(seed + 1, 700_000));
+    }
+
+    private static void Write(string folder, string path, byte[] content)
+    {
+        var file = Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, content);
+    }
+
+    /// <summary>With the folder of the target, because MatBu creates everything but that: a missing one means the disk is not mounted.</summary>
+    private static BackupRig CreateRig()
+    {
+        var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        return rig;
+    }
+
+    /// <summary>Waits for a restore that runs in the background.</summary>
+    private static async Task<TransferJob> EndOfAsync(PersistentStore store, long id)
+    {
+        for (var end = DateTime.UtcNow.AddSeconds(60); DateTime.UtcNow < end; await Task.Delay(50))
+            if (store.FindJob(id) is { State: not "Running" } job) return job;
+        throw new TimeoutException("The restore did not end: " + store.FindJob(id)?.Phase);
+    }
+
+    private static async Task RestoreAndCompareAsync(PersistentStore store, RepositoryRestoreService restores, TransferJob version, long instance, string folder, SortedDictionary<string, byte[]> expected)
+    {
+        Directory.CreateDirectory(folder);
+        var target = new BackupObject { Id = 50 + instance, InstanceId = instance, Name = "Rücksicherung", Kind = ObjectKind.LocalFolder, Location = folder };
+        var job = await EndOfAsync(store, restores.Start(version, target, [], "zurück", 0));
+        Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+        BackupRig.AssertSame(expected, BackupRig.ReadFolder(Path.Combine(folder, "zurück")));
+        // Once more into the same folder: everything is there already.
+        job = await EndOfAsync(store, restores.Start(version, target, [], "zurück", 0));
+        Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+        Assert.Contains(store.ReadRun(job.Id).JobSteps, step => step.TransferJobId == job.Id && step.Message.Contains($"{expected.Count:N0} davon lagen schon dort"));
+    }
+
+    [Fact]
+    public async Task Only_what_is_new_is_stored_and_every_version_comes_back()
+    {
+        using var rig = CreateRig();
+        Fill(rig.Source);
+        var before = rig.SourceContent();
+        var first = await rig.RunSuccessfullyAsync();
+        Assert.True(first.StoredBytes > 9_700_000, $"{first.StoredBytes} stored");
+        Assert.Equal(before.Values.Sum(content => (long)content.Length), first.SourceBytes);
+
+        // A renamed file, a copy and one byte in the middle of the large one.
+        File.Move(Path.Combine(rig.Source, "bilder", "urlaub", "strand.jpg"), Path.Combine(rig.Source, "bilder", "strand-2026.jpg"));
+        var film = Path.Combine(rig.Source, "groß", "film.bin");
+        File.Copy(film, Path.Combine(rig.Source, "kopie.bin"));
+        using (var file = File.OpenWrite(film))
+        {
+            file.Position = 4_500_000;
+            file.WriteByte(0x55);
+        }
+        var after = rig.SourceContent();
+        var second = await rig.RunSuccessfullyAsync();
+        Assert.True(second.StoredBytes < 5_000_000, $"{second.StoredBytes} stored");
+        Assert.True(second.ReusedBytes > 13_000_000, $"{second.ReusedBytes} reused");
+
+        var restores = rig.Get<RepositoryRestoreService>();
+        await RestoreAndCompareAsync(rig.Store, restores, first, 1, rig.DataPath + "-restore1", before);
+        await RestoreAndCompareAsync(rig.Store, restores, second, 1, rig.DataPath + "-restore2", after);
+
+        // Nothing is packed or copied for that on the way.
+        var cache = Path.Combine(rig.DataPath, "transfer-cache");
+        Assert.True(!Directory.Exists(cache) || Directory.GetFiles(cache, "*", SearchOption.AllDirectories).Length == 0);
+    }
+
+    [Fact]
+    public async Task The_explorer_shows_the_folders_and_hands_out_single_files()
+    {
+        using var rig = CreateRig();
+        Fill(rig.Source);
+        var job = await rig.RunSuccessfullyAsync();
+        var restores = rig.Get<RepositoryRestoreService>();
+
+        var top = await restores.BrowseAsync(job, "", CancellationToken.None);
+        Assert.Equal(["bilder", "brief.txt", "groß", "leer.txt"], top.Select(entry => entry.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("bilder/urlaub", Assert.Single(await restores.BrowseAsync(job, "bilder", CancellationToken.None)).FullPath);
+
+        var file = await restores.OpenFileAsync(job, "groß/film.bin", 0, CancellationToken.None);
+        using var content = new MemoryStream();
+        await using (file.Stream) await file.Stream.CopyToAsync(content);
+        Assert.Equal(file.Length, content.Length);
+        Assert.True(content.ToArray().AsSpan().SequenceEqual(Random(1, 9_000_000)));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => restores.OpenFileAsync(job, "groß/fehlt.bin", 0, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restores.OpenFileAsync(job, "groß", 0, CancellationToken.None));
+    }
+
+    /// <summary>1 = Primary, 2 = Secondary. (2, 1) and (1, 2) send the data over the line, (2, 2) nothing but progress and result.</summary>
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(2, 2)]
+    [InlineData(1, 2)]
+    public async Task Source_and_repository_may_be_at_different_sites(long sourceInstance, long targetInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: sourceInstance, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        var expected = BackupRig.ReadFolder(rig.Source);
+        var first = await rig.RunSuccessfullyAsync();
+        Assert.True(first.StoredBytes > 9_700_000, $"{first.StoredBytes} stored");
+
+        Write(rig.Source, "neu.txt", "neu"u8.ToArray());
+        var second = await rig.RunSuccessfullyAsync();
+        Assert.True(second.StoredBytes < 100_000, $"{second.StoredBytes} stored");
+        Assert.Equal(first.SourceBytes + 3, second.SourceBytes);
+
+        var restores = rig.OnPrimary<RepositoryRestoreService>();
+        Assert.Contains(await restores.BrowseAsync(second, "", CancellationToken.None), entry => entry.Name == "neu.txt");
+        await RestoreAndCompareAsync(rig.Store, restores, first, 1, rig.SecondaryData + "-restore1", expected);
+        await RestoreAndCompareAsync(rig.Store, restores, first, 2, rig.SecondaryData + "-restore2", expected);
+    }
+
+    [Fact]
+    public async Task A_target_that_is_not_mounted_is_an_error_and_never_a_new_repository()
+    {
+        using var rig = CreateRig();
+        Fill(rig.Source);
+        await rig.RunSuccessfullyAsync();
+        await rig.Get<RepositoryHost>().DisposeAsync();
+        Directory.Move(rig.Target.Location, rig.Target.Location + "-weg");
+        Directory.CreateDirectory(rig.Target.Location);
+        var job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Empty(Directory.GetFileSystemEntries(rig.Target.Location));
+    }
+}

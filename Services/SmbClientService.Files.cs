@@ -417,7 +417,11 @@ public sealed partial class SmbClientService
             string.IsNullOrWhiteSpace(location.Directory) ? name : location.Directory.Replace('/', '\\').Trim('\\') + "\\" + name;
 
         public SmbOperationException Failure(string operation, NTStatus status) =>
-            new(DescribeFailure(location, operation, "NT_" + status, hasCredential), SmbStatus.IsTransient(status));
+            new(DescribeFailure(location, operation, "NT_" + status, hasCredential), SmbStatus.IsTransient(status))
+            {
+                IsFull = status == NTStatus.STATUS_DISK_FULL,
+                IsLocked = status is NTStatus.STATUS_SHARING_VIOLATION or NTStatus.STATUS_FILE_LOCK_CONFLICT or NTStatus.STATUS_DELETE_PENDING
+            };
 
         public SmbFile? TryOpenForReading(string path)
         {

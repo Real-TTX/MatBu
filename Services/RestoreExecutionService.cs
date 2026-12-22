@@ -341,7 +341,7 @@ public sealed class RestoreExecutionService(
         .Distinct(StringComparer.Ordinal)
         .ToList();
 
-    private static string NormalizeRestoreFolderName(string? requestedFolderName, TransferJob sourceJob)
+    internal static string NormalizeRestoreFolderName(string? requestedFolderName, TransferJob sourceJob)
     {
         var value = string.IsNullOrWhiteSpace(requestedFolderName) ? BuildDefaultFolderName(sourceJob) : requestedFolderName.Trim();
         if (value.Length > 120) throw new InvalidOperationException("Der Restore-Unterordner darf höchstens 120 Zeichen lang sein.");

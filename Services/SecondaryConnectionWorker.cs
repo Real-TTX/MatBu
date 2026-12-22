@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBu.Models;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
 
 namespace MatBu.Services;
 
@@ -15,7 +17,7 @@ public sealed record SecondaryCommandCompletion(bool Success, string ResultJson,
 /// <summary>The source is no longer the one a transfer was started with, so the transfer cannot continue at its checkpoint.</summary>
 public sealed class SourceChangedException(string message) : IOException(message);
 
-public sealed class SecondaryConnectionWorker(
+public sealed partial class SecondaryConnectionWorker(
     IHttpClientFactory httpClientFactory,
     GatewayTransferService transfers,
     ArchiveService archiveService,
@@ -26,6 +28,10 @@ public sealed class SecondaryConnectionWorker(
     ObjectConnectivityTester tester,
     SourceBrowserService sourceBrowser,
     ProxmoxNativeBackupService proxmoxNative,
+    SnapshotRunner snapshots,
+    RestoreRunner restores,
+    ProxmoxService proxmox,
+    ProxmoxReceiverHost receiver,
     ILogger<SecondaryConnectionWorker> logger,
     TransferSettingsStore? transferSettings = null) : BackgroundService
 {
@@ -68,8 +74,8 @@ public sealed class SecondaryConnectionWorker(
             try
             {
                 var command = await PollAsync(client, stoppingToken);
-                if (command is not null) await HandleAsync(client, command, stoppingToken);
-                else await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                if (command is null) await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                else if (!StartInBackground(client, command, stoppingToken)) await HandleAsync(client, command, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
@@ -78,6 +84,7 @@ public sealed class SecondaryConnectionWorker(
                 await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
             }
         }
+        await WaitForBackgroundAsync();
     }
 
     private async Task<SecondaryCommandEnvelope?> PollAsync(HttpClient client, CancellationToken cancellationToken)
@@ -354,6 +361,18 @@ public sealed class SecondaryConnectionWorker(
                     await CompleteAsync(client, command.Id, true, JsonSerializer.Serialize(result, JsonOptions), "", cancellationToken);
                     break;
                 }
+                case SecondaryCommandKind.CreateRepositorySnapshot:
+                    await CompleteAsync(client, command.Id, true, await CreateSnapshotAsync(client, command, cancellationToken), "", cancellationToken);
+                    break;
+                case SecondaryCommandKind.TriggerProxmoxBackup:
+                    await CompleteAsync(client, command.Id, true, await TriggerProxmoxAsync(client, command, cancellationToken), "", cancellationToken);
+                    break;
+                case SecondaryCommandKind.ConfigureProxmoxReceiver:
+                    await CompleteAsync(client, command.Id, true, await ConfigureReceiverAsync(command, cancellationToken), "", cancellationToken);
+                    break;
+                case SecondaryCommandKind.RestoreRepositorySnapshot:
+                    await CompleteAsync(client, command.Id, true, await RestoreSnapshotAsync(client, command, cancellationToken), "", cancellationToken);
+                    break;
                 default: throw new InvalidOperationException($"Unbekannter Secondary-Befehl: {command.Kind}");
             }
         }
@@ -1097,14 +1116,18 @@ public sealed class SecondaryConnectionWorker(
     {
         if (_lastProgress.TryGetValue(commandId, out var last) && last.Phase == (phase ?? "") && Stopwatch.GetElapsedTime(last.SentAt) < ProgressInterval && (total <= 0 || bytes < total)) return;
         _lastProgress[commandId] = (Stopwatch.GetTimestamp(), phase ?? "");
+        await SendProgressAsync(client, commandId, new SecondaryCommandProgress(bytes, total, speed, "Secondary-Verbindung", bytesRead, bytesWritten, readSpeed, writeSpeed, phase, estimatedSource, estimatedStored), cancellationToken);
+    }
 
+    private async Task SendProgressAsync(HttpClient client, long commandId, SecondaryCommandProgress progress, CancellationToken cancellationToken)
+    {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(TimeSpan.FromSeconds(15));
         HttpResponseMessage response;
         try
         {
             using var request = CreateRequest(HttpMethod.Post, $"/api/secondary/commands/{commandId}/progress");
-            request.Content = JsonContent.Create(new SecondaryCommandProgress(bytes, total, speed, "Secondary-Verbindung", bytesRead, bytesWritten, readSpeed, writeSpeed, phase, estimatedSource, estimatedStored));
+            request.Content = JsonContent.Create(progress);
             response = await client.SendAsync(request, limit.Token);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)

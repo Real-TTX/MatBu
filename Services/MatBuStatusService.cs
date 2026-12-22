@@ -127,7 +127,8 @@ public sealed class MatBuStatusService(PersistentStore store, ILogger<MatBuStatu
             .Where(date => date is not null)
             .DefaultIfEmpty()
             .Min();
-        var storage = BackupStorageMetricsCalculator.CalculateAll(data).Values.Sum(metrics => metrics.TotalWithVersionsBytes);
+        var storage = BackupStorageMetricsCalculator.CalculateAll(data).Values.Where(metrics => !metrics.IsShared).Sum(metrics => metrics.TotalWithVersionsBytes)
+            + data.Repositories.Sum(repository => repository.StoredBytes);
         var onlineCutoff = now - SecondaryOnlineWindow;
 
         return new MatBuStatus(

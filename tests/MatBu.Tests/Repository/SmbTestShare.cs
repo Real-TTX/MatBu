@@ -279,7 +279,15 @@ internal sealed class MemoryShare
         public int Length;
         public int Flushed;
         public bool IsDeleted;
+        public readonly long Id = Interlocked.Increment(ref _lastId);
+        public readonly DateTime Created = DateTime.UtcNow;
+        public DateTime Modified = DateTime.UtcNow;
+        public DateTime Changed = DateTime.UtcNow;
+        public SmbFileAttributes Attributes;
+        public SmbFileAttributes AllAttributes => IsFolder ? Attributes | SmbFileAttributes.Directory : Attributes == 0 ? SmbFileAttributes.Archive : Attributes;
     }
+
+    private static long _lastId;
 
     private sealed class Handle
     {
@@ -292,6 +300,8 @@ internal sealed class MemoryShare
     /// <summary>So many more bytes fit.</summary>
     public long Room { get; set; } = long.MaxValue;
     public bool RefusesFlush { get; set; }
+    /// <summary>An older server that names neither file ids nor kinds of links.</summary>
+    public bool KnowsOnlySimpleLists { get; set; }
     /// <summary>Changes the bytes on their way to the disk.</summary>
     public Action<string, byte[]>? Damage { get; set; }
     /// <summary>The disk cannot read this file any more.</summary>
@@ -415,6 +425,7 @@ internal sealed class MemoryShare
                 if (node.Content.Length < end) Array.Resize(ref node.Content, Math.Max(end, node.Content.Length * 2));
                 data.CopyTo(node.Content, offset);
                 node.Length = Math.Max(node.Length, end);
+                node.Modified = node.Changed = DateTime.UtcNow;
                 numberOfBytesWritten = data.Length;
                 return NTStatus.STATUS_SUCCESS;
             }
@@ -435,16 +446,30 @@ internal sealed class MemoryShare
         {
             lock (share._gate)
             {
-                result = [new FileDirectoryInformation { FileName = ".", FileAttributes = SmbFileAttributes.Directory }, new FileDirectoryInformation { FileName = "..", FileAttributes = SmbFileAttributes.Directory }];
-                foreach (var (path, node) in share.In(share.PathOf(((Handle)handle).Node)))
-                    result.Add(new FileDirectoryInformation { FileName = path[(path.LastIndexOf('\\') + 1)..], EndOfFile = node.Length, FileAttributes = node.IsFolder ? SmbFileAttributes.Directory : SmbFileAttributes.Archive });
+                result = [];
+                var hasIds = informationClass == FileInformationClass.FileIdBothDirectoryInformation;
+                if (hasIds && share.KnowsOnlySimpleLists) return NTStatus.STATUS_INVALID_INFO_CLASS;
+                var self = ((Handle)handle).Node;
+                foreach (var (path, node) in share.In(share.PathOf(self)).Prepend(new("..", self)).Prepend(new(".", self)))
+                {
+                    var name = path[(path.LastIndexOf('\\') + 1)..];
+                    result.Add(hasIds
+                        ? new FileIdBothDirectoryInformation { FileName = name, EndOfFile = node.Length, FileAttributes = node.AllAttributes, LastWriteTime = node.Modified, ChangeTime = node.Changed, CreationTime = node.Created, FileId = (ulong)node.Id }
+                        : new FileDirectoryInformation { FileName = name, EndOfFile = node.Length, FileAttributes = node.AllAttributes, LastWriteTime = node.Modified, ChangeTime = node.Changed, CreationTime = node.Created });
+                }
                 return NTStatus.STATUS_NO_MORE_FILES;
             }
         }
 
         public NTStatus GetFileInformation(out FileInformation result, object handle, FileInformationClass informationClass)
         {
-            lock (share._gate) result = new FileStandardInformation { EndOfFile = ((Handle)handle).Node.Length };
+            lock (share._gate)
+            {
+                var node = ((Handle)handle).Node;
+                result = informationClass == FileInformationClass.FileNetworkOpenInformation
+                    ? new FileNetworkOpenInformation { EndOfFile = node.Length, FileAttributes = node.AllAttributes, LastWriteTime = node.Modified, ChangeTime = node.Changed, CreationTime = node.Created }
+                    : new FileStandardInformation { EndOfFile = node.Length };
+            }
             return NTStatus.STATUS_SUCCESS;
         }
 
@@ -461,6 +486,11 @@ internal sealed class MemoryShare
                         if (share._nodes.TryGetValue(rename.FileName, out var present) && present != node && !rename.ReplaceIfExists) return NTStatus.STATUS_OBJECT_NAME_COLLISION;
                         share._nodes.Remove(share.PathOf(node));
                         share._nodes[rename.FileName] = node;
+                        return NTStatus.STATUS_SUCCESS;
+                    case FileBasicInformation basic:
+                        if (basic.LastWriteTime.Time is { } modified) node.Modified = modified;
+                        if (basic.FileAttributes != 0) node.Attributes = basic.FileAttributes & ~(SmbFileAttributes.Directory | SmbFileAttributes.Normal);
+                        node.Changed = DateTime.UtcNow;
                         return NTStatus.STATUS_SUCCESS;
                     case FileEndOfFileInformation end:
                         node.Length = (int)end.EndOfFile;

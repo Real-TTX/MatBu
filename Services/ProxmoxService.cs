@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MatBu.Models;
+using MatBu.Services.ProxmoxReceiver;
 
 namespace MatBu.Services;
 
@@ -158,19 +159,74 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
             if (!guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Guest {guest.Id} läuft auf Node '{guest.Node}', erwartet wird '{settings.Node}'.");
             var started = DateTimeOffset.UtcNow;
-            using var response = await client.PostAsync($"api2/json/nodes/{Uri.EscapeDataString(settings.Node)}/vzdump", new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["vmid"] = guest.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ["storage"] = pveStorage.Trim(),
-                ["mode"] = "snapshot"
-            }), cancellationToken);
-            await EnsureSuccessAsync(response, cancellationToken);
-            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-            var upid = document.RootElement.GetProperty("data").GetString() ?? throw new InvalidDataException("Proxmox lieferte keine Task-ID.");
-            await WaitForTaskAsync(client, settings.Node, upid, guest.SelectionPath, heartbeat, cancellationToken);
+            await BackUpToStorageAsync(client, settings.Node, guest, pveStorage.Trim(), heartbeat, cancellationToken);
             results.Add(new ProxmoxNativeGuestBackup(guest.Type, guest.Id, guest.Name, started, DateTimeOffset.UtcNow));
         }
         return results;
+    }
+
+    private async Task BackUpToStorageAsync(HttpClient client, string node, ProxmoxGuest guest, string storage, Func<CancellationToken, Task>? heartbeat, CancellationToken cancellationToken)
+    {
+        using var response = await client.PostAsync($"api2/json/nodes/{Uri.EscapeDataString(node)}/vzdump", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["vmid"] = guest.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["storage"] = storage,
+            ["mode"] = "snapshot"
+        }), cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        var upid = document.RootElement.GetProperty("data").GetString() ?? throw new InvalidDataException("Proxmox lieferte keine Task-ID.");
+        await WaitForTaskAsync(client, node, upid, guest.SelectionPath, heartbeat, cancellationToken);
+    }
+
+    /// <summary>
+    /// Has Proxmox back up guests, one after the other, to the storage behind which a receiver of MatBu listens. One guest that fails does not keep the others from
+    /// being saved. In a cluster each guest is backed up where it runs at the moment.
+    /// </summary>
+    public async Task<ProxmoxTriggerResult> BackUpToReceiverAsync(ProxmoxTriggerRequest request, Func<string, CancellationToken, Task>? heartbeat, CancellationToken cancellationToken)
+    {
+        var settings = ProxmoxLocation.Parse(request.Location);
+        using var client = CreateClient(settings, request.TokenId, request.TokenSecret);
+        var (storage, datastore) = await FindReceiverStorageAsync(client, request.Datastores, cancellationToken);
+        var available = await ListGuestsAsync(client, cancellationToken);
+        var selected = request.SelectedGuests.Count == 0
+            ? available.Where(guest => guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase)).ToList()
+            : available.Where(guest => request.SelectedGuests.Contains(guest.SelectionPath, StringComparer.OrdinalIgnoreCase)).ToList();
+        // A guest that was deleted in Proxmox must not go unnoticed: its backups end here.
+        var missing = request.SelectedGuests.Where(path => available.All(guest => !guest.SelectionPath.Equals(path, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (selected.Count == 0 && missing.Count == 0) throw new InvalidOperationException($"Auf dem Proxmox-Node '{settings.Node}' gibt es keine VM und keinen Container, den dieses Token sehen darf.");
+
+        var results = missing.Select(path => new ProxmoxTriggeredGuest { Guest = ReceiverName(path), Error = "Diese VM oder diesen Container gibt es in Proxmox nicht mehr, oder das Token darf ihn nicht sehen." }).ToList();
+        foreach (var guest in selected)
+        {
+            var name = ReceiverName(guest.SelectionPath);
+            if (request.SkippedGuests.Contains(name, StringComparer.Ordinal)) continue;
+            var error = "";
+            try { await BackUpToStorageAsync(client, guest.Node, guest, storage, heartbeat is null ? null : token => heartbeat($"{guest.Name} ({name})", token), cancellationToken); }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Proxmox could not back up {Guest}", guest.SelectionPath);
+                error = ex.Message;
+            }
+            results.Add(new ProxmoxTriggeredGuest { Guest = name, Name = guest.Name, Error = error });
+        }
+        return new ProxmoxTriggerResult { Datastore = datastore, Storage = storage, Guests = results };
+    }
+
+    private static string ReceiverName(string selectionPath) => selectionPath.Replace("qemu/", "vm/", StringComparison.OrdinalIgnoreCase).Replace("lxc/", "ct/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The storage of Proxmox that was set up with one of these accesses; nobody has to tell MatBu its name.</summary>
+    private static async Task<(string Storage, string Datastore)> FindReceiverStorageAsync(HttpClient client, IReadOnlyList<ProxmoxDatastore> datastores, CancellationToken cancellationToken)
+    {
+        using var document = await GetDataAsync(client, "api2/json/storage?type=pbs", cancellationToken);
+        foreach (var item in document.RootElement.GetProperty("data").EnumerateArray())
+        {
+            if (Text(item, "type") != "pbs" || Text(item, "disable") == "1") continue;
+            if (datastores.FirstOrDefault(access => access.Name == Text(item, "datastore") && access.TokenId == Text(item, "username")) is { } match) return (Text(item, "storage"), match.Name);
+        }
+        throw new InvalidOperationException($"In Proxmox ist MatBu noch nicht als Storage eingetragen (Zugang {string.Join(" oder ", datastores.Select(item => $"„{item.Name}“"))}). Den fertigen Befehl dafür zeigt die Seite des Repositorys; das API-Token braucht das Recht Datastore.Audit auf dem Storage.");
+
+        static string Text(JsonElement item, string name) => item.TryGetProperty(name, out var value) ? value.ToString() : "";
     }
 
     public static void CleanupBackupFiles(IEnumerable<string> files)

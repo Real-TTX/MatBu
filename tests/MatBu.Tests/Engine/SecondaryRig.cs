@@ -1,6 +1,7 @@
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using MatBu.Tests.Platform;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,8 +19,9 @@ internal sealed class SecondaryRig : IDisposable
     /// <param name="source">Null: a folder of the Secondary.</param>
     /// <param name="target">Null: a folder.</param>
     /// <param name="targetInstance">1: the target belongs to the Primary.</param>
+    /// <param name="sourceInstance">1: the source belongs to the Primary.</param>
     public SecondaryRig(BackupMethod method, BackupObject? source = null, BackupObject? target = null, (string Username, string Password)? credential = null, TransferSettings? settings = null,
-        long targetInstance = 2)
+        long targetInstance = 2, long sourceInstance = 2)
     {
         Source = Directory.CreateDirectory(Path.Combine(_root, "source")).FullName;
         TargetFolder = Path.Combine(_root, "target");
@@ -31,7 +33,7 @@ internal sealed class SecondaryRig : IDisposable
         {
             data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
             Store.SetInstanceToken(data, 2, Token);
-            Add(1, 2, "Quelle", source ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = Source });
+            Add(1, sourceInstance, "Quelle", source ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = Source });
             Add(2, targetInstance, "Ziel", target ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = TargetFolder });
             data.Tasks.Add(Task);
 
@@ -55,6 +57,10 @@ internal sealed class SecondaryRig : IDisposable
         // The worker reads its role when it starts, not when it is created.
         Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
         OnSecondary<SecondaryConnectionWorker>().StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        OnSecondary<SecondaryRepositoryWorker>().StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        if (method != BackupMethod.Deduplicated) return;
+        // Only its first question tells the Primary what the Secondary can do.
+        for (var end = DateTime.UtcNow.AddSeconds(20); string.IsNullOrEmpty(Store.Query(data => data.Instances.First(item => item.Id == 2).Capabilities)) && DateTime.UtcNow < end;) Thread.Sleep(50);
     }
 
     public string Source { get; }
@@ -80,7 +86,11 @@ internal sealed class SecondaryRig : IDisposable
 
     public void Dispose()
     {
-        try { OnSecondary<SecondaryConnectionWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10)); }
+        try
+        {
+            OnSecondary<SecondaryConnectionWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+            OnSecondary<SecondaryRepositoryWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+        }
         finally
         {
             Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", null);

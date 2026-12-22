@@ -1,0 +1,238 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Channels;
+using MatBu.Data;
+using MatBu.Services.Repository;
+
+namespace MatBu.Services.ProxmoxReceiver;
+
+/// <summary>
+/// Runs the receiver of this MatBu as long as there is an access for it, on a Primary as on a Secondary: a Proxmox host sends its backups to the MatBu beside it,
+/// which writes them into its own repository. Whatever goes wrong here concerns neither the jobs nor the pages.
+/// </summary>
+public sealed class ProxmoxReceiverHost(
+    RepositoryHost repositories,
+    PersistentStore store,
+    ReceiverReports reports,
+    ILoggerFactory loggers,
+    string dataPath,
+    string instanceName) : BackgroundService, IProxmoxReceiverBackend
+{
+    private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
+    private readonly string _folder = Path.Combine(dataPath, "proxmox-receiver");
+    private readonly ILogger _logger = loggers.CreateLogger<ProxmoxReceiverHost>();
+    private readonly SemaphoreSlim _turn = new(1, 1);
+    private readonly ConcurrentDictionary<string, string> _repositoryIds = new(StringComparer.Ordinal);
+    private volatile ReceiverSettings _settings = new();
+    private ProxmoxReceiver? _receiver;
+
+    /// <summary>Tests take any free port.</summary>
+    public int? Port { get; init; }
+
+    public ReceiverState State { get; private set; } = new();
+
+    // ---- Settings and life --------------------------------------------------------------------------------------------------------
+
+    /// <summary>These accesses count from now on. The answer says whether the receiver listens, and with which certificate.</summary>
+    public async Task<ReceiverState> ApplyAsync(ReceiverSettings settings, CancellationToken cancellationToken)
+    {
+        await _turn.WaitAsync(cancellationToken);
+        try
+        {
+            _settings = settings;
+            // A Secondary has to go on when it starts without its Primary: Proxmox backs up at night, whatever the line does.
+            if (MatBuRole.IsSecondary) Save(settings);
+            await RunOrStopAsync(cancellationToken);
+            return State;
+        }
+        finally { _turn.Release(); }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        // The worker of a split installation shares the data folder with the web process; only one of them may work on the repositories.
+        if (MatBuRole.IsTransferWorker) return;
+        var delivery = reports.RunAsync(stoppingToken);
+        if (MatBuRole.IsSecondary) _settings = Load();
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await _turn.WaitAsync(stoppingToken);
+                try { await RunOrStopAsync(stoppingToken); }
+                finally { _turn.Release(); }
+                await OpenRepositoriesAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "Looking after the receiver for Proxmox failed"); }
+            try { await Task.Delay(CheckInterval, stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+        await _turn.WaitAsync(CancellationToken.None);
+        try { if (_receiver is { } receiver) await receiver.DisposeAsync(); }
+        catch (Exception ex) { _logger.LogWarning(ex, "The receiver for Proxmox could not be stopped cleanly"); }
+        finally
+        {
+            _receiver = null;
+            _turn.Release();
+        }
+        await delivery;
+    }
+
+    /// <summary>A port that is taken today may be free in a minute, so a failed start is tried again; it is logged only when the reason changes.</summary>
+    private async Task RunOrStopAsync(CancellationToken cancellationToken)
+    {
+        if (_settings.Accesses.Count == 0)
+        {
+            if (_receiver is not { } unused) return;
+            await unused.DisposeAsync();
+            _receiver = null;
+            State = new ReceiverState();
+            _logger.LogInformation("The receiver for Proxmox has stopped: there is no access any more");
+            return;
+        }
+        if (_receiver is { IsRunning: true }) return;
+        try
+        {
+            _receiver ??= new ProxmoxReceiver(this, CreateOptions(), loggers);
+            await _receiver.StartAsync(cancellationToken);
+            State = new ReceiverState { IsRunning = true, Port = _receiver.Port, Fingerprint = _receiver.Fingerprint };
+            _logger.LogInformation("Proxmox hosts can back up to port {Port}", _receiver.Port);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (State.Error != ex.Message) _logger.LogWarning(ex, "The receiver for Proxmox could not be started; trying again every minute");
+            State = new ReceiverState { Port = _receiver is null ? 0 : CreatePort(), Fingerprint = _receiver?.Fingerprint ?? "", Error = ex.Message };
+        }
+    }
+
+    private ProxmoxReceiverOptions CreateOptions()
+    {
+        Directory.CreateDirectory(_folder);
+        // Two MatBu on one computer must not share the folder of the socket, and its path has to stay short.
+        var own = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(dataPath))))[..8];
+        return new ProxmoxReceiverOptions
+        {
+            Port = CreatePort(),
+            Certificate = ProxmoxCertificate.LoadOrCreate(Path.Combine(_folder, "certificate.pem"), DateTimeOffset.UtcNow),
+            TempFolder = Path.Combine(Path.GetTempPath(), $"matbu-pve-{own}"),
+            InstanceName = instanceName,
+            MatBuVersion = MatBuVersion.Current
+        };
+    }
+
+    private int CreatePort() => Port ??
+        (int.TryParse(Environment.GetEnvironmentVariable("MATBU_PROXMOX_PORT"), out var port) && port is > 0 and < 65536 ? port : ProxmoxReceiverOptions.DefaultPort);
+
+    /// <summary>While Proxmox begins a backup the guest stands still, so the repositories are open before anybody asks.</summary>
+    private async Task OpenRepositoriesAsync(CancellationToken cancellationToken)
+    {
+        foreach (var access in _settings.Accesses)
+        {
+            try { await repositories.OpenAsync(access.Target, RepositoryOpenMode.CreateIfNew, cancellationToken); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning("The repository for Proxmox access {Access} cannot be opened: {Reason}", access.Name, ex.Message); }
+        }
+    }
+
+    // ---- What the receiver asks ---------------------------------------------------------------------------------------------------
+
+    public Task<IReadOnlyList<ProxmoxDatastore>> AuthenticateAsync(string tokenId, string secret, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<ProxmoxDatastore>>([.. _settings.Accesses.Where(access => access.Accepts(tokenId, secret))
+            .Select(access => new ProxmoxDatastore { Name = access.Name, TokenId = access.TokenId, Comment = access.Target.Name })]);
+
+    public async Task<IRepositorySession> OpenSessionAsync(string datastore, SessionRequest request, CancellationToken cancellationToken)
+    {
+        var access = _settings.Accesses.FirstOrDefault(item => item.Name == datastore) ?? throw new RepositoryNotFoundException($"Den Proxmox-Zugang „{datastore}“ gibt es in MatBu nicht mehr.");
+        var engine = await repositories.OpenAsync(access.Target, request.Purpose == SessionPurpose.Backup ? RepositoryOpenMode.CreateIfNew : RepositoryOpenMode.Existing, cancellationToken);
+        var session = await engine.OpenSessionAsync(request, cancellationToken);
+        _repositoryIds[datastore] = session.Info.RepositoryId;
+        return session;
+    }
+
+    public Task ReportAsync(string datastore, string guest, SnapshotInfo? snapshot, string? error, CancellationToken cancellationToken)
+    {
+        reports.Add(new ReceiverReport
+        {
+            Datastore = datastore,
+            Guest = guest,
+            RepositoryId = _repositoryIds.GetValueOrDefault(datastore, ""),
+            Snapshot = snapshot,
+            Error = error ?? "",
+            Date = DateTimeOffset.UtcNow
+        });
+        return Task.CompletedTask;
+    }
+
+    // ---- The file of a Secondary --------------------------------------------------------------------------------------------------
+
+    private string SettingsPath => Path.Combine(_folder, "settings");
+
+    /// <summary>With the password of the share in it, so it is encrypted like everything of that kind.</summary>
+    private void Save(ReceiverSettings settings)
+    {
+        Directory.CreateDirectory(_folder);
+        var temporary = SettingsPath + ".new";
+        File.WriteAllText(temporary, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings))));
+        File.Move(temporary, SettingsPath, overwrite: true);
+    }
+
+    private ReceiverSettings Load()
+    {
+        if (!File.Exists(SettingsPath)) return new ReceiverSettings();
+        try { return RepositoryJson.FromBytes<ReceiverSettings>(Encoding.UTF8.GetBytes(store.UnprotectSecondaryCommandPayload(File.ReadAllText(SettingsPath)))); }
+        catch (Exception ex) when (ex is IOException or CryptographicException or System.Text.Json.JsonException)
+        {
+            _logger.LogWarning(ex, "The settings of the receiver for Proxmox cannot be read; the Primary sends them again");
+            return new ReceiverSettings();
+        }
+    }
+}
+
+/// <summary>Brings the reports to the list of runs: at the Primary directly, from a Secondary over HTTPS, again and again until the Primary has it.</summary>
+public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactory clients, ILogger<ReceiverReports> logger)
+{
+    private static readonly TimeSpan GiveUpAfter = TimeSpan.FromHours(24);
+    private readonly Channel<ReceiverReport> _waiting = Channel.CreateUnbounded<ReceiverReport>();
+    private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
+    private readonly string _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN") ?? "";
+
+    public void Add(ReceiverReport report) => _waiting.Writer.TryWrite(report);
+
+    public async Task RunAsync(CancellationToken stopping)
+    {
+        try
+        {
+            await foreach (var report in _waiting.Reader.ReadAllAsync(stopping))
+                for (var pause = TimeSpan.FromSeconds(5); ; pause = TimeSpan.FromSeconds(Math.Min(300, pause.TotalSeconds * 2)))
+                {
+                    try
+                    {
+                        await DeliverAsync(report, stopping);
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !stopping.IsCancellationRequested)
+                    {
+                        // A complete version is found by the daily care anyway.
+                        logger.LogWarning(ex, "The report about {Guest} could not be delivered", report.Guest);
+                        if (DateTimeOffset.UtcNow - report.Date > GiveUpAfter) break;
+                    }
+                    await Task.Delay(pause, stopping);
+                }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task DeliverAsync(ReceiverReport report, CancellationToken cancellationToken)
+    {
+        if (!MatBuRole.IsSecondary)
+        {
+            services.GetRequiredService<ProxmoxRuns>().Record(report);
+            return;
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Post, _primaryEndpoint + "/api/secondary/proxmox-report") { Content = new ByteArrayContent(RepositoryJson.ToBytes(report)) };
+        request.Headers.TryAddWithoutValidation("X-MatBu-Instance-Token", _token);
+        using var response = await clients.CreateClient("PrimaryConnection").SendAsync(request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+}

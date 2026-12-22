@@ -21,6 +21,7 @@ public class ExplorerModel : AppPageModel
     [BindProperty] public long RestoreTargetId { get; set; }
     [BindProperty] public string? RestoreFolderName { get; set; }
     [BindProperty] public List<string> SelectedPaths { get; set; } = [];
+    [BindProperty] public bool IsWholeVersion { get; set; }
 
     public RestoreExplorer Explorer { get; private set; } = null!;
     public PagedList<RestoreBrowserEntry> Entries { get; private set; } = PagedList<RestoreBrowserEntry>.Create([], 1);
@@ -31,6 +32,9 @@ public class ExplorerModel : AppPageModel
 
     /// <summary>Administrators and operators restore; the form only makes sense when the archive could be read.</summary>
     public bool ShowRestoreForm => Version is not null && Explorer.Error is null && CanEdit;
+
+    /// <summary>The version lies in a deduplicating repository: it can be restored as a whole, and that goes on in the background.</summary>
+    public bool IsInRepository => Version is not null && RestoreLogic.IsInRepository(Version);
 
     public ToolbarModel Toolbar => new()
     {
@@ -85,15 +89,20 @@ public class ExplorerModel : AppPageModel
 
     public async Task<IActionResult> OnPostRestoreAsync(CancellationToken cancellationToken)
     {
-        RestoreExecutionResult? result = null;
-        if (!await TryRunAsync(async () => result = await RestoreLogic.RestoreAsync(Biz, Id, RestoreTargetId, SelectedPaths, RestoreFolderName, cancellationToken)))
+        RestoreStart? started = null;
+        if (!await TryRunAsync(async () => started = await RestoreLogic.RestoreAsync(Biz, Id, RestoreTargetId, SelectedPaths, RestoreFolderName, cancellationToken, IsWholeVersion)))
         {
             // The form again, with the selection, target and folder the person chose and the message of what went wrong.
             if (!await LoadAsync(cancellationToken)) return NotFound();
             return Page();
         }
 
-        TempData["Message"] = $"Restore Job #{result!.RestoreJobId} abgeschlossen: {result.FileCount} Datei(en) nach {result.Destination}.";
+        if (started!.Result is not { } result)
+        {
+            TempData["Message"] = "Der Restore läuft im Hintergrund. Diese Seite kann geschlossen werden.";
+            return RedirectToPage("/Jobs/Details", new { id = started.RestoreJobId });
+        }
+        TempData["Message"] = $"Restore Job #{result.RestoreJobId} abgeschlossen: {result.FileCount} Datei(en) nach {result.Destination}.";
         return RedirectToPage(new { id = Id, taskId = TaskId, folder = Folder });
     }
 

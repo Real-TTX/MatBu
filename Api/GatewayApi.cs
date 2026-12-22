@@ -1,6 +1,8 @@
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Api;
@@ -72,6 +74,17 @@ public static class GatewayApi
             if (commands.IsCancelRequested(commandId)) return Results.Conflict(new { message = "Kommando abgebrochen." });
             var changed = commands.UpdateProgress(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "", commandId, progress);
             return changed ? Results.Ok() : Results.NotFound();
+        });
+        app.MapPost("/api/secondary/proxmox-report", async (HttpContext context, SecondaryCommandService commands, PersistentStore store, ProxmoxRuns runs, CancellationToken cancellationToken) =>
+        {
+            if (commands.FindInstance(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is not { } instance) return Results.Unauthorized();
+            using var body = new MemoryStream();
+            await context.Request.Body.CopyToAsync(body, cancellationToken);
+            var report = RepositoryJson.FromBytes<ReceiverReport>(body.ToArray());
+            // A Secondary speaks only for the repositories that lie at it.
+            var isItsOwn = store.Query(data => data.ProxmoxAccesses.Any(access => access.Name == report.Datastore && data.Objects.Any(item => item.Id == access.ObjectId && item.InstanceId == instance.Id)));
+            if (isItsOwn) runs.Record(report);
+            return Results.NoContent();
         });
         app.MapGet("/api/secondary/transfers/{transferId}/source-status", async (string transferId, string? sha256, GatewayTransferService transfers, CancellationToken cancellationToken) => Results.Ok(new { offset = await transfers.GetSourceOffsetAsync(transferId, sha256 ?? "", cancellationToken) }));
         app.MapGet("/api/secondary/transfers/{transferId}/stream-status", (string transferId, GatewayTransferService transfers) =>

@@ -1,0 +1,113 @@
+using System.Text;
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
+
+namespace MatBu.Services;
+
+public sealed partial class BackupTaskExecutor
+{
+    /// <summary>
+    /// Has Proxmox back up the guests of the job straight into the repository of the target: Proxmox knows which blocks of a running VM have changed and sends only
+    /// those. The versions keep the retention of the Proxmox access, because backups Proxmox starts itself stand in the same place.
+    /// </summary>
+    private async Task ExecuteProxmoxToReceiverAsync(
+        BackupTask task, BackupObject source, BackupObject target, MatBuInstance sourceInstance, MatBuInstance targetInstance, TransferJob job, string route, CancellationToken cancellationToken)
+    {
+        MatBuCapabilities.Require(sourceInstance, MatBuCapabilities.ProxmoxReceiver);
+        MatBuCapabilities.Require(targetInstance, MatBuCapabilities.ProxmoxReceiver);
+        var accesses = store.Query(data => data.ProxmoxAccesses.Where(item => item.ObjectId == target.Id && item.Enabled).ToList());
+        if (accesses.Count == 0)
+            throw new InvalidOperationException($"Für das Ziel „{target.Name}“ gibt es noch keinen Proxmox-Zugang. Bitte auf der Seite seines Repositorys unter „Direkt von Proxmox sichern“ einen anlegen und den Befehl von dort in Proxmox ausführen.");
+        var transferId = EnsureTransferId(job);
+        var destination = RepositoryRules.FolderOf(target);
+        var credential = store.GetSmbCredential(source.Id);
+        // What an earlier attempt of this run has saved is not saved again.
+        var saved = store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == job.Id && item.State != RepositoryRules.Expired).Select(item => item.ManifestPath).ToList());
+        var request = new ProxmoxTriggerRequest
+        {
+            Location = source.Location,
+            TokenId = credential?.Username,
+            TokenSecret = credential?.Password,
+            SelectedGuests = SourceSelection.Parse(task.SourceSelectionJson),
+            SkippedGuests = [.. saved.Select(GuestOf)],
+            Datastores = [.. accesses.Select(item => new ProxmoxDatastore { Name = item.Name, TokenId = item.TokenId })]
+        };
+        var before = (await ListProxmoxVersionsAsync(target, cancellationToken)).Versions.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+
+        MarkPhase(job.Id, JobPhase.Transferring);
+        AppendStep(job.Id, "Proxmox", "Started", "Proxmox sichert die gewählten Gäste nacheinander und schickt nur, was sich geändert hat.", $"{sourceInstance.Name} → {targetInstance.Name}", destination);
+        var runs = accesses.Select(proxmoxRuns.Begin).ToList();
+        IReadOnlyList<ProxmoxTriggeredGuest> guests = [];
+        var errors = new List<string>();
+        try
+        {
+            var result = sourceInstance.Role == InstanceRole.Primary
+                ? await proxmox.BackUpToReceiverAsync(request, (guest, _) => { MarkCurrentGuest(job.Id, guest); return Task.CompletedTask; }, cancellationToken)
+                : await TriggerOnSecondaryAsync(sourceInstance, job, transferId, request, cancellationToken);
+            guests = result.Guests;
+            var access = accesses.First(item => item.Name == result.Datastore);
+            var (repositoryId, versions) = await ListProxmoxVersionsAsync(target, cancellationToken);
+            foreach (var guest in guests)
+            {
+                var label = ProxmoxRuns.LabelOf(guest.Guest) + (guest.Name.Length > 0 ? $" „{guest.Name}“" : "");
+                var version = versions.Where(item => item.Group == RepositoryRules.PrefixOf(access) + guest.Guest && !before.Contains(item.Id)).MaxBy(item => item.BackupTime);
+                var error = guest.Error.Length > 0 ? guest.Error
+                    : version is null ? $"Proxmox meldet Erfolg, aber im Repository ist keine neue Version angekommen. Zeigt der Storage „{result.Storage}“ auf dieses MatBu?" : "";
+                if (error.Length > 0)
+                {
+                    errors.Add($"{label}: {error}");
+                    AppendStep(job.Id, "Proxmox", "Failed", $"{label}: {error}", sourceInstance.Name, source.Location);
+                    continue;
+                }
+                RecordGuest(job.Id, version!, repositoryId);
+                AppendStep(job.Id, "Proxmox", "Completed", $"{label}: {RunFormat.Bytes(version!.Stats.Bytes)}, davon neu gespeichert {RunFormat.Bytes(version.Stats.StoredBytes)}.", targetInstance.Name, destination, version.Stats.StoredBytes, version.Stats.Bytes);
+            }
+        }
+        finally
+        {
+            foreach (var run in runs) proxmoxRuns.End(run, guests.Select(item => item.Guest));
+            repositoryCare.Wake(target.Id);
+        }
+
+        if (errors.Count > 0) throw new IOException($"{errors.Count} von {guests.Count} Gästen konnten nicht gesichert werden. {string.Join(" ", errors.Take(3))}");
+        var all = store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == job.Id).ToList());
+        var (total, stored) = (all.Sum(item => item.TotalBytes), all.Sum(item => item.StoredBytes));
+        MarkTask(task.Id, "Gesichert");
+        MarkJob(job.Id, "Completed", total, total, destination, speed: 0, resolvedDestination: destination);
+        AppendStep(job.Id, "Abschluss", "Completed", $"{all.Count} Gäste gesichert: {RunFormat.Bytes(total)}, davon neu gespeichert {RunFormat.Bytes(stored)}. Weg: {route}.", $"{sourceInstance.Name} → {targetInstance.Name}", destination, stored, total);
+        logger.LogInformation("Task {TaskId} ({TaskName}) had Proxmox save {Guests} guests; {Stored} bytes were new", task.Id, task.Name, all.Count, stored);
+    }
+
+    private static string GuestOf(string group) => group.Split('/') is [_, _, var type, var id] ? $"{type}/{id}" : group;
+
+    private async Task<ProxmoxTriggerResult> TriggerOnSecondaryAsync(MatBuInstance instance, TransferJob job, string transferId, ProxmoxTriggerRequest request, CancellationToken cancellationToken)
+    {
+        var commandId = commands.Queue(instance.Id, SecondaryCommandKind.TriggerProxmoxBackup, transferId, request);
+        AppendStep(job.Id, "Gateway", "Queued", $"Auftrag #{commandId} wartet auf die Secondary '{instance.Name}', die Proxmox erreicht.", instance.Name, request.Location);
+        var command = await commands.WaitForCompletionAsync(commandId, cancellationToken);
+        if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary konnte das Proxmox-Backup nicht starten." : command.Error);
+        return RepositoryJson.FromBytes<ProxmoxTriggerResult>(Encoding.UTF8.GetBytes(command.ResultJson));
+    }
+
+    private async Task<(string RepositoryId, IReadOnlyList<SnapshotInfo> Versions)> ListProxmoxVersionsAsync(BackupObject target, CancellationToken cancellationToken)
+    {
+        await using var session = await repositories.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, cancellationToken);
+        return (session.Info.RepositoryId, [.. (await session.ListSnapshotsAsync(null, cancellationToken)).Where(item => item.Kind == SnapshotDocument.ProxmoxKind)]);
+    }
+
+    private void MarkCurrentGuest(long jobId, string guest) => store.UpdateJob(jobId, job => (job.CheckpointPath, job.UpdateDate) = (guest, DateTimeOffset.UtcNow));
+
+    private void RecordGuest(long jobId, SnapshotInfo version, string repositoryId) => store.Update(data =>
+    {
+        // The daily care may have been faster with one an earlier attempt left behind.
+        if (data.BackupSnapshots.Any(item => item.Token == version.Id)) return;
+        var now = DateTimeOffset.UtcNow;
+        var job = data.TransferJobs.First(item => item.Id == jobId);
+        job.SnapshotId = ProxmoxRuns.AddSnapshot(data, store, job, version, repositoryId, now).Id;
+        var all = data.BackupSnapshots.Where(item => item.TransferJobId == jobId).ToList();
+        (job.SourceBytes, job.StoredBytes, job.ReusedBytes, job.UpdateDate) = (all.Sum(item => item.TotalBytes), all.Sum(item => item.StoredBytes), all.Sum(item => item.ReusedBytes), now);
+    });
+}

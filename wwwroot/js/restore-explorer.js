@@ -10,6 +10,7 @@
     const preview = form.querySelector('[data-restore-preview]');
     const count = form.querySelector('[data-selection-count]');
     const submit = form.querySelector('.mat-actions .mat-btn--primary[type="submit"]');
+    const all = form.querySelector('[data-restore-all]');
     const selections = Array.from(form.querySelectorAll('input[data-select-row]'));
 
     const updatePreview = () => {
@@ -23,17 +24,18 @@
 
     const updateSelection = () => {
       const selected = selections.filter(item => item.checked).length;
-      if (count) count.textContent = `${selected} ausgewählt`;
+      const nothing = selected === 0 && !all?.checked;
+      if (count) count.textContent = all?.checked ? 'ganze Version' : `${selected} ausgewählt`;
       if (submit) {
-        submit.disabled = selected === 0;
-        if (selected === 0) submit.setAttribute('data-tip', 'Zuerst Dateien oder Ordner auswählen');
+        submit.disabled = nothing;
+        if (nothing) submit.setAttribute('data-tip', 'Zuerst Dateien oder Ordner auswählen');
         else submit.removeAttribute('data-tip');
       }
     };
 
     // The toolkit's listener on the document has ticked the rows already when this one runs (it was added first).
     document.addEventListener('change', event => {
-      if (form.contains(event.target) && event.target.matches('input[data-select-row], input[data-select-all]')) updateSelection();
+      if (form.contains(event.target) && event.target.matches('input[data-select-row], input[data-select-all], input[data-restore-all]')) updateSelection();
     });
     target?.addEventListener('change', updatePreview);
     folder?.addEventListener('input', updatePreview);

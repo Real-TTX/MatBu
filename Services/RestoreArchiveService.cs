@@ -17,7 +17,8 @@ public sealed record RestoreBrowserEntry(
     string FullPath,
     bool IsDirectory,
     long Size,
-    DateTimeOffset? ModifiedDate);
+    DateTimeOffset? ModifiedDate,
+    string? Note = null);
 
 public sealed record RestoreFileHandle(Stream Stream, string DownloadName, long Length);
 

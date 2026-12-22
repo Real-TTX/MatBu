@@ -25,7 +25,8 @@ public enum SecondaryCommandKind
     CreateProxmoxNativeBackup,
     CreateRepositorySnapshot,
     RestoreRepositorySnapshot,
-    ConfigureProxmoxReceiver
+    ConfigureProxmoxReceiver,
+    TriggerProxmoxBackup
 }
 public enum BackupMethod { Full, ForwardIncremental, Differential, ReverseIncremental, ProxmoxNative, Deduplicated }
 public enum BackupCompression { None, Fast, Balanced, Maximum }
@@ -387,6 +388,11 @@ public sealed class ProxmoxAccess : AuditedEntity
     public bool Enabled { get; set; } = true;
     public string Retention { get; set; } = "30 Tage";
     public int KeepAtLeast { get; set; } = 3;
+    /// <summary>What the receiver said last: the port and the certificate Proxmox needs, or why it does not run ("" = it does).</summary>
+    public int ReceiverPort { get; set; }
+    public string ReceiverFingerprint { get; set; } = "";
+    public string ReceiverMessage { get; set; } = "";
+    public DateTimeOffset? ReceiverDate { get; set; }
     public long CopyTargetId { get; set; }
     public string CopyRetention { get; set; } = "";
 }

@@ -5,7 +5,14 @@ namespace MatBu.Services.Repository;
 /// <summary>How jobs and Proxmox accesses of MatBu map to groups and retention rules of a repository.</summary>
 public static class RepositoryRules
 {
+    /// <summary>The state of a version in the lists of MatBu that is gone from its repository.</summary>
+    public const string Expired = "Expired";
+    public const string RestoreInterrupted = "MatBu wurde während des Restores beendet. Noch einmal gestartet, mit demselben Unterordner, bleibt liegen, was schon da ist.";
+
     public static string GroupOf(BackupTask task) => "task/" + task.Token;
+
+    /// <summary>Where the repository of a target object lies, for people to read.</summary>
+    public static string FolderOf(BackupObject target) => $"{target.Location.TrimEnd('/', '\\')}/{LocalRepositoryStorage.RepositoryFolder}";
 
     /// <summary>The groups a Proxmox access writes ("pve/&lt;name&gt;/vm/100").</summary>
     public static string PrefixOf(ProxmoxAccess access) => $"pve/{access.Name}/";
@@ -31,8 +38,10 @@ public static class RepositoryRules
         var ids = versionIds.ToHashSet(StringComparer.Ordinal);
         if (ids.Count == 0) return;
         var snapshots = data.BackupSnapshots.Where(item => item.Method == BackupMethod.Deduplicated && ids.Contains(item.Token)).ToList();
-        foreach (var snapshot in snapshots) (snapshot.State, snapshot.UpdateDate) = ("Expired", now);
+        foreach (var snapshot in snapshots) (snapshot.State, snapshot.UpdateDate) = (Expired, now);
+        // A run with several guests of Proxmox has a version of each; it can be opened as long as one of them is left.
         var jobs = snapshots.Select(item => item.TransferJobId).ToHashSet();
+        jobs.ExceptWith(data.BackupSnapshots.Where(item => jobs.Contains(item.TransferJobId) && item.State != Expired).Select(item => item.TransferJobId).ToList());
         foreach (var job in data.TransferJobs.Where(item => jobs.Contains(item.Id) && !item.RetentionExpired))
         {
             job.RetentionExpired = true;

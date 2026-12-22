@@ -1,5 +1,6 @@
 using MatBu.Data;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -34,11 +35,14 @@ internal static class MatBuHost
             services.AddDataProtection();
             services.AddSingleton<IHostEnvironment>(new HostEnvironment(dataPath));
             services.AddSingleton<IHttpClientFactory>(new Clients(network ?? new SocketsHttpHandler()));
+            services.AddSingleton<IHostApplicationLifetime, Lifetime>();
+            services.AddRepositories(dataPath);
+            services.AddSingleton<SecondaryRepositoryWorker>();
             foreach (var type in ServiceTypes) services.AddSingleton(type);
             var provider = services.BuildServiceProvider();
             if (settings is not null) provider.GetRequiredService<TransferSettingsStore>().Save(settings);
             // Created now, while the variables are set: the services read them once.
-            foreach (var type in ServiceTypes) _ = provider.GetRequiredService(type);
+            foreach (var type in ServiceTypes.Append(typeof(SecondaryRepositoryWorker))) _ = provider.GetRequiredService(type);
             return provider;
         }
         finally { foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value); }
@@ -47,6 +51,16 @@ internal static class MatBuHost
     private sealed class Clients(HttpMessageHandler handler) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class Lifetime : IHostApplicationLifetime, IDisposable
+    {
+        private readonly CancellationTokenSource _stopping = new();
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => _stopping.Token;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+        public void StopApplication() => _stopping.Cancel();
+        public void Dispose() => _stopping.Dispose();
     }
 
     private sealed class HostEnvironment(string contentRootPath) : IHostEnvironment

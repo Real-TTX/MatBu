@@ -31,7 +31,7 @@ public enum RepositoryOpenMode
 /// All repositories this process works on: one engine per place, opened at the first use and kept. It remembers which repository lies where
 /// ("places.json"), so a share that is not mounted is an error and never a new, empty repository, and so a copy of a repository is not mistaken for the original.
 /// </summary>
-public sealed class RepositoryHost(string dataPath, string instanceName, Func<RepositoryTarget, IRepositoryStorage> createStorage, ILoggerFactory loggers, Func<RepositoryOptions, RepositoryOptions>? adjust = null) : IAsyncDisposable
+public sealed class RepositoryHost(string dataPath, string instanceName, Func<RepositoryTarget, IRepositoryStorage> createStorage, ILoggerFactory loggers, Func<RepositoryOptions, RepositoryOptions>? adjust = null) : IAsyncDisposable, IDisposable
 {
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     private readonly string _folder = Path.Combine(dataPath, "repositories");
@@ -213,6 +213,8 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
         }
         File.Move(temporary, path, overwrite: true);
     }
+
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 
     public async ValueTask DisposeAsync()
     {

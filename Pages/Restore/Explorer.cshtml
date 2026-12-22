@@ -70,12 +70,20 @@
                         <dd><a asp-page="/Jobs/Details" asp-route-id="@version.Id">#@version.Id</a></dd>
                         <dt>Backup-Weg</dt>
                         <dd><div class="matbu-lines"><span>@version.SourceInstanceName → @version.TargetInstanceName</span><small class="mat-muted">@version.SourceObjectName → @version.TargetObjectName</small></div></dd>
-                        <dt>Gespeichertes Archiv</dt>
+                        <dt>@(Model.IsInRepository ? "Repository" : "Gespeichertes Archiv")</dt>
                         <dd><code class="matbu-path">@version.ResolvedDestination</code></dd>
                         <dt>Größe dieser Version</dt>
                         <dd><span class="mat-mono">@RunFormat.Bytes(explorer.VersionBytes)</span> <small class="mat-muted">· logischer Dateibestand</small></dd>
-                        <dt>Belegt inkl. Versionen</dt>
-                        <dd><span class="mat-mono">@RunFormat.Bytes(explorer.Storage.TotalWithVersionsBytes)</span> <small class="mat-muted">· @explorer.Storage.VersionCount Version(en), Metadaten ausgenommen</small></dd>
+                        @if (explorer.Storage.IsShared)
+                        {
+                            <dt>Belegt</dt>
+                            <dd><span class="mat-mono">@RunFormat.Bytes(explorer.Storage.TotalWithVersionsBytes)</span> <small class="mat-muted">· das ganze Repository, mit allen Jobs und Versionen darin</small></dd>
+                        }
+                        else
+                        {
+                            <dt>Belegt inkl. Versionen</dt>
+                            <dd><span class="mat-mono">@RunFormat.Bytes(explorer.Storage.TotalWithVersionsBytes)</span> <small class="mat-muted">· @explorer.Storage.VersionCount Version(en), Metadaten ausgenommen</small></dd>
+                        }
                     </dl>
                 </div>
             </section>
@@ -176,6 +184,7 @@
                                                     {
                                                         <div class="mat-table__name">@Ui.Icon("file")<span>@entry.Name</span></div>
                                                     }
+                                                    @if (entry.Note is not null) { <small class="mat-muted mat-d-block">@entry.Note</small> }
                                                 </td>
                                                 <td data-label="Typ" class="mat-hide-sm">@(entry.IsDirectory ? "Dateiordner" : "Datei")</td>
                                                 <td data-label="Größe" class="mat-num mat-mono">@(entry.IsDirectory ? "—" : RunFormat.Bytes(entry.Size))</td>
@@ -215,7 +224,7 @@
                                     {
                                         <div class="mat-alert mat-alert--danger" role="alert">
                                             @Ui.Icon("x-circle")
-                                            <div class="mat-alert__body"><strong>Kein Restore-Ziel vorhanden.</strong> Lege ein zielgeeignetes Object vom Typ „Docker Volume“ oder „Lokaler Ordner“ an.</div>
+                                            <div class="mat-alert__body"><strong>Kein Restore-Ziel vorhanden.</strong> Lege ein zielgeeignetes Object vom Typ „Docker Volume“@(Model.IsInRepository ? ", „Lokaler Ordner“ oder „SMB“" : " oder „Lokaler Ordner“") an.</div>
                                         </div>
                                     }
                                     else
@@ -242,6 +251,10 @@
                                             <span class="mat-label">Wird geschrieben nach</span>
                                             <code class="matbu-path" data-restore-preview></code>
                                         </div>
+                                        @if (Model.IsInRepository)
+                                        {
+                                            <label class="mat-check"><input asp-for="IsWholeVersion" data-restore-all /><span class="mat-check__text"><strong>Ganze Version</strong><small class="mat-muted">Alles wiederherstellen, unabhängig von der Auswahl oben.</small></span></label>
+                                        }
                                         <p class="mat-hint">Ordner können direkt ausgewählt werden. MatBu stellt den gesamten Inhalt mit seiner ursprünglichen Verzeichnisstruktur im angezeigten Restore-Unterordner wieder her.</p>
                                     }
                                 </div>

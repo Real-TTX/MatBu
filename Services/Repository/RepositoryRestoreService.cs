@@ -1,0 +1,257 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+
+namespace MatBu.Services.Repository;
+
+/// <summary>
+/// The versions of a repository for the restore explorer: folders, downloads, and restores that run in the background where their target is. Only the blocks that are
+/// needed are read; no archive is put together first.
+/// </summary>
+public sealed class RepositoryRestoreService(
+    PersistentStore store,
+    RepositoryAccess repositories,
+    RepositorySessionRegistry sessions,
+    SecondaryCommandService commands,
+    RestoreRunner runner,
+    IHostApplicationLifetime lifetime,
+    ILogger<RepositoryRestoreService> logger)
+{
+    private readonly ConcurrentDictionary<long, Task> _running = new();
+
+    // ---- Looking into a version ---------------------------------------------------------------------------------------------------
+
+    public async Task<IReadOnlyList<RestoreBrowserEntry>> BrowseAsync(TransferJob version, string folder, CancellationToken cancellationToken)
+    {
+        await using var opened = await OpenAsync(version, cancellationToken);
+        if (opened.Snapshot.Proxmox is { } proxmox)
+            return [.. proxmox.Archives.Select(item => new RestoreBrowserEntry(ProxmoxExport.NameOf(item), item.Name, false, item.Size, opened.Snapshot.CreatedUtc, ProxmoxExport.Describe(item)))];
+        if (folder.Length > 0 && await opened.Reader.FindAsync(opened.Snapshot.Manifest, folder, cancellationToken) is not { Type: EntryType.Folder })
+            throw new InvalidOperationException("Diesen Ordner gibt es in der Backupversion nicht.");
+        var entries = await opened.Reader.ListFolderAsync(opened.Snapshot.Manifest, folder, cancellationToken);
+        return [.. entries.Select(entry => new RestoreBrowserEntry(entry.Name, entry.Path, entry.Type == EntryType.Folder, entry.Size, TimeOf(entry), NoteOf(entry)))];
+    }
+
+    private static DateTimeOffset? TimeOf(ManifestEntry entry) => entry.Modified == 0 ? null : DateTimeOffset.UnixEpoch.AddTicks(entry.Modified / 100);
+
+    private static string? NoteOf(ManifestEntry entry) => entry.Warning ?? entry.Type switch
+    {
+        EntryType.SymbolicLink => $"Link auf {entry.Link}",
+        EntryType.HardLink => $"Dieselbe Datei wie {entry.Link}",
+        EntryType.Pipe => "Pipe",
+        EntryType.Device => "Gerätedatei",
+        _ => null
+    };
+
+    public async Task<RestoreFileHandle> OpenFileAsync(TransferJob version, string path, long userId, CancellationToken cancellationToken)
+    {
+        // Stays open as long as the download runs.
+        var opened = await OpenAsync(version, cancellationToken);
+        try
+        {
+            var (content, length, name) = await FindContentAsync(opened, path, cancellationToken);
+            store.AppendStep(version.Id, "Download", "Started", $"Datei '{path}' wird heruntergeladen.", version.TargetInstanceName, path, 0, length, userId);
+            return new RestoreFileHandle(new ChunkStream(content, length, opened), name, length);
+        }
+        catch
+        {
+            await opened.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<(IAsyncEnumerable<ReadOnlyMemory<byte>> Content, long Length, string Name)> FindContentAsync(OpenVersion opened, string path, CancellationToken cancellationToken)
+    {
+        if (opened.Snapshot.Proxmox is { } proxmox)
+        {
+            var archive = proxmox.Archives.FirstOrDefault(item => item.Name == path) ?? throw new FileNotFoundException($"'{path}' gibt es in dieser Backupversion nicht.");
+            return await ProxmoxExport.OpenAsync(archive, opened.Reader, cancellationToken);
+        }
+        var entry = await opened.Reader.FindAsync(opened.Snapshot.Manifest, path, cancellationToken);
+        if (entry is { Type: EntryType.HardLink, Link: { } original }) entry = await opened.Reader.FindAsync(opened.Snapshot.Manifest, original, cancellationToken) is { } file ? file with { Folder = entry.Folder, Name = entry.Name } : null;
+        if (entry is null) throw new FileNotFoundException($"Die Datei '{path}' wurde in dieser Backupversion nicht gefunden.");
+        if (entry.Type != EntryType.File) throw new InvalidOperationException("Der ausgewählte Eintrag ist keine Datei.");
+        if (EntryWarnings.IsWithoutContent(entry)) throw new InvalidOperationException(entry.Warning ?? "Der Inhalt dieser Datei fehlt in der Backupversion.");
+        return (opened.Reader.ReadFileAsync(entry), entry.Size, entry.Name);
+    }
+
+    private async Task<OpenVersion> OpenAsync(TransferJob version, CancellationToken cancellationToken)
+    {
+        var (target, snapshotId) = Locate(version);
+        var session = await repositories.OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = snapshotId }, cancellationToken);
+        try
+        {
+            var snapshot = await session.GetSnapshotAsync(snapshotId, cancellationToken) ?? throw new InvalidOperationException("Diese Version gibt es im Repository nicht mehr.");
+            return new OpenVersion(session, snapshot, runner.CreateReader(session));
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
+    }
+
+    private (BackupObject Target, string SnapshotId) Locate(TransferJob version) => store.Query(data =>
+    {
+        var target = data.Objects.FirstOrDefault(item => item.Id == version.TargetObjectId) ?? throw new InvalidOperationException("Das Backup-Ziel dieser Version gibt es in MatBu nicht mehr.");
+        var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.TransferJobId == version.Id && item.State != RepositoryRules.Expired);
+        return (target, snapshot?.Token ?? throw new InvalidOperationException("Zu diesem Lauf gibt es keine Version (mehr) im Repository."));
+    });
+
+    private sealed class OpenVersion(IRepositorySession session, SnapshotDocument snapshot, RepositoryReader reader) : IAsyncDisposable
+    {
+        public SnapshotDocument Snapshot => snapshot;
+        public RepositoryReader Reader => reader;
+        public ValueTask DisposeAsync() => session.DisposeAsync();
+    }
+
+    // ---- Restoring ----------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Starts a restore and returns the id of its run; it goes on in the background. <paramref name="paths"/> empty = the whole version. Started again with the same
+    /// folder name it leaves alone what is there already.
+    /// </summary>
+    public long Start(TransferJob version, BackupObject target, IReadOnlyList<string> paths, string folderName, long userId)
+    {
+        var (repository, snapshotId) = Locate(version);
+        var instance = store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)) ?? throw new InvalidOperationException("Die Instanz des Restore-Ziels wurde nicht gefunden.");
+        if (!instance.Enabled) throw new InvalidOperationException($"Die Zielinstanz '{instance.Name}' ist deaktiviert.");
+        MatBuCapabilities.Require(instance, MatBuCapabilities.Repository);
+        var credential = target.Kind == ObjectKind.Smb ? store.GetSmbCredential(target.Id) : null;
+        var transferId = Guid.NewGuid().ToString("N");
+        var order = new RestoreOrder
+        {
+            SnapshotId = snapshotId,
+            Paths = paths,
+            Target = new GatewayTargetRequest(0, target.Kind, target.Location, credential?.Username, credential?.Password),
+            FolderName = folderName
+        };
+        var destination = target.Kind == ObjectKind.DockerVolume ? $"{instance.Name} · {target.Location}:/{folderName}" : $"{instance.Name} · {target.Location.TrimEnd('/', '\\')}/{folderName}";
+        var jobId = store.Add(id =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new TransferJob
+            {
+                Id = id,
+                TaskName = $"Restore · {version.TaskName}",
+                LabelSnapshotJson = version.LabelSnapshotJson,
+                TransferId = transferId,
+                State = TransferJobLogic.Running,
+                Method = BackupMethod.Deduplicated,
+                Phase = JobPhase.Preparing,
+                SourceObjectName = $"Backupversion #{version.Id}",
+                SourceObjectKind = "BackupVersion",
+                SourceLocation = version.ResolvedDestination,
+                SourceInstanceId = version.TargetInstanceId,
+                SourceInstanceName = version.TargetInstanceName,
+                TargetObjectId = target.Id,
+                TargetObjectName = target.Name,
+                TargetObjectKind = target.Kind.ToString(),
+                TargetLocation = target.Location,
+                TargetInstanceId = instance.Id,
+                TargetInstanceName = instance.Name,
+                CheckpointPath = folderName,
+                CreateDate = now,
+                CreateUserId = userId,
+                UpdateDate = now,
+                UpdateUserId = userId
+            };
+        });
+        store.AppendStep(jobId, "Auswahl", "Started", $"Restore aus Backup Job #{version.Id}: {(paths.Count == 0 ? "ganze Version" : $"{paths.Count} ausgewählte Datei(en)/Ordner")} nach '{folderName}'.",
+            "Primary", string.Join(", ", paths.Take(50)), userId: userId);
+        _running[jobId] = Task.Run(async () =>
+        {
+            try { await RunAsync(jobId, version, repository, instance, order, transferId, destination, userId); }
+            finally { _running.TryRemove(jobId, out _); }
+        }, CancellationToken.None);
+        return jobId;
+    }
+
+    private async Task RunAsync(long jobId, TransferJob version, BackupObject repository, MatBuInstance instance, RestoreOrder order, string transferId, string destination, long userId)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
+        await using var watch = new Timer(_ =>
+        {
+            try { if (store.FindJob(jobId)?.CancelRequested == true) stop.Cancel(); }
+            catch (Exception ex) { logger.LogDebug(ex, "Whether restore {JobId} is to stop could not be asked", jobId); }
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        try
+        {
+            var report = await RestoreAsync(jobId, repository, instance, order, transferId, stop.Token);
+            foreach (var error in report.Errors) store.AppendStep(jobId, "Hinweis", "Warning", error, instance.Name, destination, userId: userId);
+            var summary = $"{report.Files:N0} Datei(en) mit {RunFormat.Bytes(report.Bytes)} nach '{destination}' wiederhergestellt" +
+                (report.UnchangedFiles > 0 ? $", {report.UnchangedFiles:N0} davon lagen schon dort" : "") + ".";
+            // Someone who restores wants everything back: one missing file is a failure they have to see, although the others are there.
+            if (report.ErrorCount > 0) throw new IOException($"{report.ErrorCount:N0} Eintrag/Einträge konnten nicht wiederhergestellt werden, siehe Protokoll. {summary}");
+            End(jobId, TransferJobLogic.Completed, JobPhase.Completed, "", report.Bytes, destination);
+            store.AppendStep(jobId, "Restore", "Completed", summary, instance.Name, destination, report.Bytes, report.Bytes, userId);
+            store.AppendStep(version.Id, "Restore", "Completed", $"Restore Job #{jobId}: {summary}", instance.Name, destination, report.Bytes, report.Bytes, userId);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested && !lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            End(jobId, TransferJobLogic.Cancelled, JobPhase.Cancelled, "", null, destination);
+            store.AppendStep(jobId, "Restore", "Cancelled", "Der Restore wurde abgebrochen. Was schon geschrieben ist, bleibt am Ziel.", instance.Name, destination, userId: userId);
+        }
+        catch (Exception ex)
+        {
+            var message = lifetime.ApplicationStopping.IsCancellationRequested ? RepositoryRules.RestoreInterrupted : ex.Message;
+            End(jobId, TransferJobLogic.Failed, JobPhase.Failed, message, null, destination);
+            store.AppendStep(jobId, "Restore", "Failed", message, instance.Name, destination, userId: userId);
+            logger.LogWarning(ex, "Restore {JobId} of version {Version} failed", jobId, order.SnapshotId);
+        }
+    }
+
+    private async Task<RestoreReport> RestoreAsync(long jobId, BackupObject repository, MatBuInstance instance, RestoreOrder order, string transferId, CancellationToken cancellationToken)
+    {
+        if (instance.Role == InstanceRole.Primary)
+        {
+            await using var session = await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken);
+            return await runner.RunAsync(order, session, new Progress(store, jobId), cancellationToken);
+        }
+        if (instance.Id == repository.InstanceId) return await SendAsync(order with { Repository = repositories.Describe(repository) });
+        var sessionId = sessions.Register(await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken), instance.Id, SessionPurpose.Read);
+        try { return await SendAsync(order with { SessionId = sessionId }); }
+        finally { await sessions.ReleaseAsync(sessionId); }
+
+        async Task<RestoreReport> SendAsync(RestoreOrder sent)
+        {
+            var commandId = commands.Queue(instance.Id, SecondaryCommandKind.RestoreRepositorySnapshot, transferId, sent);
+            store.AppendStep(jobId, "Gateway", "Queued", $"Restore-Kommando #{commandId} wartet auf die Secondary '{instance.Name}'. Sie schreibt die Dateien selbst.", instance.Name, order.Target.Location);
+            var command = await commands.WaitForCompletionAsync(commandId, cancellationToken);
+            if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary konnte den Restore nicht ausführen." : command.Error);
+            return RepositoryJson.FromBytes<RestoreReport>(Encoding.UTF8.GetBytes(command.ResultJson));
+        }
+    }
+
+    private void End(long jobId, string state, string phase, string error, long? bytes, string destination) => store.UpdateJob(jobId, job =>
+    {
+        (job.State, job.Phase, job.Error, job.CancelRequested) = (state, phase, error, false);
+        (job.SpeedBytesPerSecond, job.ReadSpeedBytesPerSecond, job.WriteSpeedBytesPerSecond) = (0, 0, 0);
+        if (bytes is { } all) (job.BytesTransferred, job.BytesWritten, job.TotalBytes) = (all, all, all);
+        (job.ResolvedDestination, job.CheckpointPath, job.UpdateDate) = (destination, destination, DateTimeOffset.UtcNow);
+    });
+
+    /// <summary>Writes the progress of a restore on the Primary into its run, at most once a second.</summary>
+    private sealed class Progress(PersistentStore store, long jobId) : IProgress<RestoreProgress>
+    {
+        private long _reported, _bytes;
+
+        public void Report(RestoreProgress value)
+        {
+            if (_reported != 0 && Stopwatch.GetElapsedTime(_reported) < TimeSpan.FromSeconds(1)) return;
+            var speed = _reported == 0 ? 0 : (long)((value.Bytes - _bytes) / Math.Max(0.001, Stopwatch.GetElapsedTime(_reported).TotalSeconds));
+            (_reported, _bytes) = (Stopwatch.GetTimestamp(), value.Bytes);
+            store.UpdateJob(jobId, job =>
+            {
+                if (job.State != TransferJobLogic.Running) return;
+                if (!job.CancelRequested) job.Phase = JobPhase.Writing;
+                (job.BytesRead, job.BytesTransferred, job.BytesWritten, job.TotalBytes) = (value.Bytes, value.Bytes, value.WrittenBytes, value.TotalBytes);
+                (job.SpeedBytesPerSecond, job.ReadSpeedBytesPerSecond, job.WriteSpeedBytesPerSecond) = (speed, speed, speed);
+                (job.CheckpointPath, job.UpdateDate) = (value.Current, DateTimeOffset.UtcNow);
+            });
+        }
+    }
+}

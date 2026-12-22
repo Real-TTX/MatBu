@@ -95,7 +95,7 @@
                                 @if (row.Storage.HasBackup)
                                 {
                                     <span class="mat-mono">@FormatBytes(row.Storage.CurrentBytes)</span>
-                                    <small class="mat-muted mat-d-block mat-nowrap">mit Versionen <span class="mat-mono">@FormatBytes(row.Storage.TotalWithVersionsBytes)</span></small>
+                                    <small class="mat-muted mat-d-block mat-nowrap">@(row.Storage.IsShared ? "ganzes Repository" : "mit Versionen") <span class="mat-mono">@FormatBytes(row.Storage.TotalWithVersionsBytes)</span></small>
                                 }
                                 else
                                 {

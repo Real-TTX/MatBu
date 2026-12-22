@@ -235,7 +235,7 @@
                     @foreach (var item in overview.Tasks)
                     {
                         var size = item.Storage.HasBackup
-                            ? $"{RunFormat.Bytes(item.Storage.CurrentBytes)} aktuell · {RunFormat.Bytes(item.Storage.TotalWithVersionsBytes)} inkl. Versionen"
+                            ? $"{RunFormat.Bytes(item.Storage.CurrentBytes)} aktuell · {RunFormat.Bytes(item.Storage.TotalWithVersionsBytes)} {(item.Storage.IsShared ? "im ganzen Repository" : "inkl. Versionen")}"
                             : "Noch keine Backupgröße";
                         <li>
                             @if (item.CanBrowse)

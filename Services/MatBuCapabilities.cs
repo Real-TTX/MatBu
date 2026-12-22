@@ -18,6 +18,6 @@ public static class MatBuCapabilities
     public static void Require(MatBuInstance instance, string capability)
     {
         if (!Has(instance, capability))
-            throw new RepositoryException($"Die Secondary „{instance.Name}“ ist zu alt für deduplizierende Backups. Bitte dort MatBu aktualisieren.");
+            throw new RepositoryException($"Die Secondary „{instance.Name}“ ist zu alt für {(capability == ProxmoxReceiver ? "Sicherungen direkt von Proxmox" : "deduplizierende Backups")}. Bitte dort MatBu aktualisieren.");
     }
 }

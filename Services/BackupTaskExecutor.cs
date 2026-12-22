@@ -2,6 +2,8 @@ using System.Text.Json;
 using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
 
 namespace MatBu.Services;
 
@@ -11,7 +13,7 @@ public sealed record SecondaryStreamingImportPayload(GatewayTargetRequest Target
 public sealed record SecondaryLocalStreamingPayload(GatewaySourceRequest Source, GatewayTargetRequest Target, long JobId, BackupConsistencySettings Consistency);
 public sealed record SecondaryLocalStreamingResult(GatewayArchiveMetrics Metrics, string Destination);
 
-public sealed class BackupTaskExecutor(
+public sealed partial class BackupTaskExecutor(
     PersistentStore store,
     ArchiveService archiveService,
     GatewayTransferService transfers,
@@ -22,6 +24,12 @@ public sealed class BackupTaskExecutor(
     BackupRetentionService retentionService,
     DockerConsistencyService dockerConsistency,
     ProxmoxNativeBackupService proxmoxNative,
+    RepositoryAccess repositories,
+    SnapshotRunner snapshotRunner,
+    RepositorySessionRegistry repositorySessions,
+    RepositoryCare repositoryCare,
+    ProxmoxService proxmox,
+    ProxmoxRuns proxmoxRuns,
     ILogger<BackupTaskExecutor> logger)
 {
     public async Task ExecuteAsync(BackupTask task, CancellationToken cancellationToken)
@@ -85,6 +93,12 @@ public sealed class BackupTaskExecutor(
             if (BackupMethodPolicy.IsChunked(task.Method))
             {
                 await ExecuteReverseIncrementalAsync(task, source, target, sourceInstance, targetInstance, job, route, cancellationToken);
+                return;
+            }
+
+            if (task.Method == BackupMethod.Deduplicated)
+            {
+                await ExecuteDeduplicatedAsync(task, source, target, sourceInstance, targetInstance, job, route, cancellationToken);
                 return;
             }
 
@@ -213,6 +227,11 @@ public sealed class BackupTaskExecutor(
                 : File.Exists(checkpoint) ? new FileInfo(checkpoint).Length : 0;
             MarkJob(job.Id, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
             AppendStep(job.Id, "Fehler", "Failed", ex.Message, "Primary", checkpoint, bytes, currentJob.TotalBytes);
+            if (task.Method == BackupMethod.Deduplicated && currentJob.StoredBytes >= ProgressThatCounts)
+            {
+                store.UpdateJob(job.Id, item => item.Attempt = 1);
+                currentJob.Attempt = 1;
+            }
             var retry = ScheduleRetry(task.Id, currentJob.Attempt);
             AppendStep(
                 job.Id,
