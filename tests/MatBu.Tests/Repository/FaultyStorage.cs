@@ -13,6 +13,7 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public StorageSpace? Space { get; set; }
     public int Changes => _changes;
     public Func<string, Task>? BeforeMove { get; set; }
+    public Func<string, Task>? BeforeWrite { get; set; }
     /// <summary>A file with a bad sector: the target is there, but it cannot be read.</summary>
     public string? Unreadable { get; set; }
 
@@ -56,6 +57,7 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
 
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
     {
+        if (BeforeWrite is not null) await BeforeWrite(path);
         try { Change(); }
         catch (UnauthorizedAccessException)
         {
@@ -84,5 +86,6 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public Task DeleteFolderAsync(string folder, CancellationToken cancellationToken) => inner.DeleteFolderAsync(folder, cancellationToken);
     public Task<StorageSpace?> GetSpaceAsync(CancellationToken cancellationToken) => Space is null ? inner.GetSpaceAsync(cancellationToken) : Task.FromResult(Space);
     public bool IsTransient(Exception exception) => exception.Message == "NAS antwortet nicht" || inner.IsTransient(exception);
+    public bool IsUnreadable(Exception exception) => inner.IsUnreadable(exception);
     public void Dispose() => inner.Dispose();
 }

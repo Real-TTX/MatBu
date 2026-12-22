@@ -1062,7 +1062,9 @@ public sealed partial class BackupTaskExecutor(
             stored.UpdateDate = DateTimeOffset.UtcNow;
         });
         MarkTask(task.Id, "Abgebrochen");
-        AppendStep(job.Id, "Abschluss", "Cancelled", "Backup wurde auf Benutzerwunsch abgebrochen; Teilartefakte wurden entfernt.", "Primary", cachePath);
+        AppendStep(job.Id, "Abschluss", "Cancelled", TransferJobLogic.IsRestorable(current)
+            ? "Backup wurde auf Benutzerwunsch abgebrochen. Die schon gesicherten Gäste bleiben erhalten."
+            : "Backup wurde auf Benutzerwunsch abgebrochen; Teilartefakte wurden entfernt.", "Primary", cachePath);
         logger.LogInformation("Task {TaskId} ({TaskName}) job {JobId} was cancelled by the user", task.Id, task.Name, job.Id);
     }
 

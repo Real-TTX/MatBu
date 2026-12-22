@@ -27,6 +27,8 @@ public static class RepositoryCommandLine
         --work       Ordner für das Inhaltsverzeichnis, das MatBu dafür anlegt und am Ende löscht (sonst der temporäre Ordner)
 
         Aus der Version einer VM werden ihre Festplatten als Rohabbilder geschrieben (für „qm importdisk“) und ihre Konfiguration.
+        Ein Abbild, das dort schon liegt, bleibt ungeprüft, wie es ist, und zählt als Fehler: vor einer Wiederholung bitte wegräumen
+        oder mit --path nur die fehlenden wählen.
         """;
 
     private sealed class UsageException(string message) : Exception(message);

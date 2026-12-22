@@ -376,7 +376,8 @@ public sealed class SmbRepositoryStorageTests
         var damaged = Assert.Single(share.Memory.Files("x.pack"));
         var trash = "";
         share.Memory.IsUnreadable = path => path == damaged && trash.Length == 0;
-        Assert.False(storage.IsTransient(await Assert.ThrowsAsync<SmbOperationException>(() => storage.HashAsync("packs/ab/x.pack", default))));
+        var unreadable = await Assert.ThrowsAsync<SmbOperationException>(() => storage.HashAsync("packs/ab/x.pack", default));
+        Assert.Equal((false, true), (storage.IsTransient(unreadable), storage.IsUnreadable(unreadable)));
         // The file cannot be read, but it can be replaced.
         share.Memory.IsUnreadable = path => path == damaged && share.Memory.Files("alt.damaged").Length == 0;
         await WriteAsync(storage, "packs/ab/x.pack", content);
@@ -612,6 +613,35 @@ public sealed class SmbRepositoryEngineTests(ITestOutputHelper output)
         Assert.All(await fixture.VersionsAsync(), item => Assert.Equal(SnapshotState.Ok, item.State));
         AssertSame(Files(), await fixture.ReadAsync(version.Id));
         Assert.Equal(0, (await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedPacks);
+    }
+
+    [Fact]
+    public async Task A_bad_sector_on_the_server_costs_only_the_pack_it_lies_in()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var fixture = await OpenAsync(share);
+        var bad = await fixture.SaveAsync(Files(1));
+        var pack = share.Memory.Files(".pack").MaxBy(path => share.Memory[path].Length)!;
+        var good = await fixture.SaveAsync(new Dictionary<string, byte[]> { ["anderes.bin"] = RepositoryFixture.Random(MiB, 7) }, group: "task/b");
+        share.Memory.IsUnreadable = path => path == pack;
+
+        await Assert.ThrowsAsync<RepositoryDamagedException>(() => fixture.ReadAsync(bad.Id));
+        var check = await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 });
+        Assert.Equal([bad.Id], check.DamagedVersions);
+        Assert.Equal(share.Memory.Files(".pack").Length, check.CheckedPacks);
+        Assert.Single(await fixture.ReadAsync(good.Id));
+
+        // Nor does it keep MatBu from reading the repository in anew.
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+        await fixture.OpenAsync();
+        Assert.Equal((SnapshotState.Damaged, SnapshotState.Ok), ((await fixture.VersionsAsync("task/a")).Single().State, (await fixture.VersionsAsync("task/b")).Single().State));
+        Assert.Contains(pack, share.Memory.Files(".pack"));
+
+        share.Memory.IsUnreadable = _ => false;
+        await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 });
+        Assert.All(await fixture.VersionsAsync(), item => Assert.Equal(SnapshotState.Ok, item.State));
+        AssertSame(Files(1), await fixture.ReadAsync(bad.Id));
     }
 
     [Theory, Shares, RealShare]

@@ -333,12 +333,22 @@ internal sealed class RepositoryIndex : IDisposable
         }
     }
 
-    public void UpdateSnapshot(SnapshotInfo info, SnapshotState state, int[]? packs = null)
+    /// <summary>The note and the protection. Apart from the state, because somebody may write them while a check walks through the version.</summary>
+    public void SetSnapshotInfo(SnapshotInfo info)
     {
         lock (_gate)
         {
-            using var command = Command("UPDATE snapshot SET info=$info, state=$state, packs=COALESCE($packs, packs) WHERE id=$id;", null,
-                ("$info", RepositoryJson.ToBytes(info)), ("$state", (int)state), ("$packs", packs is null ? DBNull.Value : PackNumbers(packs)), ("$id", info.Id));
+            using var command = Command("UPDATE snapshot SET info=$info WHERE id=$id;", null, ("$info", RepositoryJson.ToBytes(info)), ("$id", info.Id));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void SetSnapshotState(string id, SnapshotState state, int[]? packs = null)
+    {
+        lock (_gate)
+        {
+            using var command = Command("UPDATE snapshot SET state=$state, packs=COALESCE($packs, packs) WHERE id=$id;", null,
+                ("$state", (int)state), ("$packs", packs is null ? DBNull.Value : PackNumbers(packs)), ("$id", id));
             command.ExecuteNonQuery();
         }
     }

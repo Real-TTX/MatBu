@@ -128,7 +128,7 @@ public sealed partial class BackupTaskExecutor
     private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, CancellationToken cancellationToken)
     {
         if (_hanging.TryGetValue(order.Group, out var earlier) && !earlier.IsCompleted)
-            throw new IOException("Der vorige Lauf hängt noch in einem Zugriff auf die Quelle fest. Sobald sie wieder antwortet oder MatBu neu gestartet wurde, geht es weiter.");
+            throw new IOException("Der vorige Lauf hängt noch in einem Zugriff auf die Quelle oder das Ziel fest. Sobald sie wieder antworten oder MatBu neu gestartet wurde, geht es weiter.");
         var window = StallWindow ?? TimeSpan.FromSeconds(transferSettings.Read().SecondaryBuildStallSeconds);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = stop.Token;
@@ -142,7 +142,7 @@ public sealed partial class BackupTaskExecutor
             if (await Task.WhenAny(running, Task.Delay(CancelPatience, CancellationToken.None)) != running)
             {
                 _hanging[order.Group] = running;
-                logger.LogWarning("The run of {Group} hangs in its source and is left behind", order.Group);
+                logger.LogWarning("The run of {Group} hangs in its source or its target and is left behind", order.Group);
                 _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "The run of {Group} that was left behind has ended", order.Group), TaskScheduler.Default);
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new IOException(Reason());
@@ -151,7 +151,7 @@ public sealed partial class BackupTaskExecutor
         try { return await running; }
         catch (OperationCanceledException) when (isStalled && !cancellationToken.IsCancellationRequested) { throw new IOException(Reason()); }
 
-        string Reason() => $"Seit {window.TotalMinutes:0} Minuten kommen keine Daten mehr{(string.IsNullOrEmpty(progress.Current) ? "" : $" (zuletzt: {progress.Current})")}. Ist die Quelle noch erreichbar?";
+        string Reason() => StallRules.Explain(window, progress.Current);
     }
 
     private void RecordVersion(BackupTask task, TransferJob job, SnapshotRunResult result)
@@ -236,10 +236,10 @@ public sealed partial class BackupTaskExecutor
         /// <summary>The path the run is at; empty once the source has been read completely.</summary>
         public string? Current { get { lock (_gate) return _last?.Current; } }
 
-        /// <summary>The source gives nothing any more. After its end the repository may take its time to finish the version.</summary>
+        /// <summary>Nothing has moved for longer than <see cref="StallRules"/> allow.</summary>
         public bool IsSilentFor(TimeSpan window)
         {
-            lock (_gate) return _last?.Current != "" && Stopwatch.GetElapsedTime(_movedAt) >= window;
+            lock (_gate) return Stopwatch.GetElapsedTime(_movedAt) >= StallRules.PatienceFor(window, _last?.Current);
         }
 
         public void Report(SnapshotProgress value)

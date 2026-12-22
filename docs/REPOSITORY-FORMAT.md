@@ -12,11 +12,11 @@ Ein Repository liegt im Ziel unter `MatBu/repository/`. Zahlen in Binärdateien 
 | `owner/<Zähler>-<Start>.json` | welches MatBu zuletzt geschrieben hat; der höchste Zähler gilt |
 | `marks/<Kennung>-<Zähler>.json` | Notiz und Schutz einer Version; der höchste Zähler gilt |
 | `incoming/` | Dateien, die gerade geschrieben werden (`*.partial`) |
-| `trash/<yyyyMMdd>/` | Gelöschtes, bleibt mindestens drei Tage |
+| `trash/<yyyyMMdd>/` | Gelöschtes, bleibt drei Tage; „Speicher freigeben“ leert den Ordner sofort |
 
 Kein Name wird je mit anderem Inhalt neu verwendet. Jede Datei entsteht unter `incoming/`, wird zurückgelesen, verglichen und erst dann umbenannt. Die Datei der Version kommt zuletzt: Gibt es sie, sind alle Blöcke da, die sie nennt.
 
-Den Index auf dem Server (`/data`) baut MatBu aus diesen Dateien jederzeit neu auf. Er enthält nichts, was nicht auch im Ziel steht.
+Den Index auf dem Server (`/data`) baut MatBu aus diesen Dateien jederzeit neu auf. Nur eines steht nicht auch im Ziel: welche Versionen jemand absichtlich gelöscht hat. Ging der Index eines zweiten Repositorys verloren, bekommt es solche Versionen beim nächsten Kopieren noch einmal, solange das erste sie hat.
 
 ## Block
 

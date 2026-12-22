@@ -20,11 +20,11 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
     {
         internal string Access => access;
         internal List<ReceiverReport> Held { get; } = [];
-        internal HashSet<string>? Failed { get; set; }
+        internal HashSet<string> Failed { get; set; } = [];
         internal DateTimeOffset? EndedAt { get; set; }
 
         /// <summary>A failure the run of the job already shows. Versions it has recorded are recognised by their id, and all others need a run.</summary>
-        internal bool Covers(ReceiverReport report) => report.Snapshot is null && (Failed is null || Failed.Contains(report.Guest));
+        internal bool Covers(ReceiverReport report) => report.Snapshot is null && Failed.Contains(report.Guest);
     }
 
     public JobRun Begin(ProxmoxAccess access)
@@ -35,13 +35,13 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
     }
 
     /// <summary>Lets go what came in meanwhile, except the failures of the job itself; those may also arrive a little later.</summary>
-    /// <param name="failed">The guests the job reports as failed. Null: it broke off, and the guest it was at breaks off with it.</param>
-    public void End(JobRun run, IEnumerable<string>? failed)
+    /// <param name="failed">The guests whose failure the run of the job shows itself; of a job that broke off this is the one it was at.</param>
+    public void End(JobRun run, IEnumerable<string> failed)
     {
         List<ReceiverReport> others;
         lock (_gate)
         {
-            run.Failed = failed?.ToHashSet(StringComparer.Ordinal);
+            run.Failed = failed.ToHashSet(StringComparer.Ordinal);
             run.EndedAt = DateTimeOffset.UtcNow;
             others = [.. run.Held.Where(report => !run.Covers(report))];
             run.Held.Clear();

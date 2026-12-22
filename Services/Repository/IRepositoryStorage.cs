@@ -53,4 +53,10 @@ public interface IRepositoryStorage : IDisposable
 
     /// <summary>Whether the same operation may succeed a little later (connection, server), unlike a full disk or a missing right.</summary>
     bool IsTransient(Exception exception);
+
+    /// <summary>
+    /// Whether the target answers but its disk cannot read this one file (a bad sector). Only a server says that; at a local path it looks like any other
+    /// error of the disk, for which <see cref="IsTransient"/> is true.
+    /// </summary>
+    bool IsUnreadable(Exception exception);
 }

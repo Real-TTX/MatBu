@@ -6,13 +6,18 @@ namespace MatBu.Services.Repository;
 /// <para>The size of a file stands before its content. A file of up to 16 MiB is therefore fetched completely first, and left out when it is damaged; in a longer one
 /// zeros take the place of a damaged block, and the error says so.</para>
 /// </summary>
-public sealed class TarRestoreTarget(Stream output) : IRestoreTarget
+public sealed class TarRestoreTarget(Stream output) : IRestoreTarget, IRestoreTargetDetails
 {
     private const int FetchedBefore = 16 * 1024 * 1024;
     private const int BatchCount = 32;
     private const int OwnerAccess = 0x1C0;
     private readonly TarItemWriter _tar = new(output);
     private FolderList? _folders;
+
+    /// <summary>One entry after the other: that is how an archive is made.</summary>
+    public int Parallelism => 1;
+    public Action<ManifestEntry, long>? Advanced { get; set; }
+    public IReadOnlyList<string> Notes => [];
 
     /// <summary>
     /// Folders come twice: here, so nothing lies in a folder that is more open than it should be, and once more at the end. The content of a folder does not follow
@@ -60,7 +65,9 @@ public sealed class TarRestoreTarget(Stream output) : IRestoreTarget
                 // More than the header has announced: the version contradicts itself, and what is too much has no place.
                 if ((length += chunk.Length) > entry.Size) throw new InvalidDataException();
                 batch.Add(chunk);
-                if (batch.Count == BatchCount) missing += await WriteBatchAsync(batch, reader, cancellationToken);
+                if (batch.Count < BatchCount) continue;
+                missing += await WriteBatchAsync(batch, reader, cancellationToken);
+                Advanced?.Invoke(entry, length);
             }
         }
         // A list of blocks is lost, and with it everything that stands in it and behind it.

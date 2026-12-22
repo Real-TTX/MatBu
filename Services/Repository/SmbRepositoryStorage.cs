@@ -81,6 +81,7 @@ public sealed class SmbRepositoryStorage : IRepositoryStorage
     }
 
     public bool IsTransient(Exception exception) => exception is SmbOperationException { IsTransient: true };
+    public bool IsUnreadable(Exception exception) => exception is SmbOperationException { IsUnreadable: true };
 
     public void Dispose() { }
 

@@ -22,6 +22,8 @@ public sealed class SmbOperationException(string message, bool isTransient, Exce
     public bool IsFull { get; init; }
     /// <summary>Somebody else has this one file open; the share itself answers.</summary>
     public bool IsLocked { get; init; }
+    /// <summary>The share answers, but its disk cannot read this one file any more (a bad sector).</summary>
+    public bool IsUnreadable { get; init; }
 }
 
 internal readonly record struct SmbSessionKey(string Server, string ShareName, string Domain, string Username, string Password, bool IsGuest);
@@ -111,6 +113,16 @@ internal sealed class SmbSession : IDisposable
 
 internal static class SmbStatus
 {
+    /// <summary>How servers report a disk that cannot read. SMBLibrary has names for a part of them only; the numbers are those of MS-ERREF.</summary>
+    public static bool IsUnreadable(NTStatus status) => (uint)status is
+        0xC0000032 or // STATUS_DISK_CORRUPT_ERROR
+        0xC000003E or // STATUS_DATA_ERROR
+        0xC000003F or // STATUS_CRC_ERROR
+        0xC000009C or // STATUS_DEVICE_DATA_ERROR
+        0xC00000E9 or // STATUS_UNEXPECTED_IO_ERROR
+        0xC0000102 or // STATUS_FILE_CORRUPT_ERROR
+        0xC0000185;   // STATUS_IO_DEVICE_ERROR, what Samba makes of EIO
+
     public static bool IsNotFound(NTStatus status) =>
         status is NTStatus.STATUS_OBJECT_NAME_NOT_FOUND or NTStatus.STATUS_NO_SUCH_FILE or NTStatus.STATUS_OBJECT_PATH_NOT_FOUND;
 

@@ -115,6 +115,13 @@ public sealed class ProxmoxReceiverJobTests
         // What has been saved can be restored all the same.
         Assert.True(TransferJobLogic.IsRestorable(failed));
         Assert.False(TransferJobLogic.IsBackupVersion(failed));
+        // Also while the next attempt is running, and when that one is cancelled.
+        foreach (var state in new[] { TransferJobLogic.Running, TransferJobLogic.Cancelled })
+        {
+            rig.Store.UpdateJob(failed.Id, job => job.State = state);
+            Assert.True(TransferJobLogic.IsRestorable(rig.Store.Query(data => data.TransferJobs.First(job => job.Id == failed.Id))));
+        }
+        rig.Store.UpdateJob(failed.Id, job => job.State = TransferJobLogic.Failed);
         AssertSame(proxmox.Disks[101], await DownloadAsync(rig, failed, "drive-scsi0.img.fidx"));
 
         proxmox.Exits.Remove(102);

@@ -122,7 +122,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Kommandozeile zum Auflisten, Prüfen und Wiederherstellen ohne MatBu-Server
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
 - Proxmox VE als Quelle mit API-Token, VM-/CT-Auswahl und `vzdump`-Snapshots
-- Echtzeit-Job-Fortschritt: Gesamtbalken mit %, Ø-Speed und ETA sowie drei Pipeline-Stufen (Lesen/Übertragen/Schreiben) mit momentaner Geschwindigkeit – in Liste, Dashboard und Detailseite (1-2s-Polling)
+- Echtzeit-Job-Fortschritt: Gesamtbalken mit %, Ø-Speed und ETA sowie die Stufen des Laufs (gelesen, übertragen oder verglichen, geschrieben) mit momentaner Geschwindigkeit – in Liste, Dashboard und Detailseite (1-2s-Polling)
 - Transfer-Backpressure und Sparse-Cache begrenzen den Cache-Bedarf der Secondary auf den un-übertragenen Rückstand
 - Free-Space-Guard auf den Primary-Empfangspfaden bricht kontrolliert ab, bevor der Cache-Datenträger vollläuft
 - Direkt-ins-Ziel-Streaming für LocalFolder- und SMB-Ziele: kein vollständiges Cache-Duplikat auf der Primary (SMB offset-adressiert via SMBLibrary), Integrität via Zurücklesen + SHA-256
@@ -150,7 +150,7 @@ Backup-Methode **Deduplizierend (empfohlen)** im Job. Quelle kann ein Ordner, ei
 - **Kein Zwischenspeichern:** Gelesen, verglichen, gepackt und übertragen wird im Strom. Weder die Primary noch die Secondary braucht Platz für eine Kopie der Quelle.
 - **Wenig Arbeitsspeicher:** MatBu richtet sich nach dem, was der Container bekommt. Ein Testlauf mit 2,5 GB, darunter 15.000 kleine Dateien, lief auch mit 192 MB je Container fehlerfrei durch; ohne Grenze belegte die Primary höchstens rund 420 MB, die Secondary rund 260 MB.
 - **Unterbrechungen:** Blöcke, die schon am Ziel liegen, gehen kein zweites Mal über die Leitung. Eine Version erscheint erst, wenn alle ihre Blöcke geschrieben und zurückgelesen sind.
-- **Dateien, die sich nicht lesen lassen,** brechen den Lauf nicht ab. Er endet mit Hinweisen, und der letzte lesbare Stand der Datei bleibt erhalten.
+- **Dateien, die sich nicht lesen lassen,** brechen den Lauf nicht ab. Er endet mit Hinweisen, und der letzte lesbare Stand der Datei bleibt erhalten. Nur wenn eine SMB-Freigabe für 20 Dateien hintereinander nicht antwortet, hält MatBu sie für ausgefallen und beendet den Lauf ohne neue Version.
 - **Verschwindet ein großer Teil der Quelle,** etwa weil eine Festplatte nicht eingehängt ist, hält MatBu die alten Versionen fest, bis jemand das auf der Seite des Repositorys bestätigt.
 
 Das Verfahren ersetzt die älteren Methoden für neue Jobs. Bestehende Jobs und ihre Versionen bleiben unverändert und wiederherstellbar; ein Job, der umgestellt wird, beginnt im Repository mit einer ersten vollständigen Übertragung.
@@ -206,7 +206,7 @@ MatBu verhält sich gegenüber Proxmox wie ein Proxmox Backup Server. Proxmox li
 1. Den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Zugang gibt; dort einmal neu einspielen.
 2. **Objects → Ziel → Repository → Direkt von Proxmox sichern → Zugang erstellen.** Jeder Cluster und jeder einzelne Proxmox-Server braucht einen eigenen Zugang, damit sich gleiche VM-Nummern nicht vermischen. Aufbewahrung und zweite Kopie stehen im Zugang.
 3. Den angezeigten Befehl (`pvesm add pbs …`) auf einem Proxmox-Server als root ausführen. Er enthält Adresse, Token und Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter.
-4. In Proxmox unter **Datacenter → Backup** den neuen Storage `matbu-<Zugang>` wählen. Oder in MatBu einen Job mit Proxmox als Quelle und der Methode **Deduplizierend** anlegen; dann startet MatBu das Backup, und das API-Token braucht `VM.Backup` für die Gäste sowie `Datastore.AllocateSpace` und `Datastore.Audit` auf diesem Storage.
+4. In Proxmox unter **Datacenter → Backup** den neuen Storage `matbu-<Zugang>` wählen. Oder in MatBu einen Job mit Proxmox als Quelle und der Methode **Deduplizierend** anlegen; dann startet MatBu das Backup, und das API-Token braucht `VM.Audit` und `VM.Backup` für die Gäste sowie `Datastore.AllocateSpace` und `Datastore.Audit` auf diesem Storage.
 
 Wiederhergestellt wird in Proxmox selbst: den Storage öffnen, unter **Backups** die Version wählen und **Wiederherstellen**. Einzelne Festplatten (Rohabbild) und die Konfiguration lassen sich auch im Datei-Explorer von MatBu herunterladen.
 
@@ -222,7 +222,7 @@ MatBu startet den nativen `vzdump`-Snapshot auf Proxmox und nimmt die entstanden
 
 Voraussetzungen:
 
-- API-Token mit mindestens `VM.Backup` für die gewählten Gäste sowie Schreibrecht auf dem Proxmox-Storage
+- API-Token mit mindestens `VM.Audit` und `VM.Backup` für die gewählten Gäste sowie Schreibrecht auf dem Proxmox-Storage
 - ein Dump-Storage, dessen `dump`-Verzeichnis sowohl Proxmox als auch die ausführende MatBu-Instanz sehen
 - der gemeinsame Dump-Pfad wird im MatBu-Container als `/proxmox-dump` gemountet
 
@@ -268,9 +268,9 @@ Secondary-Command-Payloads werden mit den persistenten Data-Protection-Schlüsse
 
 ## Live-Fortschritt und Job-Abbruch
 
-Laufende Jobs zeigen ihren Fortschritt in Echtzeit. Auf der Detailseite gibt es einen Gesamtbalken mit Prozent, durchschnittlicher Geschwindigkeit und geschätzter Restzeit (ETA) sowie drei getrennte Pipeline-Stufen – **Lesen & Komprimieren**, **Überträgt** und **Schreibt Ziel** – jeweils mit Prozent, Bytes und *momentaner* Geschwindigkeit (gleitendes Fenster statt Durchschnitt seit Start). Ein Phase-Badge zeigt den aktuellen Zustand, inklusive „Lesen pausiert – Übertragung langsam", wenn die Backpressure greift. Liste und Dashboard zeigen den Gesamtbalken samt Speed/ETA/Phase. Die Aktualisierung erfolgt per Polling (Liste/Dashboard alle 2 s, Detailseite jede Sekunde); ein laufendes Kommando meldet zusätzlich in kurzen Abständen Heartbeats, damit lange, aber lebende Transfers nicht fälschlich als abgebrochen gelten.
+Laufende Jobs zeigen ihren Fortschritt in Echtzeit. Auf der Detailseite gibt es einen Gesamtbalken mit Prozent, durchschnittlicher Geschwindigkeit und geschätzter Restzeit (ETA) sowie bei den älteren Methoden drei getrennte Pipeline-Stufen – **Lesen & Komprimieren**, **Überträgt** und **Schreibt Ziel** – jeweils mit Prozent, Bytes und *momentaner* Geschwindigkeit (gleitendes Fenster statt Durchschnitt seit Start). Deduplizierende Läufe zeigen, wie viel mit dem Ziel verglichen ist, wie viel davon aus der Quelle gelesen und wie viel neu gespeichert wurde; bei Proxmox folgen die Zahlen, sobald die Gäste fertig sind. Ein Phase-Badge zeigt den aktuellen Zustand, inklusive „Lesen pausiert – Übertragung langsam", wenn die Backpressure greift. Liste und Dashboard zeigen den Gesamtbalken samt Speed/ETA/Phase. Die Aktualisierung erfolgt per Polling (Liste/Dashboard alle 2 s, Detailseite jede Sekunde); ein laufendes Kommando meldet zusätzlich in kurzen Abständen Heartbeats, damit lange, aber lebende Transfers nicht fälschlich als abgebrochen gelten.
 
-Die Quellgröße wird parallel zum Transfer ermittelt, sodass Lesen und Übertragen sofort starten und die Prozent-/ETA-Werte nachgeliefert werden, sobald die Größe feststeht (für LocalFolder-Quellen).
+Die Quellgröße wird parallel zum Transfer ermittelt, sodass Lesen und Übertragen sofort starten und die Prozent-/ETA-Werte nachgeliefert werden, sobald die Größe feststeht: bei den älteren Methoden für LocalFolder-Quellen, bei der ersten deduplizierenden Version für jede Art von Quelle.
 
 Laufende Ausführungen lassen sich über den Abbrechen-Button in Liste, Dashboard und Detailseite stoppen (Administratoren und Operatoren; nicht für reine Benutzer-Rollen). Ein Abbruch ist grazil: der Lauf endet im Zustand **Abgebrochen** ohne automatischen Retry, Teilartefakte (Quell-Cache, Ziel-Checkpoint, Konsistenz-Lease) werden aufgeräumt, und ein auf einer Secondary laufendes Kommando wird über den Fortschritts-Kanal ebenfalls abgebrochen. Der Abbruchwunsch wird persistiert und überlebt einen Worker-Neustart.
 
@@ -312,7 +312,7 @@ Die Feineinstellungen für Transfer, Backpressure und Speicherplatz-Schutz werde
 | Protokolle aufbewahren (Tage) | 180 | Alter, ab dem die Protokollschritte beendeter Läufe gelöscht werden; Läufe und Backupversionen bleiben |
 | Idle-Timeout (Sek.) | 120 | Idle-Timeout eines Secondary-Kommandos ohne Fortschritt |
 | Heartbeat-Intervall (Sek.) | 10 | Keepalive-Intervall während langer Build-/Schreibphasen |
-| Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt, bevor der Watchdog greift; gilt auch für deduplizierende Läufe, deren Quelle nicht mehr antwortet |
+| Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt, bevor der Watchdog greift; gilt auch für deduplizierende Läufe, deren Quelle oder Ziel nicht mehr antwortet; für das Abschließen einer Version gilt das Vierfache |
 
 Die zugehörigen `MATBU_*`-Variablen (`MATBU_TRANSFER_BACKLOG_HIGH_MIB`, `MATBU_TRANSFER_BACKLOG_LOW_MIB`, `MATBU_TRANSFER_SPARSE_CACHE`, `MATBU_SMB_STREAMING`, `MATBU_MIN_FREE_SPACE_GIB`, `MATBU_TRANSFER_CACHE_RETENTION_HOURS`, `MATBU_SECONDARY_COMMAND_IDLE_TIMEOUT_SECONDS`, `MATBU_SECONDARY_HEARTBEAT_SECONDS`, `MATBU_SECONDARY_BUILD_STALL_SECONDS`) werden weiterhin als Startwerte akzeptiert, sind für den Betrieb aber nicht mehr erforderlich.
 

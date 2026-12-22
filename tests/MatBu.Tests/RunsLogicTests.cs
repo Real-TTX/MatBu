@@ -318,6 +318,13 @@ public sealed class RunsLogicTests : IDisposable
         Assert.Equal(("—", "—"), (RunFormat.Percentage(run, RunFormat.Progress(run)), RunFormat.Remaining(run)));
         Assert.Equal("2,9 KiB, der Umfang wird noch gezählt", RunFormat.Compared(run));
 
+        // Nobody counts what Proxmox saves, and once a run has ended nothing follows any more.
+        var proxmox = new TransferJob { Method = BackupMethod.Deduplicated, SourceObjectKind = nameof(ObjectKind.Proxmox), State = TransferJobLogic.Running };
+        Assert.Equal(RunFormat.Pipeline(proxmox), RunFormat.Compared(proxmox));
+        Assert.StartsWith("Proxmox sichert selbst", RunFormat.Pipeline(proxmox));
+        (proxmox.State, proxmox.SourceBytes, proxmox.StoredBytes) = (TransferJobLogic.Failed, 3000, 1500);
+        Assert.Equal("Verglichen 2,9 KiB · neu gespeichert 1,5 KiB", RunFormat.Pipeline(proxmox));
+
         // A version Proxmox has sent on its own has no figures of a transfer.
         var sent = Run(2, 0, "x", TransferJobLogic.Completed, Now);
         sent.Method = BackupMethod.Deduplicated;

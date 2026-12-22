@@ -67,13 +67,17 @@ public static class RunFormat
 
     public static string Percentage(TransferJob job, int progress) => IsSizeUnknown(job) ? "—" : $"{progress}%";
 
+    // Proxmox reads and sends on its own; a guest has figures once it is through.
+    private const string ProxmoxAtWork = "Proxmox sichert selbst, die Zahlen folgen je Gast";
+    private static bool IsFromProxmox(TransferJob job) => job.SourceObjectKind == nameof(ObjectKind.Proxmox);
+
     /// <summary>"1,2 GiB / 80,0 GiB" of a deduplicated run.</summary>
     public static string Compared(TransferJob job) => IsSizeUnknown(job)
-        ? $"{Bytes(ComparedBytes(job))}, der Umfang wird noch gezählt"
+        ? IsFromProxmox(job) ? ProxmoxAtWork : $"{Bytes(ComparedBytes(job))}, der Umfang wird noch gezählt"
         : $"{Bytes(ComparedBytes(job))} / {Bytes(Math.Max(ComparedBytes(job), job.TotalBytes))}";
 
     /// <summary>How much of the source a deduplicated run has compared with the target.</summary>
-    public static long ComparedBytes(TransferJob job) => Math.Max(job.BytesTransferred, job.State == "Completed" ? job.SourceBytes : 0);
+    public static long ComparedBytes(TransferJob job) => Math.Max(job.BytesTransferred, job.State == "Completed" || IsFromProxmox(job) ? job.SourceBytes : 0);
 
     /// <summary>How much of it was new there. Runs that are not finished know it only from their progress.</summary>
     public static long NewBytes(TransferJob job) => Math.Max(job.BytesWritten, job.StoredBytes);
@@ -83,8 +87,7 @@ public static class RunFormat
     {
         if (job.Method != BackupMethod.Deduplicated) return $"Gelesen {Bytes(job.BytesRead)} · übertragen {Bytes(job.BytesTransferred)} · geschrieben {Bytes(job.BytesWritten)}";
         if (TransferJobLogic.IsRestore(job)) return $"Wiederhergestellt {Bytes(job.BytesTransferred)}";
-        // Proxmox reads and sends on its own.
-        if (ComparedBytes(job) == 0 && job.SourceObjectKind == nameof(ObjectKind.Proxmox) && job.State != "Completed") return "Proxmox sichert selbst, die Zahlen folgen je Gast";
+        if (ComparedBytes(job) == 0 && IsFromProxmox(job) && TransferJobLogic.IsActive(job.State)) return ProxmoxAtWork;
         var read = job.BytesRead > 0 ? $" · gelesen {Bytes(job.BytesRead)}" : "";
         return $"Verglichen {Bytes(ComparedBytes(job))}{read} · neu gespeichert {Bytes(NewBytes(job))}";
     }

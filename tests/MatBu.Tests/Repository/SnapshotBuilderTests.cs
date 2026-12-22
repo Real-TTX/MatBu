@@ -264,6 +264,23 @@ public class SnapshotBuilderTests
     }
 
     [Fact]
+    public async Task ReadingUpToWhereItWasInterruptedIsProgress()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.CheckpointInterval = TimeSpan.Zero;
+        const int size = 24_000_000;
+        var source = new MemorySource().Add("long.bin", size, () => new NoiseStream(size, 3) { IsForwardOnly = true }, id: 9);
+        await Assert.ThrowsAsync<RepositoryException>(() => fixture.BackupAsync(source, "run-1", session => session.FailAtPut(16)));
+
+        var reports = new List<SnapshotProgress>();
+        var result = await fixture.BackupAsync(source, "run-1", progress: new DirectProgress<SnapshotProgress>(reports.Add));
+        Assert.Equal(NoiseStream.Bytes(size, 3), await fixture.ContentAsync(result.Snapshot.Id, "long.bin"));
+        // What a volume had to read once more counts, so nobody takes the run for a hanging one.
+        Assert.True(result.Snapshot.Stats.ReadBytes > size + 6_000_000, $"{result.Snapshot.Stats.ReadBytes}");
+        Assert.Contains(reports, report => report is { Current: "long.bin", ReadBytes: > 0 });
+    }
+
+    [Fact]
     public async Task BlocksOfAnInterruptedRunAreAskedForBeforeTheScan()
     {
         await using var fixture = await BackupFixture.CreateAsync();

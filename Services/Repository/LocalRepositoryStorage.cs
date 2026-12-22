@@ -179,6 +179,8 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
         return exception.HResult is not (28 or 122 or 30 or 13 or 1);
     }
 
+    public bool IsUnreadable(Exception exception) => false;
+
     public void Dispose() { }
 
     private static FileStream OpenForReading(string path) => new(path, new FileStreamOptions

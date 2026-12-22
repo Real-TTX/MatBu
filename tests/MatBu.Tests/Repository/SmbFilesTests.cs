@@ -117,6 +117,30 @@ public sealed class SmbFilesTests
         Assert.True((await ReadAsync(share, share.Location + @"\zurück", "a/b/groß.bin", content.Length)).AsSpan().SequenceEqual(content));
     }
 
+    [Theory, Shares, RealShare]
+    public async Task A_file_can_be_read_from_the_middle_on(bool isReal)
+    {
+        await using var share = new SmbTestShare(isReal);
+        var content = Random(5, 13_000_000);
+        await WriteAsync(share, share.Location, "lang.bin", content, Summer);
+        await using var source = new SmbFolderSource(share.Smb, share.Location, share.Credential, [], new SnapshotSourceInfo());
+        // The first thing a run does, and what connects.
+        await foreach (var _ in source.ScanAsync(default)) { }
+        var entry = (await source.GetAsync(new ManifestEntry { Name = "lang.bin" }, default))!;
+        // Also one byte before the end and at the end, where nothing is left but the question whether the file is still the same.
+        foreach (var start in new[] { 0, 5_000_001, content.Length - 1, content.Length })
+        {
+            await using var stream = await source.OpenReadAsync(entry, default);
+            Assert.True(stream.CanSeek);
+            stream.Position = start;
+            using var rest = new MemoryStream();
+            await stream.CopyToAsync(rest);
+            Assert.True(content.AsSpan(start).SequenceEqual(rest.ToArray()), $"from {start}");
+            if (rest.Length > 0) Assert.False(stream.CanSeek);
+            Assert.Equal(entry with { Device = null }, (await source.GetAsync(entry, default))! with { Device = null });
+        }
+    }
+
     [Fact]
     public async Task A_server_that_does_not_answer_or_a_missing_folder_never_looks_like_deleted_files()
     {

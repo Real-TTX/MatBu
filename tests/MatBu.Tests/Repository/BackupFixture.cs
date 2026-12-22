@@ -320,8 +320,9 @@ internal sealed class NoiseStream(long length, int seed, long? failAt = null) : 
     public override long Position { get; set; }
     public override long Length => length;
     public override bool CanRead => true;
-    public override bool CanSeek => true;
+    public override bool CanSeek => !IsForwardOnly;
     public override bool CanWrite => false;
+    public bool IsForwardOnly { get; init; }
 
     public override int Read(Span<byte> buffer)
     {

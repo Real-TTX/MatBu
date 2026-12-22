@@ -59,6 +59,23 @@ public sealed class ProxmoxRunsTests : IDisposable
         Assert.Equal(["pve-buero · VM 101", "pve-buero · VM 102", "pve-buero · VM 101"], Jobs.OrderBy(job => job.Id).Select(job => job.TaskName));
     }
 
+    [Fact]
+    public void A_job_that_breaks_off_hides_only_the_failure_of_the_guest_it_was_at()
+    {
+        var run = Runs.Begin(_access);
+        foreach (var report in new[] { Failure("vm/100"), Failure("vm/200") }) Runs.Record(report);
+        Runs.End(run, ["vm/100"]);
+        Runs.Record(Failure("vm/201"));
+        Assert.Equal(["pve-buero · VM 200", "pve-buero · VM 201"], Jobs.Select(job => job.TaskName).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("web (alt) (vm/100)", "vm/100")]
+    [InlineData("web (vm/100)", "vm/100")]
+    [InlineData("/data/transfer-cache/7 (2)", null)]
+    [InlineData("", null)]
+    public void The_guest_a_job_is_at_is_read_from_its_progress(string place, string? guest) => Assert.Equal(guest, BackupTaskExecutor.CurrentGuest(place));
+
     [Theory]
     [InlineData("vm/1")]
     [InlineData("pve/pve-andere/vm/100")]

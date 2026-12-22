@@ -64,8 +64,12 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
     }
 
     /// <summary>Puts everything into a folder of the archive.</summary>
-    private sealed class SubfolderTarget(IRestoreTarget inner, string folder, bool takesLinksOut) : IRestoreTarget
+    private sealed class SubfolderTarget(TarRestoreTarget inner, string folder, bool takesLinksOut) : IRestoreTarget, IRestoreTargetDetails
     {
+        public int Parallelism => inner.Parallelism;
+        public Action<ManifestEntry, long>? Advanced { get; set; }
+        public IReadOnlyList<string> Notes => inner.Notes;
+
         private ManifestEntry Move(ManifestEntry entry) => entry with
         {
             Folder = entry.Folder.Length == 0 ? folder : folder + "/" + entry.Folder,
@@ -73,7 +77,13 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
         };
 
         public Task WriteFolderAsync(ManifestEntry entry, CancellationToken cancellationToken) => inner.WriteFolderAsync(Move(entry), cancellationToken);
-        public Task<bool> WriteFileAsync(ManifestEntry entry, RepositoryReader reader, CancellationToken cancellationToken) => inner.WriteFileAsync(Move(entry), reader, cancellationToken);
+
+        public Task<bool> WriteFileAsync(ManifestEntry entry, RepositoryReader reader, CancellationToken cancellationToken)
+        {
+            // The entry as the version knows it, not where it lies in the archive.
+            inner.Advanced = (_, position) => Advanced?.Invoke(entry, position);
+            return inner.WriteFileAsync(Move(entry), reader, cancellationToken);
+        }
 
         public Task WriteLinkAsync(ManifestEntry entry, CancellationToken cancellationToken)
         {

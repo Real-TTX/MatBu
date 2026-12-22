@@ -60,7 +60,7 @@ internal sealed partial class SnapshotRun
         var stream = await AskSourceAsync(() => _source.OpenReadAsync(entry, _cancellationToken));
         try
         {
-            if (offset > 0) await SkipAsync(stream, offset);
+            if (offset > 0) await SkipAsync(stream, offset, entry.Path);
             int start = 0, end = 0;
             var isEnd = false;
             while (true)
@@ -111,7 +111,8 @@ internal sealed partial class SnapshotRun
         blocks.Clear();
     }
 
-    private async Task SkipAsync(Stream stream, long length)
+    /// <summary>A stream that cannot jump (a Docker volume) is read up to there, which takes as long as the first time: that is progress as well.</summary>
+    private async Task SkipAsync(Stream stream, long length, string path)
     {
         if (stream.CanSeek)
         {
@@ -124,6 +125,8 @@ internal sealed partial class SnapshotRun
             // Shorter than before; that is noticed when the file is looked at again.
             if (read == 0) return;
             length -= read;
+            _readBytes += read;
+            Report(path);
         }
     }
 

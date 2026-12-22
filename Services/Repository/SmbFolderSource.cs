@@ -145,7 +145,7 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
 
     /// <summary>
     /// The content of a file up to the size it had in the listing; whether it has changed since shows its state afterwards. Two pieces are on their way at any time,
-    /// over connections of their own, because one request after the other leaves a fast line idle.
+    /// over connections of their own, because one request after the other leaves a fast line idle. The place to begin at can be set before the first piece.
     /// </summary>
     private sealed class SmbSourceStream(long length, Func<long, Memory<byte>, bool, CancellationToken, Task<int>> read) : Stream
     {
@@ -157,7 +157,7 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
         private long _position;
         private byte[] _current = [];
         private int _from, _count;
-        private bool _ended;
+        private bool _askedLast, _ended;
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
@@ -170,8 +170,8 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
                 _count = await piece.Work.WaitAsync(cancellationToken);
                 _pieces.Dequeue();
                 (_current, _from) = (piece.Buffer, 0);
-                // Shorter than it was (what follows does not exist any more), or empty from the start.
-                _ended = _count < piece.Buffer.Length || length == 0;
+                // Shorter than it was (what follows does not exist any more), or nothing left from the start.
+                _ended = _count < piece.Buffer.Length || piece.Buffer.Length == 0;
             }
             var count = Math.Min(buffer.Length, _count - _from);
             _current.AsMemory(_from, count).CopyTo(buffer);
@@ -182,8 +182,8 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
 
         private void Ask()
         {
-            // An empty file is asked for as well: it may be locked, or gone.
-            while (_pieces.Count < Ahead && (_asked < length || length == 0 && _pieces.Count == 0))
+            // An empty file is asked for as well: it may be locked, or gone. So is one that is begun at its end, because of its state.
+            while (_pieces.Count < Ahead && !_askedLast)
             {
                 var buffer = new byte[Math.Min(PieceLength, length - _asked)];
                 var (offset, isLast) = (_asked, _asked + buffer.Length == length);
@@ -191,7 +191,7 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
                 var before = isLast ? _pieces.Select(item => (Task)item.Work).ToArray() : [];
                 _pieces.Enqueue((buffer, Run()));
                 _asked += buffer.Length;
-                if (length == 0) break;
+                _askedLast = isLast;
 
                 async Task<int> Run()
                 {
@@ -216,10 +216,14 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
         public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
         public override bool CanRead => true;
-        public override bool CanSeek => false;
+        public override bool CanSeek => _asked == 0;
         public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => _position; set => throw new NotSupportedException(); }
+        public override long Length => length;
+        public override long Position
+        {
+            get => _position;
+            set => _asked = _position = CanSeek && value >= 0 && value <= length ? value : throw new NotSupportedException();
+        }
         public override void Flush() { }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();

@@ -74,7 +74,9 @@ public sealed partial class BackupTaskExecutor
         }
         finally
         {
-            foreach (var run in runs) proxmoxRuns.End(run, failed);
+            // Broken off: the guest it was at breaks off with it. What Proxmox backs up by itself over the same access has nothing to do with that.
+            var ended = failed ?? (CurrentGuest(ReadJob(job.Id).CheckpointPath) is { } current ? [current] : []);
+            foreach (var run in runs) proxmoxRuns.End(run, ended);
             repositoryCare.Wake(target.Id);
         }
 
@@ -104,6 +106,10 @@ public sealed partial class BackupTaskExecutor
         await using var session = await repositories.OpenOrCreateAsync(target, cancellationToken);
         return (session.Info.RepositoryId, [.. (await session.ListSnapshotsAsync(null, cancellationToken)).Where(item => item.Kind == SnapshotDocument.ProxmoxKind)]);
     }
+
+    /// <summary>"webserver (vm/100)" → "vm/100"; null when the job was at no guest.</summary>
+    internal static string? CurrentGuest(string place) =>
+        place.LastIndexOf(" (", StringComparison.Ordinal) is >= 0 and var start && place.EndsWith(')') && place[(start + 2)..^1] is var guest && guest.Split('/').Length == 2 ? guest : null;
 
     private void MarkCurrentGuest(long jobId, string guest) => store.UpdateJob(jobId, job => (job.CheckpointPath, job.UpdateDate) = (guest, DateTimeOffset.UtcNow));
 

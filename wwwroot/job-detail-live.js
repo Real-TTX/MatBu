@@ -51,7 +51,8 @@
   };
   // A deduplicated run compares the source with the target and writes only what is new there (Logic/RunFormat.cs).
   const isDeduplicated = job => job.method === 'Deduplicated';
-  const comparedBytes = job => Math.max(job.bytesTransferred || 0, job.state === 'Completed' ? job.sourceBytes || 0 : 0);
+  const isFromProxmox = job => job.sourceObjectKind === 'Proxmox';
+  const comparedBytes = job => Math.max(job.bytesTransferred || 0, job.state === 'Completed' || isFromProxmox(job) ? job.sourceBytes || 0 : 0);
   // A first version is read before its size is known: no percentage then, neither 0 nor 100.
   const isSizeUnknown = job => isDeduplicated(job) && job.state === 'Running' && !job.totalBytes;
   const newBytes = job => Math.max(job.bytesWritten || 0, job.storedBytes || 0);
@@ -171,7 +172,7 @@
       const percent = job.state === 'Completed' ? 100 : share(produced, target);
       set('[data-job-overall-percent]', isSizeUnknown(job) ? '—' : `${percent}%`);
       bar('[data-job-overall-bar]', percent);
-      set('[data-job-overall-bytes]', isSizeUnknown(job) ? `${formatBytes(produced)}, der Umfang wird noch gezählt` : isDeduplicated(job) ? `${formatBytes(produced)} / ${formatBytes(target)}` : `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
+      set('[data-job-overall-bytes]', isSizeUnknown(job) ? isFromProxmox(job) ? 'Proxmox sichert selbst, die Zahlen folgen je Gast' : `${formatBytes(produced)}, der Umfang wird noch gezählt` : isDeduplicated(job) ? `${formatBytes(produced)} / ${formatBytes(target)}` : `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
 
       // The average of the front stage since the start ("what was written in the time that passed").
       const elapsed = (Date.now() - new Date(job.createDate).getTime()) / 1000;

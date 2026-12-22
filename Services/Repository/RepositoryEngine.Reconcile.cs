@@ -9,6 +9,15 @@ public sealed partial class RepositoryEngine
     [GeneratedRegex("^[0-9]{8}T[0-9]{6}Z-([0-9a-f]{32})\\.json$")] private static partial Regex SnapshotName();
     [GeneratedRegex("^[0-9a-f]{32}$")] private static partial Regex SnapshotId();
 
+    /// <summary>Set until the index was compared with what another MatBu has left at the target.</summary>
+    private const string TakenOver = "taken-over";
+
+    /// <summary>
+    /// Stands among the packs of a version when a part of its table of contents cannot be read and never was read here: it needs more than what is known. No pack
+    /// has this number.
+    /// </summary>
+    private const int UnknownPacks = 0;
+
     /// <summary>Under <c>_exclusive</c>.</summary>
     private Task ReconcileIfOldAsync(CancellationToken cancellationToken) =>
         Now - _lastReconcile < ReconcileInterval && _storage.ConnectionLosses == _reconciledAtLoss ? Task.CompletedTask : ReconcileAsync(cancellationToken);
@@ -16,7 +25,7 @@ public sealed partial class RepositoryEngine
     /// <summary>
     /// Lists every folder of the repository (name and size are enough) and corrects the index: unknown packs are read in, vanished ones are fetched back
     /// from the trash or marked, unknown versions are read in, vanished version files are written again from the copy in the index. When another MatBu has
-    /// taken the repository over, nothing is changed at the target: what is missing there was deleted on purpose.
+    /// taken the repository over, nothing is changed at the target: what is missing there was deleted on purpose. The same holds when this one takes it back.
     /// </summary>
     private async Task ReconcileAsync(CancellationToken cancellationToken)
     {
@@ -157,6 +166,8 @@ public sealed partial class RepositoryEngine
     {
         // Set once the notes and the protection of all known versions were read; an interrupted attempt does it again.
         const string marksRead = "marks-read";
+        var isTakenOver = _index.GetMeta(TakenOver) is "yes";
+        if (isTakenOver) _index.SetMeta(marksRead, "");
         var changed = false;
         var known = _index.Snapshots().ToDictionary(item => item.Info.Id);
         // A second file with the same id must not make the repository unusable; the one the index knows counts, otherwise the oldest.
@@ -196,7 +207,8 @@ public sealed partial class RepositoryEngine
         foreach (var item in known.Values.Where(item => !files.ContainsKey(item.Info.Id)))
         {
             changed = true;
-            if (_index.SnapshotFile(item.Info.Id) is { Length: > 0 })
+            if (isTakenOver) _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: true);
+            else if (_index.SnapshotFile(item.Info.Id) is { Length: > 0 })
             {
                 if (mayWrite) await RestoreSnapshotFileAsync(item, cancellationToken);
             }
@@ -208,6 +220,7 @@ public sealed partial class RepositoryEngine
             await ReadMarksAsync(cancellationToken);
             _index.SetMeta(marksRead, "yes");
         }
+        if (isTakenOver) _index.SetMeta(TakenOver, "");
         return changed;
     }
 
@@ -228,16 +241,18 @@ public sealed partial class RepositoryEngine
             try { snapshot = LoadSnapshot(item.Info.Id); }
             catch (RepositoryDamagedException) { continue; }
             if (snapshot is null) continue;
-            var (packs, missing) = await WalkAsync(snapshot, seen: null, cancellationToken);
+            var (packs, missing, isIncomplete) = await WalkAsync(snapshot, seen: null, cancellationToken);
             if (missing.Count == 0)
             {
                 if (item.State != SnapshotState.Ok && item.Packs.Length > 0) _logger.LogInformation("Version {Snapshot} of repository {Repository} is complete again", item.Info.Id, Location);
-                _index.UpdateSnapshot(item.Info, SnapshotState.Ok, packs);
+                _index.SetSnapshotState(item.Info.Id, SnapshotState.Ok, packs);
                 continue;
             }
-            // What lies behind an unreadable part of the manifest is unknown, so the packs known so far stay with the version.
+            // The packs known so far stay with the version. If there are none, they are only known when all of its manifest could be read.
+            var known = packs.Union(item.Packs);
+            known = !isIncomplete ? known.Where(no => no != UnknownPacks) : item.Packs.Length == 0 ? known.Append(UnknownPacks) : known;
             _logger.LogError("Version {Snapshot} ({Name}) of repository {Repository} is damaged: {Count} blocks are missing", item.Info.Id, item.Info.Name, Location, missing.Count);
-            _index.UpdateSnapshot(item.Info, SnapshotState.Damaged, [.. packs.Union(item.Packs).Order()]);
+            _index.SetSnapshotState(item.Info.Id, SnapshotState.Damaged, [.. known.Order()]);
         }
     }
 
@@ -257,7 +272,7 @@ public sealed partial class RepositoryEngine
         var item = _index.Snapshots().FirstOrDefault(item => item.Info.Id == snapshotId) ?? throw new RepositoryException("Diese Version gibt es nicht mehr.");
         var info = item.Info with { Notes = notes ?? item.Info.Notes, Protected = isProtected ?? item.Info.Protected };
         if (info == item.Info) return;
-        _index.UpdateSnapshot(info, item.State);
+        _index.SetSnapshotInfo(info);
         if (_options.ReadOnly) return;
         var counter = long.TryParse(_index.GetMeta("mark/" + snapshotId), out var last) ? last + 1 : 1;
         _index.SetMeta("mark/" + snapshotId, counter.ToString());
@@ -282,7 +297,7 @@ public sealed partial class RepositoryEngine
             try
             {
                 var value = RepositoryJson.FromBytes<SnapshotMark>(content);
-                _index.UpdateSnapshot(item.Info with { Notes = value.Notes ?? "", Protected = value.Protected }, item.State);
+                _index.SetSnapshotInfo(item.Info with { Notes = value.Notes ?? "", Protected = value.Protected });
                 _index.SetMeta("mark/" + item.Info.Id, number.ToString());
             }
             catch (System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", mark.Name, Location); }

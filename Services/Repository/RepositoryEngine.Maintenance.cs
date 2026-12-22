@@ -152,7 +152,13 @@ public sealed partial class RepositoryEngine
         var day = Today - KeepUnusedDays;
         // A first backup over a slow line may take months and be interrupted: what it has sent since its start stays, as long as it runs and for 60 days after.
         HashSet<string> open;
-        lock (_gate) open = [.. _sessions.Where(session => session.Request.Purpose == SessionPurpose.Backup).Select(session => session.Request.RunId)];
+        lock (_gate)
+        {
+            var backups = _sessions.Where(session => session.Request.Purpose == SessionPurpose.Backup).ToList();
+            open = [.. backups.Select(session => session.Request.RunId)];
+            // Also one that is not remembered (Proxmox), as long as it is open.
+            foreach (var session in backups) day = Math.Min(day, session.OpenedDay - 1);
+        }
         foreach (var item in _index.MetaValues("run/"))
         {
             var parts = item.Split('|');
@@ -162,6 +168,8 @@ public sealed partial class RepositoryEngine
         }
         return day;
     }
+
+    private const string BackupIsRunning = "Es läuft gerade eine Sicherung in dieses Repository. Bitte danach erneut versuchen.";
 
     private bool HasOpenBackup() { lock (_gate) return _sessions.Any(session => session.Request.Purpose == SessionPurpose.Backup); }
 
@@ -175,9 +183,14 @@ public sealed partial class RepositoryEngine
             messages.Add($"Die Datei der Version „{unreadable.Info.Name}“ ist nicht lesbar. Solange sie da ist, wird kein Speicher freigegeben, denn MatBu weiß nicht, welche Blöcke sie braucht. Unter „Repository“ lässt sie sich verwerfen.");
             return (0, 0);
         }
+        if (snapshots.FirstOrDefault(item => item.Packs.Contains(UnknownPacks)) is { } incomplete)
+        {
+            messages.Add($"Von der Version „{incomplete.Info.Name}“ vom {incomplete.Info.CreatedUtc:dd.MM.yyyy HH:mm} UTC ist ein Teil des Inhaltsverzeichnisses nicht lesbar. Solange sie da ist, wird kein Speicher freigegeben, denn MatBu weiß nicht, welche Blöcke sie braucht. Unter „Repository“ lässt sie sich verwerfen.");
+            return (0, 0);
+        }
         if (now && HasOpenBackup())
         {
-            messages.Add("Es läuft gerade eine Sicherung in dieses Repository. Bitte danach erneut versuchen.");
+            messages.Add(BackupIsRunning);
             return (0, 0);
         }
 
@@ -185,7 +198,9 @@ public sealed partial class RepositoryEngine
         var needed = new HashSet<int>();
         foreach (var item in snapshots) needed.UnionWith(item.Packs);
         var unusedSince = UnusedSince(now);
-        var candidates = _index.Packs.Where(pack => !needed.Contains(pack.No) && pack.TouchedDay < unusedSince).ToList();
+        // Blocks a damaged version lacks may lie in a damaged pack whose table cannot be read, so nobody knows that they belong together.
+        var isDamaged = snapshots.Any(item => item.State != SnapshotState.Ok);
+        var candidates = _index.Packs.Where(pack => !needed.Contains(pack.No) && pack.TouchedDay < unusedSince && !(isDamaged && pack.State == PackState.Damaged)).ToList();
         var count = 0;
         long bytes = 0;
         foreach (var group in candidates.Chunk(64))
@@ -299,7 +314,7 @@ public sealed partial class RepositoryEngine
                 catch (RepositoryDamagedException)
                 {
                     // Looked at again even if every pack it names is intact.
-                    _index.UpdateSnapshot(item.Info, SnapshotState.Damaged);
+                    _index.SetSnapshotState(item.Info.Id, SnapshotState.Damaged);
                     await RefreshSnapshotStatesAsync(cancellationToken);
                     return (0, 0);
                 }
@@ -316,13 +331,23 @@ public sealed partial class RepositoryEngine
             long copied = 0;
             var unit = new List<PackInfo>();
             long unitBytes = 0;
+            var isInterrupted = false;
+            // False: a backup has begun, and it may rely on any of these packs.
+            async Task<bool> FinishAsync()
+            {
+                var bytes = now && HasOpenBackup() ? null : await RewriteAsync(unit, live, unusedSince, now, cancellationToken);
+                isInterrupted = bytes is null;
+                if (isInterrupted) return false;
+                freed += bytes!.Value;
+                count += unit.Count;
+                return true;
+            }
             foreach (var pack in sparse.OrderBy(pack => pack.Kind).ThenBy(pack => pack.WrittenUtc))
             {
                 if (copied > CompactLimit) break;
                 if (unit.Count > 0 && (unit[0].Kind != pack.Kind || unitBytes >= PackFormat.TargetLength))
                 {
-                    freed += await RewriteAsync(unit, live, unusedSince, now, cancellationToken);
-                    count += unit.Count;
+                    if (!await FinishAsync()) break;
                     unit = [];
                     unitBytes = 0;
                 }
@@ -330,13 +355,10 @@ public sealed partial class RepositoryEngine
                 unitBytes += live.GetValueOrDefault(pack.No).Bytes;
                 copied += live.GetValueOrDefault(pack.No).Bytes;
             }
-            if (unit.Count > 0)
-            {
-                freed += await RewriteAsync(unit, live, unusedSince, now, cancellationToken);
-                count += unit.Count;
-            }
+            if (!isInterrupted && unit.Count > 0) await FinishAsync();
             if (now) await EmptyTrashAsync(now: true, cancellationToken);
-            _index.SetMetaTime("last-compact", Now);
+            if (isInterrupted) messages.Add(BackupIsRunning);
+            else _index.SetMetaTime("last-compact", Now);
         }
         catch (RepositoryFullException ex)
         {
@@ -354,8 +376,11 @@ public sealed partial class RepositoryEngine
         return (count, Math.Max(0, freed));
     }
 
-    /// <summary>Copies the needed blocks of some packs (each checked) to new ones, switches the index over in one step and only then removes the old files.</summary>
-    private async Task<long> RewriteAsync(List<PackInfo> unit, Dictionary<int, (BitArray Slots, long Bytes)> live, int unusedSince, bool now, CancellationToken cancellationToken)
+    /// <summary>
+    /// Copies the needed blocks of some packs (each checked) to new ones, switches the index over in one step and only then removes the old files. Null when a
+    /// backup has begun meanwhile although all of it was to go at once: then everything stays as it was.
+    /// </summary>
+    private async Task<long?> RewriteAsync(List<PackInfo> unit, Dictionary<int, (BitArray Slots, long Bytes)> live, int unusedSince, bool now, CancellationToken cancellationToken)
     {
         var written = new List<(ChunkId Id, ChunkKind Kind, long Size, IReadOnlyList<PackEntry> Entries)>();
         var builder = new PackBuilder(unit[0].Kind);
@@ -401,17 +426,22 @@ public sealed partial class RepositoryEngine
 
         await EnsureOwnerAsync(cancellationToken);
         List<PackInfo> old, gone;
+        bool isInterrupted;
         lock (_gate)
         {
+            isInterrupted = now && HasOpenBackup();
             // A pack someone has relied on meanwhile keeps its place with all of its blocks; the copy of the needed ones does no harm.
-            old = now && HasOpenBackup() ? [] : [.. unit.Where(pack => IsUnused(pack, unusedSince))];
+            old = [.. unit.Where(pack => IsUnused(pack, unusedSince))];
             // The same blocks in the same order give the same file: then there is nothing to remove.
-            gone = [.. old.Where(pack => written.All(item => item.Id != pack.Id))];
+            gone = isInterrupted
+                ? [.. written.Where(item => _index.FindPack(item.Id) is null && !_storing.ContainsKey(item.Id)).Select(item => new PackInfo { No = 0, Id = item.Id, Kind = item.Kind, Size = item.Size, Count = item.Entries.Count })]
+                : [.. old.Where(pack => written.All(item => item.Id != pack.Id))];
             BeginRemoving(gone);
-            _index.ReplacePacks(written, [.. old.Select(pack => pack.No)], Now);
+            if (!isInterrupted) _index.ReplacePacks(written, [.. old.Select(pack => pack.No)], Now);
         }
         await RemovePackFilesAsync(gone, now, cancellationToken);
         _space = default;
+        if (isInterrupted) return null;
         return old.Sum(pack => pack.Size) - written.Sum(pack => pack.Size);
     }
 

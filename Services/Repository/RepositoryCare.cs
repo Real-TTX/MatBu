@@ -256,6 +256,8 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
                 // The other groups may go to a target that answers.
                 logger.LogWarning(ex, "Copying {Group} to object {Object} failed", group, targetId);
                 errors.Add($"Kopie nach „{target.Name}“: {ex.Message}");
+                // The versions that could be copied are there all the same.
+                if (ex is RepositoryDamagedException) Wake(target.Id);
             }
         }
         if (errors.Count > 0) throw new RepositoryException(string.Join(" ", errors.Distinct()));

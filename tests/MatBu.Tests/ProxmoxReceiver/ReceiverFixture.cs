@@ -31,6 +31,8 @@ internal sealed class ReceiverFixture : IProxmoxReceiverBackend, IAsyncDisposabl
     public Func<IRepositorySession, SessionRequest, IRepositorySession> Wrap { get; set; } = (session, _) => session;
     /// <summary>Opening a session waits for it, whatever the caller wants.</summary>
     public Task Asleep { get; set; } = Task.CompletedTask;
+    /// <summary>The administrator has renewed the token.</summary>
+    public bool IsRevoked { get; set; }
     public long Now => Repository.Clock.GetUtcNow().ToUnixTimeSeconds();
     /// <summary>Short, because a socket allows only about 100 characters.</summary>
     public string TempFolder { get; } = Path.Combine(Path.GetTempPath(), "mbpve-" + Guid.NewGuid().ToString("N")[..12]);
@@ -49,7 +51,7 @@ internal sealed class ReceiverFixture : IProxmoxReceiverBackend, IAsyncDisposabl
 
     public Task<IReadOnlyList<ProxmoxDatastore>> AuthenticateAsync(string tokenId, string secret, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<ProxmoxDatastore>>($"{tokenId}:{secret}" switch
     {
-        Token => [new ProxmoxDatastore { Name = "store1", TokenId = TokenId, Comment = "Büro" }, new ProxmoxDatastore { Name = "store2", TokenId = TokenId }],
+        Token when !IsRevoked => [new ProxmoxDatastore { Name = "store1", TokenId = TokenId, Comment = "Büro" }, new ProxmoxDatastore { Name = "store2", TokenId = TokenId }],
         OtherToken => [new ProxmoxDatastore { Name = "store1", TokenId = OtherTokenId }],
         _ => []
     });

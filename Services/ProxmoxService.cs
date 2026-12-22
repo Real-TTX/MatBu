@@ -194,9 +194,9 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
             : available.Where(guest => request.SelectedGuests.Contains(guest.SelectionPath, StringComparer.OrdinalIgnoreCase)).ToList();
         // A guest that was deleted in Proxmox must not go unnoticed: its backups end here.
         var missing = request.SelectedGuests.Where(path => available.All(guest => !guest.SelectionPath.Equals(path, StringComparison.OrdinalIgnoreCase))).ToList();
-        if (selected.Count == 0 && missing.Count == 0) throw new InvalidOperationException($"Auf dem Proxmox-Node '{settings.Node}' gibt es keine VM und keinen Container, den dieses Token sehen darf.");
+        if (selected.Count == 0 && missing.Count == 0) throw new InvalidOperationException($"Auf dem Proxmox-Node '{settings.Node}' gibt es keine VM und keinen Container, den dieses Token sehen darf (Recht VM.Audit).");
 
-        var results = missing.Select(path => new ProxmoxTriggeredGuest { Guest = ReceiverName(path), Error = "Diese VM oder diesen Container gibt es in Proxmox nicht mehr, oder das Token darf ihn nicht sehen." }).ToList();
+        var results = missing.Select(path => new ProxmoxTriggeredGuest { Guest = ReceiverName(path), Error = "Diese VM oder diesen Container gibt es in Proxmox nicht mehr, oder das Token darf ihn nicht sehen (Recht VM.Audit)." }).ToList();
         foreach (var guest in selected)
         {
             var name = ReceiverName(guest.SelectionPath);

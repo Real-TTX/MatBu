@@ -30,22 +30,35 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
 
         var copied = 0;
         long sent = 0;
+        var failed = new List<(string Name, RepositoryDamagedException Error)>();
         foreach (var version in wanted)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var source = await openSource(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Id });
             if (await source.GetSnapshotAsync(version.Id, cancellationToken) is not { } document) continue; // deleted meanwhile
             await using var target = await openTarget(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = document.RunId, IsCopy = true });
-            await CopyBlocksAsync(document, source, target, bytes =>
+            try
             {
-                sent += bytes;
-                progress?.Report(new CopyProgress(copied + 1, wanted.Count, sent, version.Name));
-            }, cancellationToken);
-            await target.CommitAsync(document with { Imported = true, Parent = "" }, cancellationToken);
+                await CopyBlocksAsync(document, source, target, bytes =>
+                {
+                    sent += bytes;
+                    progress?.Report(new CopyProgress(copied + 1, wanted.Count, sent, version.Name));
+                }, cancellationToken);
+                await target.CommitAsync(document with { Imported = true, Parent = "" }, cancellationToken);
+            }
+            catch (RepositoryDamagedException ex)
+            {
+                // The versions after it may be fine, and they must not wait for this one.
+                logger.LogError("Version {Version} of {Group} cannot be copied to a second repository: {Message}", version.Id, group, ex.Message);
+                failed.Add(($"{version.Name} vom {version.CreatedUtc:dd.MM.yyyy HH:mm} UTC", ex));
+                continue;
+            }
             if (version.Protected || version.Notes.Length > 0) await target.MarkSnapshotAsync(version.Id, version.Notes, version.Protected, cancellationToken);
             copied++;
             logger.LogInformation("Copied version {Version} of {Group} to a second repository", version.Id, group);
         }
+        if (failed.Count > 0)
+            throw new RepositoryDamagedException($"{failed.Count} von {wanted.Count} Versionen konnten nicht kopiert werden, zuerst „{failed[0].Name}“: {failed[0].Error.Message}", failed[0].Error.Chunks);
         return copied;
     }
 
@@ -82,7 +95,12 @@ public sealed class RepositoryCopier(ILogger<RepositoryCopier> logger)
                 var chunks = await source.ReadAsync(wanted.GetRange(position, Math.Min(32, wanted.Count - position)), cancellationToken);
                 if (chunks.Count == 0) throw new RepositoryException("Das Repository hat keinen Block geliefert.");
                 for (var index = 0; index < chunks.Count; index++)
+                {
                     if (chunks[index].Id != wanted[position + index]) throw new RepositoryException("Das Repository hat einen anderen Block geliefert als verlangt.");
+                    // Here and not only by the receiver: it is this version that is damaged, not the way to the second repository.
+                    try { ChunkCodec.Verify(chunks[index]); }
+                    catch (InvalidDataException ex) { throw new RepositoryDamagedException(ex.Message, [chunks[index].Id]); }
+                }
                 var news = chunks.Where(chunk => absent.Contains(chunk.Id)).ToList();
                 if (news.Count > 0) await target.PutAsync(news, cancellationToken);
                 copied(news.Sum(chunk => (long)chunk.Data.Length));

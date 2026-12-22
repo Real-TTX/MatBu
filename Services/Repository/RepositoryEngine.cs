@@ -167,6 +167,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             StartId = _startId,
             OpenedUtc = Now
         };
+        // Written down first: whoever is interrupted here is the owner the next time and would not know any more.
+        if (latest is not null && latest.InstanceId != _options.InstanceId) _index.SetMeta(TakenOver, "yes");
         await WriteSmallAsync(_storage, $"owner/{_owner.Epoch:D8}-{_startId}.json", RepositoryJson.ToBytes(_owner), cancellationToken);
         await EnsureOwnerAsync(cancellationToken);
         foreach (var entry in await _storage.ListAsync("owner", cancellationToken))
@@ -474,7 +476,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         for (var left = isKnownAsDamaged ? 0 : 5; ; left--)
         {
             try { return await read(); }
-            catch (Exception ex) when (_storage.IsTransient(ex) && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when ((_storage.IsTransient(ex) || _storage.IsUnreadable(ex)) && !cancellationToken.IsCancellationRequested)
             {
                 await RetryAsync(() => EnsurePresentAsync(cancellationToken), cancellationToken);
                 if (left == 0) throw new InvalidDataException($"Die Datei lässt sich nicht lesen ({ex.Message})", ex);
@@ -512,7 +514,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     private void MarkPack(PackInfo pack, PackState state)
     {
-        _logger.LogError("Pack {Pack} of repository {Repository} is {State}", pack.Id, Location, state);
+        // Said once and not for every block somebody wants from it.
+        if (_index.FindPack(pack.No)?.State != state) _logger.LogError("Pack {Pack} of repository {Repository} is {State}", pack.Id, Location, state);
         lock (_gate) _index.SetPackState(pack.No, state);
     }
 
@@ -534,7 +537,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             await ReconcileIfOldAsync(cancellationToken);
             await EnsureOwnerAsync(cancellationToken);
 
-            if (snapshot.Id.Length > 0 && (!SnapshotId().IsMatch(snapshot.Id) || _index.SnapshotFile(snapshot.Id) is not null))
+            // One whose file nobody could read here is only a name, and may be sent again.
+            if (snapshot.Id.Length > 0 && (!SnapshotId().IsMatch(snapshot.Id) || _index.SnapshotFile(snapshot.Id) is { Length: > 0 }))
                 throw new RepositoryException("Die Kennung der kopierten Version ist ungültig oder schon vergeben.");
             var newest = _index.Snapshots(snapshot.Group).FirstOrDefault()?.Info.CreatedUtc;
             // In whole seconds, and never the same one twice in a group: the time says which version is the newest.
@@ -564,55 +568,64 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     /// </summary>
     private async Task<int[]> FindPacksAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
     {
-        var (packs, missing) = await WalkAsync(snapshot, seen, cancellationToken);
+        var (packs, missing, _) = await WalkAsync(snapshot, seen, cancellationToken);
         return missing.Count == 0 ? packs : throw new RepositoryDamagedException($"Der Version fehlen {missing.Count} Blöcke im Repository.", missing);
     }
 
     /// <summary>
     /// Goes through everything a version names. <paramref name="seen"/> says whether a block was already met: cleanup walks through what versions share only once.
-    /// Blocks that cannot be found or read are reported (the first 10,000), and what lies behind them stays unknown.
+    /// Blocks that are not in an intact pack are reported (the first 10,000). Parts of the manifest and lists are read all the same if anything is left of them;
+    /// where that fails nobody knows what lies behind them, and the walk is incomplete.
     /// </summary>
-    private async Task<(int[] Packs, IReadOnlyList<ChunkId> Missing)> WalkAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
+    private async Task<(int[] Packs, IReadOnlyList<ChunkId> Missing, bool IsIncomplete)> WalkAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
     {
         var packs = new HashSet<int>();
         var missing = new List<ChunkId>();
         var today = Today;
         var content = new List<ChunkId>();
         var lists = new List<ChunkId>();
+        var isIncomplete = false;
 
-        // True: this block is new to the walk (without "seen" every one is).
-        bool Use(ChunkId id)
+        void Miss(ChunkId id)
+        {
+            if (missing.Count < 10_000) missing.Add(id);
+        }
+
+        // IsNew: not met before in this walk (without "seen" every block is).
+        (PackState? State, bool IsNew) Use(ChunkId id)
         {
             lock (_gate)
             {
-                var found = _index.Find(id);
-                // A damaged pack still counts as used: whatever can be read in it is all that is left.
-                if (found is not null) packs.Add(found.Value.Pack.No);
-                if (found is not { Pack.State: PackState.Ok })
+                if (_index.Find(id) is not { } found)
                 {
-                    if (missing.Count < 10_000) missing.Add(id);
-                    return false;
+                    Miss(id);
+                    return (null, true);
                 }
-                if (seen is null) _index.Touch(found.Value.Pack.No, today);
-                return seen is null || !seen(found.Value.Location);
+                // A damaged pack still counts as used: whatever can be read in it is all that is left.
+                packs.Add(found.Pack.No);
+                if (found.Pack.State != PackState.Ok) Miss(id);
+                else if (seen is null) _index.Touch(found.Pack.No, today);
+                return (found.Pack.State, seen is null || !seen(found.Location));
             }
         }
 
-        async Task<ReadOnlyMemory<byte>?> ReadAsync(ChunkId id)
+        // Null when there is nothing (more) to follow.
+        async Task<ReadOnlyMemory<byte>?> OpenAsync(ChunkId id)
         {
-            try { return await ReadMetadataAsync(id, cancellationToken); }
-            catch (RepositoryDamagedException)
-            {
-                missing.Add(id);
-                return null;
-            }
+            var (state, isNew) = Use(id);
+            if (!isNew) return null;
+            if (state is PackState.Ok or PackState.Damaged || state is not null && _cache.TryGet(id) is not null)
+                try { return await ReadMetadataAsync(id, cancellationToken); }
+                catch (RepositoryDamagedException) { if (state == PackState.Ok) Miss(id); }
+            isIncomplete = true;
+            return null;
         }
 
         async Task UseListsAsync()
         {
             foreach (var list in lists)
             {
-                if (!Use(list) || await ReadAsync(list) is not { } bytes) continue;
+                if (await OpenAsync(list) is not { } bytes) continue;
                 foreach (var chunk in ChunkList.Decode(bytes.Span)) Use(chunk.Id);
             }
             lists.Clear();
@@ -621,7 +634,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         foreach (var part in snapshot.Manifest)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!Use(part.Id) || await ReadAsync(part.Id) is not { } bytes) continue;
+            if (await OpenAsync(part.Id) is not { } bytes) continue;
             content.Clear();
             ManifestCodec.ReadReferences(bytes.Span, content, lists);
             foreach (var id in content) Use(id);
@@ -633,7 +646,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             lists.AddRange(archive.Lists);
             await UseListsAsync();
         }
-        return ([.. packs.Order()], missing);
+        return ([.. packs.Order()], missing, isIncomplete);
     }
 
     internal static string FileNameOf(SnapshotDocument snapshot) => $"{snapshot.CreatedUtc.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}-{snapshot.Id}.json";
@@ -692,7 +705,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         }
 
         var info = new SessionInfo { RepositoryId = RepositoryId };
-        var session = new Session(this, request);
+        var session = new Session(this, request) { OpenedDay = Today };
         lock (_gate)
         {
             if (request.Purpose == SessionPurpose.Backup)
@@ -747,12 +760,13 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         public SessionRequest Request => request;
         public SessionInfo Info { get; set; } = new();
         public string ParentId { get; set; } = "";
+        public int OpenedDay { get; init; }
 
         public void Fail(Exception exception) => _failure ??= exception;
 
         /// <summary>
         /// Only from the first block on: a session that just looks (whether there is something to copy) relies on nothing, and must not hold back cleanup every day
-        /// anew. A backup of Proxmox cannot be continued, so nothing has to be kept for it.
+        /// anew. A backup of Proxmox cannot be continued, so nothing has to be kept for it once it has ended.
         /// </summary>
         public void RememberRun()
         {
@@ -890,7 +904,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
           packs/            die Blöcke, komprimiert, in Dateien von etwa 32 MB
           owner/            welches MatBu hier zuletzt geschrieben hat
           marks/            Notizen und Schutz einzelner Versionen
-          trash/            Gelöschtes, bleibt noch drei Tage
+          trash/            Gelöschtes, bleibt noch drei Tage („Speicher freigeben“ leert den Ordner sofort)
 
         Wiederherstellen auch ohne den bisherigen Server:
           - ein neues MatBu installieren, dieses Ziel anlegen und auf der Seite seines Repositorys „Repository übernehmen“ wählen, oder

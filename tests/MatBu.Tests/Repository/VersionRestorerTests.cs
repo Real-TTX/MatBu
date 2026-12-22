@@ -713,6 +713,21 @@ public class VersionRestorerTests
     }
 
     [Fact]
+    public async Task ALongFileInAnArchiveShowsHowFarItIs()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        const int size = 150_000_000;
+        var version = await fixture.BackupAsync(new MemorySource().Add("long", size, () => new NoiseStream(size, 1)));
+        var places = new List<long>();
+        var target = new TarRestoreTarget(Stream.Null) { Advanced = (entry, place) => { Assert.Equal("long", entry.Path); places.Add(place); } };
+        await using var session = await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Snapshot.Id }, CancellationToken.None);
+        await target.WriteFileAsync(await fixture.EntryAsync(version.Snapshot.Id, "long"), new RepositoryReader(session), CancellationToken.None);
+        Assert.NotEmpty(places);
+        Assert.All(places, place => Assert.InRange(place, 1, size));
+        Assert.Equal(places.Order(), places);
+    }
+
+    [Fact]
     public async Task ABrokenStreamEndsTheRestore()
     {
         await using var fixture = await BackupFixture.CreateAsync();

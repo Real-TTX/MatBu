@@ -83,5 +83,6 @@ internal sealed class TestStorage(IRepositoryStorage inner, string hangFile) : I
     public Task DeleteFileAsync(string path, CancellationToken cancellationToken) => inner.DeleteFileAsync(path, cancellationToken);
     public Task DeleteFolderAsync(string folder, CancellationToken cancellationToken) => inner.DeleteFolderAsync(folder, cancellationToken);
     public bool IsTransient(Exception exception) => inner.IsTransient(exception);
+    public bool IsUnreadable(Exception exception) => inner.IsUnreadable(exception);
     public void Dispose() => inner.Dispose();
 }

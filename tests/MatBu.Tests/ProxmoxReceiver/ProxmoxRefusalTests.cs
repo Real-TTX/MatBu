@@ -107,6 +107,20 @@ public sealed class ProxmoxRefusalTests
     }
 
     [Fact]
+    public async Task A_token_that_is_renewed_while_the_repository_opens_begins_nothing()
+    {
+        await using var fixture = await ReceiverFixture.CreateAsync();
+        var awake = new TaskCompletionSource();
+        fixture.Asleep = awake.Task;
+        var starting = fixture.BackupAsync();
+        while (fixture.Opened.IsEmpty) await Task.Delay(10);
+        fixture.IsRevoked = true;
+        awake.SetResult();
+        await RefusedAsync(() => starting, "geändert oder gelöscht", HttpStatusCode.Unauthorized);
+        Assert.Contains("geändert oder gelöscht", (await fixture.NextReportAsync()).Error);
+    }
+
+    [Fact]
     public async Task Strange_names_and_namespaces_are_refused()
     {
         await using var fixture = await ReceiverFixture.CreateAsync();

@@ -113,6 +113,13 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         if (datastores.All(item => item.Name != datastore)) throw new ReceiverException($"Den Datastore '{datastore}' gibt es nicht oder das Token '{tokenId}' darf ihn nicht benutzen.", status: StatusCodes.Status403Forbidden);
     }
 
+    private async Task EnsureStillAllowedAsync(ReceiverRequest request, string datastore)
+    {
+        if (ReadToken(request.Context.Request.Headers.Authorization.ToString()) is { } token
+            && (await context.Backend.AuthenticateAsync(token.Id, token.Secret, request.Aborted)).Any(item => item.Name == datastore)) return;
+        throw new ReceiverException($"Der Zugang „{datastore}“ wurde in MatBu geändert oder gelöscht.", status: StatusCodes.Status401Unauthorized);
+    }
+
     // ---- Lists, notes, protection -------------------------------------------------------------------------------------------------
 
     private async Task HandleDatastoreAsync(ReceiverRequest request, DatastoreView view, string method, string action)
@@ -298,7 +305,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         if (request.Flag("benchmark") == true)
         {
             await using var benchmark = new BenchmarkSession(context);
-            await bridge.RunAsync(request.Context, upgrade, BackupProtocol, benchmark, target.Datastore);
+            await bridge.RunAsync(request.Context, upgrade, BackupProtocol, benchmark, target.Datastore, () => EnsureStillAllowedAsync(request, target.Datastore));
             return;
         }
 
@@ -314,7 +321,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         ExceptionDispatchInfo? failure = null;
         try
         {
-            await using (session) await bridge.RunAsync(request.Context, upgrade, BackupProtocol, session, target.Datastore);
+            await using (session) await bridge.RunAsync(request.Context, upgrade, BackupProtocol, session, target.Datastore, () => EnsureStillAllowedAsync(request, target.Datastore));
         }
         catch (Exception ex)
         {
@@ -395,7 +402,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         }
         context.Logger.LogInformation("Proxmox reads version {Snapshot} of {Guest} from {Datastore}", version.Id, $"{type}/{id}", datastore);
         await using var session = new ProxmoxReaderSession(context, repository, snapshot);
-        await bridge.RunAsync(request.Context, upgrade, ReaderProtocol, session, datastore);
+        await bridge.RunAsync(request.Context, upgrade, ReaderProtocol, session, datastore, () => EnsureStillAllowedAsync(request, datastore));
     }
 
     private async Task ReportAsync(BackupTarget target, SnapshotInfo? version, string? error)

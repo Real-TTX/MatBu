@@ -420,6 +420,7 @@ public sealed partial class SmbClientService
             new(DescribeFailure(location, operation, "NT_" + status, hasCredential), SmbStatus.IsTransient(status))
             {
                 IsFull = status == NTStatus.STATUS_DISK_FULL,
+                IsUnreadable = SmbStatus.IsUnreadable(status),
                 IsLocked = status is NTStatus.STATUS_SHARING_VIOLATION or NTStatus.STATUS_FILE_LOCK_CONFLICT or NTStatus.STATUS_DELETE_PENDING
             };
 

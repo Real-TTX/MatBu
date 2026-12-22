@@ -78,10 +78,10 @@ public static class TransferJobLogic
         !IsRestore(job) &&
         !string.IsNullOrWhiteSpace(job.ResolvedDestination);
 
-    /// <summary>A version that can be opened. Of a run of Proxmox that failed these are the guests it has saved.</summary>
+    /// <summary>A version that can be opened. Of a run of Proxmox these are the guests it has saved, whether or not it got through to its end.</summary>
     public static bool IsRestorable(TransferJob job) =>
         IsBackupVersion(job) ||
-        job is { State: Failed, Method: BackupMethod.Deduplicated, SourceObjectKind: nameof(ObjectKind.Proxmox), TaskId: > 0, SnapshotId: > 0, RetentionExpired: false } &&
+        job is { Method: BackupMethod.Deduplicated, SourceObjectKind: nameof(ObjectKind.Proxmox), TaskId: > 0, SnapshotId: > 0, RetentionExpired: false } &&
         !string.IsNullOrWhiteSpace(job.ResolvedDestination);
 
     /// <summary>The runs, newest change first; only those of <paramref name="ids"/> and in <paramref name="state"/> when given (the live pages ask for what they show).</summary>

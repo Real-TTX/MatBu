@@ -106,15 +106,14 @@ public sealed partial class SecondaryConnectionWorker
         var before = latest;
         var (sentAt, movedAt) = (Stopwatch.GetTimestamp(), Stopwatch.GetTimestamp());
         long? stalledAt = null;
-        string Reason() => $"Seit {MaxSilentBuildWindow.TotalMinutes:0} Minuten kommen keine Daten mehr{(string.IsNullOrEmpty(before.Value.Checkpoint) ? "" : $" (zuletzt: {before.Value.Checkpoint})")}. Ist die Quelle noch erreichbar?";
+        string Reason() => StallRules.Explain(MaxSilentBuildWindow, before.Value.Checkpoint);
         // Two seconds are enough for the live view; the Primary waits for a sign of life much longer than that.
         while (await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(2), cancellationToken)) != running && !cancellationToken.IsCancellationRequested)
         {
             (SecondaryCommandProgress Value, long Sent) now;
             lock (gate) now = latest;
             if (now != before) movedAt = Stopwatch.GetTimestamp();
-            // Without a place in the source the run is at its end: the Primary makes the version, and the connection to it has a patience of its own.
-            else if (stalledAt is null && now.Value.Checkpoint != "" && Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow)
+            else if (stalledAt is null && Stopwatch.GetElapsedTime(movedAt) >= StallRules.PatienceFor(MaxSilentBuildWindow, now.Value.Checkpoint))
             {
                 stalledAt = Stopwatch.GetTimestamp();
                 stop.Cancel();

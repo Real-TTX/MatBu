@@ -51,12 +51,14 @@ internal sealed class SessionBridge(ReceiverContext context, string socketPath)
     }
 
     /// <summary>Switches the connection over and carries its bytes until one side ends it; then the other ends as well.</summary>
-    public async Task RunAsync(HttpContext http, IHttpUpgradeFeature upgrade, string protocol, ReceiverSession session, string datastore)
+    /// <param name="ensureAllowed">Asks for the access once more. Opening the repository may take a while, and only from here on is the session ended with its access.</param>
+    public async Task RunAsync(HttpContext http, IHttpUpgradeFeature upgrade, string protocol, ReceiverSession session, string datastore, Func<Task> ensureAllowed)
     {
         _running[session] = datastore;
         try
         {
             if (_isClosing) throw new ReceiverException("MatBu wird gerade beendet.", status: StatusCodes.Status503ServiceUnavailable);
+            await ensureAllowed();
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), http.RequestAborted);
             var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(KeyLength / 2));
