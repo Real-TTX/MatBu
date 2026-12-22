@@ -95,8 +95,8 @@ public sealed class SambaFiles(string folder, string stateFolder, string systemU
     public string SpaceScriptPath(string name) => Path.Combine(SpaceFolder, name + ".sh");
     public string SpaceScript(string name) => $"#!/bin/sh\nexec cat {SpacePath(name)}\n";
 
-    /// <summary>Size and free space in blocks of 1024 bytes.</summary>
-    public static string Space(long limitBytes, long freeBytes) => $"{limitBytes / 1024} {freeBytes / 1024} 1024\n";
+    /// <summary>Size and free space in blocks of 1024 bytes. A full share has one block left: Samba takes 0 for "unknown" and tells the Mac 1024 blocks.</summary>
+    public static string Space(long limitBytes, long freeBytes) => $"{limitBytes / 1024} {Math.Max(1, freeBytes / 1024)} 1024\n";
 
     public static string Passwords(IEnumerable<TimeMachineShare> shares) =>
         string.Concat(shares.Select(share => $"{UserOf(share.Name)}:{UserIdOf(share)}:{new string('X', 32)}:{share.PasswordHash}:[U          ]:LCT-00000001:\n"));

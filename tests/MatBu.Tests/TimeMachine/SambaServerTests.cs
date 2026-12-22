@@ -105,7 +105,12 @@ public sealed partial class SambaServerTests : IAsyncLifetime
         Assert.Equal((GB / 1024, GB / 1024), await mac.SpaceAsync());
 
         var file = Path.Combine(_root, "band");
-        await File.WriteAllBytesAsync(file, new byte[200_000_000].Select((_, index) => (byte)index).ToArray());
+        await using (var content = File.Create(file))
+        {
+            var block = new byte[1_000_000];
+            Array.Fill(block, (byte)1);
+            for (var written = 0; written < 200; written++) await content.WriteAsync(block);
+        }
         await mac.DoAsync($"put \"{file}\" band");
         var (_, free) = await mac.UntilAsync(space => space.Free < 850 * 1000 * 1000 / 1024);
         Assert.InRange(free * 1024, 780_000_000, 801_000_000);
@@ -115,9 +120,9 @@ public sealed partial class SambaServerTests : IAsyncLifetime
         Assert.Equal(3 * GB / 1024, more.Total);
         Assert.InRange(more.Free * 1024, 2_780_000_000, 2_801_000_000);
 
-        // Below what is taken already: nothing is free, and nothing is refused either.
+        // Below what is taken already: nothing is free but the one block that Samba needs.
         await ApplyAsync(Share(1, "lisa", 100_000_000));
-        Assert.Equal((100_000_000 / 1024, 0), await mac.SpaceAsync());
+        Assert.Equal((100_000_000 / 1024, 1), await mac.SpaceAsync());
 
         await mac.DoAsync("rm band");
         await mac.UntilAsync(space => space.Free == 100_000_000 / 1024);
@@ -189,8 +194,9 @@ public sealed partial class SambaServerTests : IAsyncLifetime
         return (Number(1) * Number(2) / 1024, Number(3) * Number(2) / 1024);
     }
 
+    // Without stdbuf, smbclient keeps its answers in a pipe to itself until it ends, and overlooks the second of two commands that arrive together.
     private static ProcessStartInfo Client(int port, string name, string password) =>
-        new("smbclient", ["//127.0.0.1/MatBu", "-p", port.ToString(CultureInfo.InvariantCulture), "-m", "SMB3", "-U", $"{name}%{password}"]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        new("stdbuf", ["-i0", "-oL", "smbclient", "//127.0.0.1/MatBu", "-p", port.ToString(CultureInfo.InvariantCulture), "-m", "SMB3", "-U", $"{name}%{password}"]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
 
     private async Task<(int ExitCode, string Output)> RunAsync(string name, string password, string command)
     {

@@ -39,6 +39,7 @@ public sealed class TimeMachineHost(
     private int _port;
     private string _error = "";
     private (string Key, long Date)? _reported;
+    private bool _isPrimaryAway;
 
     /// <summary>An access as it is served at the moment.</summary>
     private sealed class Share(TimeMachineShare settings)
@@ -327,8 +328,15 @@ public sealed class TimeMachineHost(
         var key = string.Join('\n', state.Shares.Select(item => $"{item.Name}|{item.HasFolder}|{item.UsedBytes / noticeable}|{item.DiskFreeBytes / noticeableOnDisk}|{item.DiskTotalBytes}|{item.LastBackupDate:O}|{item.IsConnected}|{item.Message}")
             .Prepend($"{state.IsRunning}|{state.Port}|{state.Error}"));
         if (_reported is { } last && last.Key == key && (Stopwatch.GetElapsedTime(last.Date) < ReportWhileConnected || state.Shares.All(item => !item.IsConnected))) return;
-        await reports.DeliverAsync(state, cancellationToken);
-        _reported = (key, Stopwatch.GetTimestamp());
+        try { await reports.DeliverAsync(state, cancellationToken); }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            // The Macs go on; the newest figures follow as soon as the Primary answers again.
+            if (!_isPrimaryAway) logger.LogWarning("The Primary cannot be told about the Time Machine server at the moment: {Reason}", ex.Message);
+            _isPrimaryAway = true;
+            return;
+        }
+        (_isPrimaryAway, _reported) = (false, (key, Stopwatch.GetTimestamp()));
     }
 
     // ---- What is kept over a restart ----------------------------------------------------------------------------------------------
