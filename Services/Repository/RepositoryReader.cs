@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace MatBu.Services.Repository;
 
@@ -10,7 +11,16 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
 {
     // Asked for at once; the answer brings about 8 MiB of it and the rest is asked for again.
     private const int DataBatch = 32;
+    private const long DataBytes = 8L * 1024 * 1024;
     private const int MetadataBatch = 16;
+    /// <summary>So many requests of this size are on their way over a line: one alone waits a round trip for every answer, and gets only a part of a line that loses packets.</summary>
+    internal const int RemoteRequests = 4;
+    internal const long RemoteBytes = 4L * 1024 * 1024;
+
+    /// <summary>Blocks that were fetched before anyone asked for them, or null when that did not work.</summary>
+    private Task<Dictionary<ChunkId, StoredChunk>?>? Fetched { get; init; }
+
+    public bool IsRemote => session.IsRemote;
 
     /// <summary>The plain content of these blocks, in their order. <see cref="RepositoryDamagedException"/> names a block that is missing or damaged.</summary>
     public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadAsync(IReadOnlyList<ChunkId> ids, bool isMetadata, [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -42,6 +52,89 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
     {
         await foreach (var content in ReadAsync([id], isMetadata, cancellationToken)) return content;
         throw new RepositoryException("Das Repository hat keinen Block geliefert.");
+    }
+
+    /// <summary>
+    /// The content of these blocks with their places in a file, in their order; null for one that is missing or damaged. Over a line the next ones are fetched while the first
+    /// are being used.
+    /// </summary>
+    public async IAsyncEnumerable<(long Place, ChunkRef Chunk, ReadOnlyMemory<byte>? Content)> ReadPlacesAsync(IAsyncEnumerable<(long Place, ChunkRef Chunk)> wanted, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var (mostRequests, mostBytes) = session.IsRemote ? (RemoteRequests, RemoteBytes) : (1, DataBytes);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var requests = new Queue<(List<(long Place, ChunkRef Chunk)> Items, Task<IReadOnlyList<StoredChunk>?> Answer)>();
+        try
+        {
+            await using var source = wanted.GetAsyncEnumerator(cancellationToken);
+            ExceptionDispatchInfo? error = null;
+            var isEnd = false;
+            while (true)
+            {
+                while (!isEnd && requests.Count < mostRequests)
+                {
+                    var items = new List<(long Place, ChunkRef Chunk)>();
+                    long bytes = 0;
+                    try
+                    {
+                        while (items.Count < DataBatch && bytes < mostBytes && !(isEnd = !await source.MoveNextAsync()))
+                        {
+                            items.Add(source.Current);
+                            bytes += source.Current.Chunk.Length;
+                        }
+                    }
+                    // A list of blocks is lost: what stands before it is still wanted.
+                    catch (Exception ex) when (ex is RepositoryDamagedException or InvalidDataException) { (error, isEnd) = (ExceptionDispatchInfo.Capture(ex), true); }
+                    if (items.Count > 0) requests.Enqueue((items, FetchAsync([.. items.Select(item => item.Chunk.Id)], stop.Token)));
+                }
+                if (!requests.TryPeek(out var request)) break;
+                var answer = await request.Answer;
+                for (var index = 0; index < request.Items.Count; index++)
+                {
+                    var (place, chunk) = request.Items[index];
+                    var stored = answer is null ? await FetchOneAsync(chunk.Id, stop.Token) : answer[index];
+                    yield return (place, chunk, stored is not null && TryDecode(stored, out var plain) ? plain : null);
+                }
+                requests.Dequeue();
+            }
+            error?.Throw();
+        }
+        finally { await stop.CancelAsync(); }
+    }
+
+    /// <summary>These blocks in their order; null when one of them is missing, which spoils the answer for all.</summary>
+    private async Task<IReadOnlyList<StoredChunk>?> FetchAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
+    {
+        if (Fetched is not null && await Fetched.WaitAsync(cancellationToken) is { } fetched && ids.All(fetched.ContainsKey)) return [.. ids.Select(id => fetched[id])];
+        var chunks = new List<StoredChunk>(ids.Count);
+        try
+        {
+            while (chunks.Count < ids.Count)
+            {
+                var answer = await session.ReadAsync([.. ids.Skip(chunks.Count)], cancellationToken);
+                if (answer.Count == 0) throw new RepositoryException("Das Repository hat keinen Block geliefert.");
+                foreach (var chunk in answer)
+                {
+                    if (chunk.Id != ids[chunks.Count]) throw new RepositoryException("Das Repository hat einen anderen Block geliefert als verlangt.");
+                    chunks.Add(chunk);
+                }
+            }
+        }
+        catch (RepositoryDamagedException) { return null; }
+        return chunks;
+    }
+
+    private async Task<StoredChunk?> FetchOneAsync(ChunkId id, CancellationToken cancellationToken) => await FetchAsync([id], cancellationToken) is [var chunk] ? chunk : null;
+
+    /// <summary>A reader for files with these blocks, which are fetched at once and together. Whatever goes wrong with that, each file asks for its own ones then.</summary>
+    internal RepositoryReader FetchAhead(IReadOnlyCollection<ChunkId> ids, CancellationToken cancellationToken)
+    {
+        return new RepositoryReader(session, cache) { Fetched = FetchAllAsync() };
+
+        async Task<Dictionary<ChunkId, StoredChunk>?> FetchAllAsync()
+        {
+            try { return (await FetchAsync([.. ids], cancellationToken))?.ToDictionary(chunk => chunk.Id); }
+            catch (Exception ex) when (ex is not RepositorySessionLostException && !cancellationToken.IsCancellationRequested) { return null; }
+        }
     }
 
     /// <summary>All entries in the order of the manifest, from the part with this index on.</summary>
@@ -107,16 +200,15 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
     /// <summary>The content of a file block by block; together they are exactly <see cref="ManifestEntry.Size"/> bytes.</summary>
     public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadFileAsync(ManifestEntry entry, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var batch = new List<ChunkId>(DataBatch);
-        await foreach (var chunk in ContentAsync(entry, cancellationToken))
+        await foreach (var (_, chunk, content) in ReadPlacesAsync(PlacesAsync(), cancellationToken)) yield return content ?? throw Damaged(chunk.Id);
+
+        async IAsyncEnumerable<(long, ChunkRef)> PlacesAsync()
         {
-            batch.Add(chunk.Id);
-            if (batch.Count < DataBatch) continue;
-            await foreach (var content in ReadAsync(batch, isMetadata: false, cancellationToken)) yield return content;
-            batch.Clear();
+            await foreach (var chunk in ContentAsync(entry, cancellationToken)) yield return (0, chunk);
         }
-        await foreach (var content in ReadAsync(batch, isMetadata: false, cancellationToken)) yield return content;
     }
+
+    internal static RepositoryDamagedException Damaged(ChunkId id) => new($"Der Block {id} fehlt oder ist beschädigt.", [id]);
 
     /// <summary>The last part whose first entry does not come after this place.</summary>
     private static int FindPart(IReadOnlyList<ManifestRef> manifest, string folder, string name)

@@ -10,6 +10,7 @@ public sealed class RemoteRepositorySession(IRepositoryTransport transport, Sess
     private int _closed;
 
     public SessionInfo Info => info;
+    public bool IsRemote => true;
 
     /// <summary>The way to the repository, to hand the session on to another MatBu without unpacking anything in between.</summary>
     public IRepositoryTransport Transport => transport;

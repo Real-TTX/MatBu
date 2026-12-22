@@ -139,6 +139,10 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public int Flushes { get; private set; }
     public List<ChunkId> Asked { get; } = [];
     public List<ChunkId> Read { get; } = [];
+    public int Reads => _reads;
+    public bool IsRemote { get; set; }
+    /// <summary>The way of the answer.</summary>
+    public Func<Task>? DuringRead { get; set; }
     /// <summary>Called with the number of the call, before anything is handed on.</summary>
     public Func<int, Task>? BeforePut { get; set; }
     public Func<Task>? BeforeMissing { get; set; }
@@ -202,7 +206,9 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public async Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
     {
         lock (_gate) Read.AddRange(ids);
-        BeforeRead?.Invoke(Interlocked.Increment(ref _reads));
+        var number = Interlocked.Increment(ref _reads);
+        BeforeRead?.Invoke(number);
+        if (DuringRead is not null) await DuringRead().WaitAsync(cancellationToken);
         // As the engine does it: one missing block spoils the whole answer.
         if (ids.Where(Lost.Contains).ToList() is { Count: > 0 } lost) throw new RepositoryDamagedException("Ein Block fehlt.", lost);
         var chunks = await inner.ReadAsync(ids, cancellationToken);
