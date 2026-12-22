@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using System.IO.Enumeration;
 using System.Text;
 using MatBu.Models;
 using MatBu.Services;
@@ -22,7 +23,12 @@ public class VersionRestorerTests
     private static List<string> Describe(string root)
     {
         var result = new List<string>();
-        foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).Order(StringComparer.Ordinal))
+        // Directory.EnumerateFileSystemEntries would go through links to folders, which may lead back up.
+        var entries = new FileSystemEnumerable<string>(root, (ref FileSystemEntry entry) => entry.ToFullPath(), new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+        {
+            ShouldRecursePredicate = (ref FileSystemEntry entry) => !entry.Attributes.HasFlag(FileAttributes.ReparsePoint)
+        };
+        foreach (var path in entries.Order(StringComparer.Ordinal))
         {
             var info = new FileInfo(path);
             var line = $"{Path.GetRelativePath(root, path).Replace('\\', '/')} {info.LastWriteTimeUtc:O}";
