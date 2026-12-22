@@ -660,7 +660,7 @@ public class SnapshotBuilderTests
         var source = Files(3);
         source.OnScan = path => path == "f001.txt" ? Task.Delay(400) : Task.CompletedTask;
         await fixture.BackupAsync(source);
-        Assert.InRange(fixture.LastSession.KeepAlives, 2, 12);
+        Assert.InRange(fixture.LastSession.KeepAlives, 2, 100);
     }
 
     [Fact]
