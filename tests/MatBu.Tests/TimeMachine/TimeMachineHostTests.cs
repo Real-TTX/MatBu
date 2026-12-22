@@ -262,6 +262,7 @@ public sealed class TimeMachineHostTests : IDisposable
     public async Task A_run_during_which_a_Mac_has_written_says_so()
     {
         using var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
         Directory.CreateDirectory(Path.Combine(rig.Source, "MatBu", "time-machine", "lisa"));
         File.WriteAllText(Path.Combine(rig.Source, "MatBu", "time-machine", "lisa", "band"), "x");
         rig.Store.Update(data => data.TimeMachineAccesses.Add(new TimeMachineAccess { Id = 1, ObjectId = 1, Name = "lisa", ProtectedHash = "x", LastWriteDate = DateTimeOffset.UtcNow.AddHours(1), CreateDate = DateTimeOffset.UtcNow, UpdateDate = DateTimeOffset.UtcNow }));
@@ -288,6 +289,7 @@ public sealed class TimeMachineSecondaryTests
     {
         using var rig = new SecondaryRig(BackupMethod.Deduplicated);
         Directory.CreateDirectory(rig.TargetFolder);
+        rig.Store.Update(data => data.Objects.First(item => item.Id == 2).Direction = ObjectDirection.Target);
         await rig.StartTimeMachineAsync();
         var admin = rig.Store.Read().Users.First(user => user.Role == UserRole.Admin);
         using var scope = rig.OnPrimary<IServiceScopeFactory>().CreateScope();

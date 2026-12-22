@@ -13,6 +13,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  time-machine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the Time Machine server with the real Samba
+        run: bash tests/timemachine/run.sh
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -34,8 +42,5 @@ jobs:
       - name: Test
         env:
           MATBU_TEST_SMB: '\\127.0.0.1\backup|probe|Start12345'
-        run: dotnet test tests/MatBu.Tests/MatBu.Tests.csproj -c Release --logger "console;verbosity=normal"
-      - name: Test the Time Machine server with the real Samba
-        run: bash tests/timemachine/run.sh
-      - name: Build the host for the tests with the real Proxmox clients
+        run: dotnet test tests/MatBu.Tests/MatBu.Tests.csproj -c Release --logger "console;verbosity=normal"      - name: Build the host for the tests with the real Proxmox clients
         run: dotnet build tests/proxmox/ReceiverHost/ReceiverHost.csproj -c Release

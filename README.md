@@ -4,6 +4,8 @@ MatBu (Matthix + Backup) sichert Ordner, SMB-Freigaben, Docker-Volumes und Proxm
 
 **Deduplizierende Backups** (die empfohlene Methode) legen alles in einen gemeinsamen Blockspeicher am Ziel. Jede Version ist vollständig, übertragen und gespeichert werden nur Blöcke, die das Ziel noch nicht hat, und nichts davon wird im Cache gesammelt. Proxmox VE kann direkt hineinsichern, als wäre MatBu ein Proxmox Backup Server. Mehr dazu unter [Deduplizierende Backups](#deduplizierende-backups) und [Proxmox VE sichern](#proxmox-ve-sichern).
 
+**Macs** sichern mit Time Machine zu MatBu, jeder mit eigenem Passwort und eigener Platzgrenze: [Time Machine](#time-machine).
+
 Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Gateway-Transfers, lokalen Zielkopien sowie vor einem Restore erneut geprüft wird. Beschädigte oder unvollständige Transfers werden verworfen und über den vorhandenen Checkpoint-/Retry-Pfad neu übertragen. „Fertig“ heißt: Die Datei wurde am Ziel zurückgelesen und hat Größe und Prüfsumme der Quelle.
 
 ## Screenshots
@@ -89,7 +91,7 @@ Das Compose lädt dasselbe Image wie die Primary (`:latest`, bei einer Nightly-P
 
 Der GitHub-Workflow `.github/workflows/build.yml` testet jeden Push und jeden Pull Request und veröffentlicht vom Branch `main` die Release-Version mit `:latest`, vom Branch `dev` die Nightly-Version mit `:nightly` (jeweils auch unter der Versionsnummer als Tag). Das GHCR-Package muss nach dem ersten Lauf einmalig öffentlich geschaltet werden, damit entfernte Hosts es ohne `docker login` laden können.
 
-Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewall-Regel. Einzige Ausnahme: Soll Proxmox direkt in ein Ziel dieser Secondary sichern, öffnet sie in ihrem eigenen Netz Port 8007 (siehe [Proxmox VE sichern](#proxmox-ve-sichern)). Zur Primary verbindet sie sich ausschließlich ausgehend zu `MATBU_PRIMARY_ENDPOINT`; bei HTTPS normalerweise über TCP 443. Das Docker-Socket-Mount ist nur nötig, wenn Docker-Volumes dieses entfernten Hosts gesichert werden sollen. Den Verbindungsstatus sieht man auf der Primary unter **Instanzen** oder auf dem Remote-Host mit:
+Die Secondary veröffentlicht keinen Port und benötigt keine eingehende Firewall-Regel. Zwei Ausnahmen gibt es, beide nur in ihrem eigenen Netz: Port 8007, wenn Proxmox direkt in ein Ziel dieser Secondary sichert (siehe [Proxmox VE sichern](#proxmox-ve-sichern)), und Port 445 oder der dort eingestellte, wenn Macs hierher sichern (siehe [Time Machine](#time-machine)). Zur Primary verbindet sie sich ausschließlich ausgehend zu `MATBU_PRIMARY_ENDPOINT`; bei HTTPS normalerweise über TCP 443. Das Docker-Socket-Mount ist nur nötig, wenn Docker-Volumes dieses entfernten Hosts gesichert werden sollen. Den Verbindungsstatus sieht man auf der Primary unter **Instanzen** oder auf dem Remote-Host mit:
 
 ```bash
 docker compose logs -f secondary
@@ -119,6 +121,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Monitoring-Health-Endpunkt mit persistentem Admin-Token
 - deduplizierende Backups in einen gemeinsamen Blockspeicher (Repository) mit zweiter Kopie, laufender Prüfung und eigener Seite je Ziel
 - Empfang von Proxmox VE wie ein Proxmox Backup Server: laufende VMs schicken nur geänderte Blöcke
+- Time-Machine-Server für Macs mit eigener Platzgrenze je Zugang, auf der Primary und an jeder Secondary
 - Kommandozeile zum Auflisten, Prüfen und Wiederherstellen ohne MatBu-Server
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
 - Proxmox VE als Quelle mit API-Token, VM-/CT-Auswahl und `vzdump`-Snapshots
@@ -242,6 +245,46 @@ https://pve.example:8006/?node=pve-01&storage=matbu&path=/proxmox-dump&verifyTls
 ```
 
 Als Benutzer wird die vollständige Token-ID wie `matbu@pve!backup`, als Passwort das Token-Secret gespeichert. `verifyTls=false` ist ausschließlich für selbstsignierte Testinstallationen gedacht. Der Object-Test prüft API, Token und den lokalen Dump-Mount. Nach erfolgreicher Aufnahme entfernt MatBu nur die von diesem Lauf erzeugte temporäre Dump-Datei.
+
+## Time Machine
+
+Ein Ziel vom Typ „Lokaler Ordner“ nimmt Backups von Macs an. Jeder Mac (oder jede Person) bekommt einen Zugang mit Name, Passwort und Platzgrenze. Der Mac sieht nur seinen eigenen Ordner und nur so viel Platz, wie seine Grenze hergibt.
+
+### Einrichten
+
+1. Den Port öffnen: in der `docker-compose.yml` unter `ports` die Zeile `"445:445"` einschalten und mit `docker compose up -d` neu starten.
+2. **Objects → Ziel → Time Machine → Zugang erstellen**, Name und Platzgrenze eintragen. Das Passwort zeigt MatBu nur dieses eine Mal. Als Grenze ist das Doppelte der Daten auf dem Mac ein guter Wert.
+3. Am Mac im Finder **Gehe zu → Mit Server verbinden** öffnen, `smb://<Adresse von MatBu>/MatBu` eingeben, mit Name und Passwort anmelden und das Passwort im Schlüsselbund sichern.
+4. In den **Systemeinstellungen → Allgemein → Time Machine** mit **+** das Volume „MatBu“ wählen. Wer dort „Backup verschlüsseln“ einschaltet, dessen Backup kann auch auf dem Server niemand lesen.
+
+**Von selbst gefunden** wird der Server mit dem kleinen Dienst `announce`, der in der `docker-compose.yml` auskommentiert dabei ist. Er braucht das Netz des Rechners, weil Bekanntmachungen (Bonjour) nicht aus dem Docker-Netz hinauskommen. Ohne ihn geht alles genauso über die Adresse.
+
+**Auf einem NAS** gibt das NAS selbst Ordner frei und belegt Port 445. Dann auf der Seite „Time Machine“ unter **Server → Port ändern** einen anderen einstellen, zum Beispiel 1445, und ihn im Compose außen wie innen eintragen (`"1445:1445"`). Die Adresse heißt dann `smb://<Adresse>:1445/MatBu`.
+
+**An einer Secondary** läuft der Server dort, neben den Macs, und die Backups gehen nicht über die Leitung. Ihr Compose (**Instanzen → Setup & Compose**) enthält den Port und den Dienst `announce`, sobald es einen Zugang gibt; dort einmal neu einspielen. Ist die Primary nicht erreichbar, sichern die Macs weiter.
+
+### Wie die Grenze wirkt
+
+- Der Mac bekommt gemeldet: Größe = Grenze, frei = Grenze minus belegter Platz, aber nie mehr, als die Platte wirklich noch hat. Wird es eng, löscht Time Machine von selbst seine ältesten Stände.
+- Die Grenze lässt sich jederzeit ändern und gilt sofort, auch während ein Mac verbunden ist. Unter dem belegten Platz sieht der Mac keinen freien Platz mehr; die Seite zeigt das an.
+- **MatBu bricht kein Schreiben ab.** Es zählt den belegten Platz alle paar Sekunden neu, bei sehr großen Backups höchstens alle fünf Minuten. Ein Mac, der sich nicht an den gemeldeten Platz hält, kann die Grenze überschreiten.
+- Sind alle Grenzen zusammen größer als der freie Platz der Platte, warnt die Seite.
+
+### Wiederherstellen
+
+Wie bei jedem Time-Machine-Backup: einzelne Dateien am Mac über **Time Machine → Time Machine-Backups durchsuchen**, einen ganzen Mac über den Migrationsassistenten oder die macOS-Wiederherstellung. Dort als Server dieselbe Adresse und denselben Zugang angeben.
+
+### Zweite Kopie und Versionen
+
+Time Machine hält seine Stände in einem einzigen Image. Gegen einen Ausfall der Platte hilft ein normaler Job: Quelle ist dasselbe Object mit dem Ordner `MatBu/time-machine`, Ziel ein anderes, Methode **Deduplizierend**. Schreibt ein Mac gerade, wartet der Job bis zu 24 Stunden auf eine Pause. Hat während des Laufs doch einer geschrieben, steht das im Protokoll, und die Version davon ist vielleicht nicht brauchbar.
+
+### Grenzen
+
+- Das Ziel muss ein Dateisystem mit erweiterten Attributen sein, zum Beispiel ext4, xfs, btrfs oder ZFS. Eingehängte Netzwerkfreigaben gehen nicht; für ein NAS dort eine Secondary starten.
+- Ein Mac kann nicht mit zwei Zugängen gleichzeitig verbunden sein, weil beide dieselbe Freigabe öffnen.
+- Ein gelöschter Zugang lässt seinen Ordner `<Ziel>/MatBu/time-machine/<Name>` liegen. Ein neuer Zugang mit demselben Namen führt ihn weiter; wer den Platz braucht, löscht den Ordner auf dem Server.
+- Fehlt der Ordner eines Zugangs, der schon Backups hatte, legt MatBu keinen neuen an: Meist ist nur die Platte nicht eingehängt.
+- Den Server gibt es nur im Docker-Image, das dafür Samba enthält. Er läuft nur, solange es einen aktiven Zugang gibt.
 
 ## Backup-Methoden
 
@@ -394,6 +437,12 @@ Die schnellen Kernlogik-Tests laufen mit:
 
 ```powershell
 dotnet test tests/MatBu.Tests/MatBu.Tests.csproj
+```
+
+Der Time-Machine-Server wird mit einem echten Samba in einem Wegwerf-Container geprüft (Docker nötig; ohne ihn werden diese Tests übersprungen):
+
+```bash
+tests/timemachine/run.sh
 ```
 
 Der isolierte End-to-End-Lauf baut Primary, Worker und Secondary neu, verwendet Port `9294`, prüft Gateway-Backup, Secondary-Ausfall, Wiederaufnahme sowie Docker-Pause-Cleanup und entfernt danach nur seine eigenen Volumes:
