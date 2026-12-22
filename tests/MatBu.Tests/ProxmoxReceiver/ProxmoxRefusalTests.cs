@@ -92,6 +92,21 @@ public sealed class ProxmoxRefusalTests
     }
 
     [Fact]
+    public async Task A_repository_that_does_not_open_holds_up_the_guest_only_for_a_moment()
+    {
+        await using var fixture = await ReceiverFixture.CreateAsync(options => options with { StartTimeout = TimeSpan.FromMilliseconds(300) });
+        var awake = new TaskCompletionSource();
+        fixture.Asleep = awake.Task;
+        await RefusedAsync(() => fixture.BackupAsync().WaitAsync(TimeSpan.FromSeconds(5)), "antwortet gerade nicht", HttpStatusCode.ServiceUnavailable);
+        Assert.Contains("antwortet gerade nicht", (await fixture.NextReportAsync()).Error);
+        // The session that comes too late is closed again and does not block the guest.
+        awake.SetResult();
+        for (var attempt = 0; ; attempt++)
+            try { await fixture.SaveDiskAsync(RepositoryFixture.Random(1000, 1)); break; }
+            catch (RefusedException) when (attempt < 20) { await Task.Delay(20); }
+    }
+
+    [Fact]
     public async Task Strange_names_and_namespaces_are_refused()
     {
         await using var fixture = await ReceiverFixture.CreateAsync();
