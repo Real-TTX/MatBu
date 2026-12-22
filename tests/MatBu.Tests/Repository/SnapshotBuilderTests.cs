@@ -724,7 +724,22 @@ public class SnapshotBuilderTests
         await fixture.BackupAsync(Files(20), progress: progress);
         Assert.Equal(20, reports[^1].Files);
         Assert.Equal(reports[^1].TotalBytes, reports[^1].Bytes);
+        // The size of a first version is not known, and must not look as if everything was done.
+        Assert.All(reports.SkipLast(1), report => Assert.Equal(0, report.TotalBytes));
+
+        reports.Clear();
+        await fixture.BackupAsync(Files(30), progress: progress);
         Assert.All(reports, report => Assert.True(report.Bytes <= report.TotalBytes));
+    }
+
+    [Fact]
+    public async Task TheSizeOfASourceIsKnownOnlyWhenAllOfItWasCounted()
+    {
+        await using var size = new SourceSize(Files(20), CancellationToken.None);
+        for (var end = DateTime.UtcNow.AddSeconds(10); size.Bytes == 0 && DateTime.UtcNow < end;) await Task.Delay(10);
+        long expected = 0;
+        await foreach (var item in Files(20).ScanAsync(CancellationToken.None)) expected += item.Entry.Type == EntryType.File ? item.Entry.Size : 0;
+        Assert.Equal(expected, size.Bytes);
     }
 }
 

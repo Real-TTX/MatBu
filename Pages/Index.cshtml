@@ -79,7 +79,7 @@
                             <div class="matbu-progress">
                                 <div class="matbu-progress__head">
                                     <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@RunUi.StateLabel(job.State)</span>
-                                    <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
+                                    <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@RunFormat.Percentage(job, progress)</strong>
                                     <small class="matbu-phase" data-job-phase hidden="@string.IsNullOrWhiteSpace(job.Phase)">@job.Phase</small>
                                 </div>
                                 <div class="mat-meter mat-meter--sm" role="progressbar" aria-label="Fortschritt von Ausführung @job.Id" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-bar data-value="@progress"></div></div>

@@ -46,9 +46,9 @@ public sealed partial class SecondaryConnectionWorker
         var order = RepositoryJson.FromBytes<SnapshotOrder>(Encoding.UTF8.GetBytes(command.PayloadJson));
         var result = await ReportWhileAsync(client, command.Id, async (report, stop) =>
         {
-            var progress = new LatestProgress(value => report(new SecondaryCommandProgress(value.Bytes, Math.Max(value.TotalBytes, value.Bytes), 0, value.Current, value.ReadBytes, value.StoredBytes, Phase: JobPhase.Transferring), value.SentBytes));
+            var progress = new LatestProgress(value => report(new SecondaryCommandProgress(value.Bytes, value.TotalBytes, 0, value.Current, value.ReadBytes, value.StoredBytes, Phase: JobPhase.Transferring), value.SentBytes));
             if (order.Target is not null) return await snapshots.RunLocalAsync(order, progress, stop);
-            await using var session = await OpenSessionAsync(order.SessionId, stop);
+            var session = await OpenSessionAsync(order.SessionId, stop);
             return await snapshots.RunAsync(order, session, progress, stop);
         }, cancellationToken);
         return Encoding.UTF8.GetString(RepositoryJson.ToBytes(result));
@@ -61,7 +61,7 @@ public sealed partial class SecondaryConnectionWorker
         {
             var progress = new LatestRestoreProgress(value => report(new SecondaryCommandProgress(value.Bytes, value.TotalBytes, 0, value.Current, value.Bytes, value.Bytes, Phase: JobPhase.Writing), value.Bytes));
             if (order.Repository is not null) return await restores.RunLocalAsync(order, progress, stop);
-            await using var session = await OpenSessionAsync(order.SessionId, stop);
+            var session = await OpenSessionAsync(order.SessionId, stop);
             return await restores.RunAsync(order, session, progress, stop);
         }, cancellationToken);
         return Encoding.UTF8.GetString(RepositoryJson.ToBytes(result));
@@ -79,6 +79,10 @@ public sealed partial class SecondaryConnectionWorker
     private async Task<string> ConfigureReceiverAsync(SecondaryCommandEnvelope command, CancellationToken cancellationToken) => Encoding.UTF8.GetString(RepositoryJson.ToBytes(
         await receiver.ApplyAsync(RepositoryJson.FromBytes<ReceiverSettings>(Encoding.UTF8.GetBytes(command.PayloadJson)), cancellationToken)));
 
+    /// <summary>
+    /// The session belongs to the Primary, which closes it when the command is done. Closing it here would end it as well when this MatBu is only restarted, and the
+    /// command it gets again afterwards could not go on with it.
+    /// </summary>
     private Task<IRepositorySession> OpenSessionAsync(string sessionId, CancellationToken cancellationToken) => PrimaryRepositoryTransport.OpenAsync(
         httpClientFactory.CreateClient(PrimaryRepositoryTransport.ClientName), _primaryEndpoint, _token!, sessionId, logger, cancellationToken);
 

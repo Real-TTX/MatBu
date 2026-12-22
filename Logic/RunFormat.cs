@@ -62,6 +62,16 @@ public static class RunFormat
         return job.BytesRead > 0 ? Share(job.BytesRead, job.EstimatedSourceBytes) : 0;
     }
 
+    /// <summary>A first version is read before its size is known: no percentage then, neither 0 nor 100.</summary>
+    public static bool IsSizeUnknown(TransferJob job) => job.Method == BackupMethod.Deduplicated && job.State == "Running" && job.TotalBytes <= 0;
+
+    public static string Percentage(TransferJob job, int progress) => IsSizeUnknown(job) ? "—" : $"{progress}%";
+
+    /// <summary>"1,2 GiB / 80,0 GiB" of a deduplicated run.</summary>
+    public static string Compared(TransferJob job) => IsSizeUnknown(job)
+        ? $"{Bytes(ComparedBytes(job))}, der Umfang wird noch gezählt"
+        : $"{Bytes(ComparedBytes(job))} / {Bytes(Math.Max(ComparedBytes(job), job.TotalBytes))}";
+
     /// <summary>How much of the source a deduplicated run has compared with the target.</summary>
     public static long ComparedBytes(TransferJob job) => Math.Max(job.BytesTransferred, job.State == "Completed" ? job.SourceBytes : 0);
 

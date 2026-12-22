@@ -313,6 +313,11 @@ public sealed class RunsLogicTests : IDisposable
         Assert.Equal("10Sek", RunFormat.Remaining(run));
         Assert.Equal("Verglichen 2,9 KiB · gelesen 2,0 KiB · neu gespeichert 10 B", RunFormat.Pipeline(run));
 
+        // The first version while its size is still being added up.
+        run.TotalBytes = 0;
+        Assert.Equal(("—", "—"), (RunFormat.Percentage(run, RunFormat.Progress(run)), RunFormat.Remaining(run)));
+        Assert.Equal("2,9 KiB, der Umfang wird noch gezählt", RunFormat.Compared(run));
+
         // A version Proxmox has sent on its own has no figures of a transfer.
         var sent = Run(2, 0, "x", TransferJobLogic.Completed, Now);
         sent.Method = BackupMethod.Deduplicated;

@@ -33,6 +33,8 @@ public sealed record SnapshotBuildRequest
     public required string StateFolder { get; init; }
     /// <summary>In every run the n-th part of the unchanged files is read completely anyway, so silent changes are found. 1 = always everything, 0 = never.</summary>
     public int FullReadRuns { get; init; } = 30;
+    /// <summary>The size of the source as far as somebody adds it up beside the run, 0 as long as it is not known; only for the progress of a first version.</summary>
+    public Func<long>? SourceBytes { get; init; }
     /// <summary>How often a run writes down how far it has come.</summary>
     public TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(60);
 }
@@ -50,7 +52,7 @@ public sealed record SnapshotBuildResult
     public long ParentFiles { get; init; }
 }
 
-/// <summary>How far a run is; <see cref="TotalBytes"/> is the size of the last version until the scan is through.</summary>
+/// <summary>How far a run is; <see cref="TotalBytes"/> is the size of the last version until the scan is through, and 0 while nothing says how much there is.</summary>
 public sealed record SnapshotProgress(long Files, long Bytes, long TotalBytes, long ReadBytes, long SentBytes, long StoredBytes, string Current);
 
 public sealed record RestoreProgress(long Files, long Bytes, long TotalBytes, long WrittenBytes, string Current);

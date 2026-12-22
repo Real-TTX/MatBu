@@ -208,7 +208,7 @@ public sealed partial class BackupTaskExecutor
                     job.BytesRead = value.ReadBytes;
                     job.BytesTransferred = value.Bytes;
                     job.BytesWritten = value.StoredBytes;
-                    job.TotalBytes = Math.Max(value.TotalBytes, value.Bytes);
+                    job.TotalBytes = value.TotalBytes;
                     job.StoredBytes = value.StoredBytes;
                     job.ReadSpeedBytesPerSecond = readSpeed;
                     // What is compared decides how long it still takes, not what is sent.

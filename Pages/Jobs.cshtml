@@ -75,7 +75,7 @@
                                 <div class="matbu-progress__head">
                                     <span class="mat-pill @RunUi.StatePill(job.State)" data-job-pill>@RunUi.StateLabel(job.State)</span>
                                     <a class="mat-pill mat-pill--warn" data-job-warnings asp-page="/Jobs/Details" asp-route-id="@job.Id" asp-fragment="log" hidden="@(job.WarningCount == 0)">@RunFormat.Warnings(job)</a>
-                                    <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@progress%</strong>
+                                    <strong class="mat-mono" data-job-progress data-job-progress-mode="compact">@RunFormat.Percentage(job, progress)</strong>
                                     <small class="matbu-phase @(showPhase && job.Phase.Contains("pausiert") ? "is-paused" : null)" data-job-phase hidden="@(!showPhase)">@(showPhase ? job.Phase : "")</small>
                                 </div>
                                 <div class="mat-meter mat-meter--sm" role="progressbar" aria-label="Fortschritt von Ausführung @job.Id" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-bar data-value="@progress" data-tone="@RunUi.MeterTone(job.State)"></div></div>

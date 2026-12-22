@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
@@ -111,6 +112,24 @@ public sealed class DeduplicatedJobTests
         Assert.True(content.ToArray().AsSpan().SequenceEqual(Random(1, 9_000_000)));
         await Assert.ThrowsAsync<FileNotFoundException>(() => restores.OpenFileAsync(job, "groß/fehlt.bin", 0, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => restores.OpenFileAsync(job, "groß", 0, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ASecondaryThatIsRestartedGoesOnWithTheSameRun()
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, targetInstance: 1);
+        Directory.CreateDirectory(rig.TargetFolder);
+        for (var file = 0; file < 12; file++) File.WriteAllBytes(Path.Combine(rig.Source, $"{file}.bin"), RandomNumberGenerator.GetBytes(8_000_000));
+        var run = rig.RunAsync();
+        var sessions = rig.OnPrimary<RepositorySessionRegistry>();
+        for (var end = DateTime.UtcNow.AddSeconds(30); (sessions.Count == 0 || !Directory.EnumerateFiles(rig.TargetFolder, "*", SearchOption.AllDirectories).Any(path => new FileInfo(path).Length > 1_000_000)) && !run.IsCompleted && DateTime.UtcNow < end;) await Task.Delay(5);
+        await rig.OnSecondary<SecondaryConnectionWorker>().StopAsync(CancellationToken.None);
+        await rig.OnSecondary<SecondaryConnectionWorker>().StartAsync(CancellationToken.None);
+
+        var job = await run;
+        Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+        Assert.Equal((1, 96_000_000L), (job.Attempt, job.SourceBytes));
+        Assert.Equal(0, sessions.Count);
     }
 
     /// <summary>1 = Primary, 2 = Secondary. (2, 1) and (1, 2) send the data over the line, (2, 2) nothing but progress and result.</summary>

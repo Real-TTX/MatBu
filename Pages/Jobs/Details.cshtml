@@ -67,7 +67,7 @@
                             <span class="mat-mono"><span data-job-overall-speed>—</span> · <span data-job-remaining>@(isActive ? "—" : RunFormat.Remaining(job))</span></span>
                         </div>
                         <div class="mat-meter mat-meter--lg" role="progressbar" aria-label="Gesamtfortschritt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@progress"><div class="mat-meter__fill" data-job-overall-bar data-value="@progress"></div></div>
-                        <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-job-overall-bytes>@(isDeduplicated ? $"{RunFormat.Bytes(compared)} / {RunFormat.Bytes(Math.Max(compared, job.TotalBytes))}" : $"{RunFormat.Bytes(job.BytesWritten)} / {RunFormat.Bytes(job.EstimatedStoredBytes)}")</span><span>@(!isDeduplicated ? "Ø aus geschriebenen Bytes seit Start" : isRestore ? "Wiederhergestellt" : "Mit dem Ziel verglichen")</span></div>
+                        <div class="mat-row mat-row--between mat-small mat-muted"><span class="mat-mono" data-job-overall-bytes>@(isDeduplicated ? RunFormat.Compared(job) : $"{RunFormat.Bytes(job.BytesWritten)} / {RunFormat.Bytes(job.EstimatedStoredBytes)}")</span><span>@(!isDeduplicated ? "Ø aus geschriebenen Bytes seit Start" : isRestore ? "Wiederhergestellt" : "Mit dem Ziel verglichen")</span></div>
                     </div>
 
                     <div class="matbu-stages" hidden="@(isDeduplicated && isRestore)">

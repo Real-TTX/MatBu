@@ -415,8 +415,9 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     {
         if (_progress is null || !isLast && _lastReport != 0 && Stopwatch.GetElapsedTime(_lastReport) < ReportInterval) return;
         _lastReport = Stopwatch.GetTimestamp();
-        var total = _isScanned ? _bytes : Math.Max(_bytes, Parent?.Stats.Bytes ?? 0);
-        _progress.Report(new SnapshotProgress(_files, _bytes + _readingBytes, Math.Max(total, _bytes + _readingBytes), _readBytes, _blocks.SentBytes, _blocks.StoredBytes, current));
+        var done = _bytes + _readingBytes;
+        var expected = _isScanned ? _bytes : Parent?.Stats.Bytes ?? _request.SourceBytes?.Invoke() ?? 0;
+        _progress.Report(new SnapshotProgress(_files, done, expected == 0 ? 0 : Math.Max(expected, done), _readBytes, _blocks.SentBytes, _blocks.StoredBytes, current));
     }
 
     public async ValueTask DisposeAsync()

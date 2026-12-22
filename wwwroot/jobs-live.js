@@ -54,6 +54,8 @@
   // A deduplicated run compares the source with the target and writes only what is new there (Logic/RunFormat.cs).
   const isDeduplicated = job => job.method === 'Deduplicated';
   const comparedBytes = job => Math.max(job.bytesTransferred || 0, job.state === 'Completed' ? job.sourceBytes || 0 : 0);
+  // A first version is read before its size is known: no percentage then, neither 0 nor 100.
+  const isSizeUnknown = job => isDeduplicated(job) && job.state === 'Running' && !job.totalBytes;
   const newBytes = job => Math.max(job.bytesWritten || 0, job.storedBytes || 0);
   const pipeline = job => {
     if (!isDeduplicated(job)) return `Gelesen ${formatBytes(job.bytesRead)} · übertragen ${formatBytes(job.bytesTransferred)} · geschrieben ${formatBytes(job.bytesWritten)}`;
@@ -107,7 +109,7 @@
     }
     const progressText = row.querySelector('[data-job-progress]');
     if (progressText) {
-      progressText.textContent = progressText.dataset.jobProgressMode === 'compact'
+      progressText.textContent = isSizeUnknown(job) ? '—' : progressText.dataset.jobProgressMode === 'compact'
         ? `${progress}%`
         : `${progress}% (${formatBytes(completedBytes(job))} / ${formatBytes(job.totalBytes)})`;
     }

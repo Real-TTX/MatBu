@@ -49,6 +49,8 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
     {
         // Not connected yet: when an earlier attempt has completed the version and only its answer was lost, the source is not needed any more (it may even be gone).
         await using var source = sources.Create(order.Source, order.SourceName);
+        // The first version has none before it that tells how much there is, and it is the one that takes days over a slow line.
+        await using var size = progress is not null && session.Info is { Parent: null, Completed: null } ? new SourceSize(sources.Create(order.Source, order.SourceName), cancellationToken) : null;
         var result = await builder.RunAsync(source, session, _cache, new SnapshotBuildRequest
         {
             Group = order.Group,
@@ -57,7 +59,8 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
             Task = order.Task,
             InstanceName = instanceName,
             MatBuVersion = MatBuVersion.Current,
-            StateFolder = Path.Combine(_stateFolder, FolderOf(order.Group))
+            StateFolder = Path.Combine(_stateFolder, FolderOf(order.Group)),
+            SourceBytes = size is null ? null : () => size.Bytes
         }, progress, cancellationToken);
         return new SnapshotRunResult
         {
@@ -72,6 +75,45 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
     }
 
     private static string FolderOf(string group) => string.Concat(group.Select(character => char.IsAsciiLetterOrDigit(character) ? character : '-'));
+}
+
+/// <summary>Adds up a source beside the run that reads it. Whatever is wrong with the source, the run finds and reports it.</summary>
+internal sealed class SourceSize : IAsyncDisposable
+{
+    private readonly ISnapshotSource _source;
+    private readonly CancellationTokenSource _stop;
+    private readonly Task _work;
+    private long _bytes;
+
+    public SourceSize(ISnapshotSource source, CancellationToken cancellationToken)
+    {
+        _source = source;
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _work = Task.Run(CountAsync, CancellationToken.None);
+    }
+
+    /// <summary>0 until everything was counted: part of it would be no measure.</summary>
+    public long Bytes => Interlocked.Read(ref _bytes);
+
+    private async Task CountAsync()
+    {
+        try
+        {
+            long bytes = 0;
+            await foreach (var item in _source.ScanAsync(_stop.Token))
+                if (item.Entry.Type == EntryType.File) bytes += item.Entry.Size;
+            Interlocked.Exchange(ref _bytes, bytes);
+        }
+        catch (Exception) { /* then the progress has no end to count to */ }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        await _work;
+        await _source.DisposeAsync();
+        _stop.Dispose();
+    }
 }
 
 /// <summary>Turns the source object of a job into something <see cref="SnapshotBuilder"/> can read.</summary>

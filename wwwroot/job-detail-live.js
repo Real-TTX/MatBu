@@ -52,6 +52,8 @@
   // A deduplicated run compares the source with the target and writes only what is new there (Logic/RunFormat.cs).
   const isDeduplicated = job => job.method === 'Deduplicated';
   const comparedBytes = job => Math.max(job.bytesTransferred || 0, job.state === 'Completed' ? job.sourceBytes || 0 : 0);
+  // A first version is read before its size is known: no percentage then, neither 0 nor 100.
+  const isSizeUnknown = job => isDeduplicated(job) && job.state === 'Running' && !job.totalBytes;
   const newBytes = job => Math.max(job.bytesWritten || 0, job.storedBytes || 0);
   const share = (value, total) => total > 0 ? Math.min(100, Math.max(0, Math.floor(value * 100 / total))) : 0;
   // The tones of Controls/RunUi.cs: the pill of a run's or a step's state and the point of a step on the timeline.
@@ -161,15 +163,15 @@
       // The stage at the front drives the overall bar, each in its own unit: read counts source bytes, transfer and write stored bytes.
       let produced = 0;
       let target = estimate;
-      if (isDeduplicated(job)) { produced = comparedBytes(job); target = Math.max(produced, job.totalBytes || 0); }
+      if (isDeduplicated(job)) { produced = comparedBytes(job); target = isSizeUnknown(job) ? 0 : Math.max(produced, job.totalBytes || 0); }
       else if (job.bytesWritten > 0) { produced = job.bytesWritten; }
       else if (isCross && job.bytesTransferred > 0) { produced = job.bytesTransferred; }
       else if (job.bytesRead > 0) { produced = job.bytesRead; target = job.estimatedSourceBytes || 0; }
 
       const percent = job.state === 'Completed' ? 100 : share(produced, target);
-      set('[data-job-overall-percent]', `${percent}%`);
+      set('[data-job-overall-percent]', isSizeUnknown(job) ? '—' : `${percent}%`);
       bar('[data-job-overall-bar]', percent);
-      set('[data-job-overall-bytes]', isDeduplicated(job) ? `${formatBytes(produced)} / ${formatBytes(target)}` : `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
+      set('[data-job-overall-bytes]', isSizeUnknown(job) ? `${formatBytes(produced)}, der Umfang wird noch gezählt` : isDeduplicated(job) ? `${formatBytes(produced)} / ${formatBytes(target)}` : `${formatBytes(job.bytesWritten)} / ${formatBytes(estimate)}`);
 
       // The average of the front stage since the start ("what was written in the time that passed").
       const elapsed = (Date.now() - new Date(job.createDate).getTime()) / 1000;
