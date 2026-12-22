@@ -136,11 +136,14 @@ public sealed partial class RepositoryEngine
     {
         if (now) return int.MaxValue;
         var day = Today - KeepUnusedDays;
-        // A first backup over a slow line may take weeks and be interrupted: what it has sent since its start stays (at most 60 days after its last sign of life).
+        // A first backup over a slow line may take months and be interrupted: what it has sent since its start stays, as long as it runs and for 60 days after.
+        HashSet<string> open;
+        lock (_gate) open = [.. _sessions.Where(session => session.Request.Purpose == SessionPurpose.Backup).Select(session => session.Request.RunId)];
         foreach (var item in _index.MetaValues("run/"))
         {
             var parts = item.Split('|');
-            if (parts.Length == 3 && long.TryParse(parts[1], out var started) && long.TryParse(parts[2], out var last) && Now - DateTimeOffset.FromUnixTimeSeconds(last) < TimeSpan.FromDays(60))
+            if (parts.Length == 3 && long.TryParse(parts[1], out var started) && long.TryParse(parts[2], out var last)
+                && (open.Contains(parts[0]) || Now - DateTimeOffset.FromUnixTimeSeconds(last) < TimeSpan.FromDays(60)))
                 day = Math.Min(day, RepositoryIndex.DayOf(DateTimeOffset.FromUnixTimeSeconds(started)) - 1);
         }
         return day;
@@ -179,14 +182,12 @@ public sealed partial class RepositoryEngine
             {
                 // Someone may have heard "present" since the list was made; from here on the answer is "missing".
                 if (now && _sessions.Any(session => session.Request.Purpose == SessionPurpose.Backup)) break;
-                unused = [.. group.Where(pack => pack.TouchedDay < unusedSince)];
+                unused = [.. group.Where(pack => pack.TouchedDay < unusedSince && !_storing.ContainsKey(pack.Id))];
+                BeginRemoving(unused);
                 _index.RemovePacks([.. unused.Select(pack => pack.No)]);
             }
-            foreach (var pack in unused.Where(pack => pack.State != PackState.Missing))
-            {
-                await RemovePackFileAsync(pack, now, cancellationToken);
-                bytes += pack.Size;
-            }
+            await RemovePackFilesAsync(unused, now, cancellationToken);
+            bytes += unused.Where(pack => pack.State != PackState.Missing).Sum(pack => pack.Size);
             count += unused.Length;
         }
         if (count > 0) _index.PruneChunks();
@@ -195,8 +196,34 @@ public sealed partial class RepositoryEngine
         return (count, bytes);
     }
 
-    private Task RemovePackFileAsync(PackInfo pack, bool now, CancellationToken cancellationToken) => RetryAsync(
-        () => now ? _storage.DeleteFileAsync(pack.Path, cancellationToken) : _storage.MoveAsync(pack.Path, TrashPath($"{pack.Id}.pack"), cancellationToken), cancellationToken);
+    /// <summary>Under <c>_gate</c>, together with taking the packs out of the index: whoever writes the same pack anew waits until the old file is gone.</summary>
+    private void BeginRemoving(IEnumerable<PackInfo> packs)
+    {
+        foreach (var pack in packs) _removing[pack.Id] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private async Task RemovePackFilesAsync(IReadOnlyList<PackInfo> packs, bool now, CancellationToken cancellationToken)
+    {
+        var left = packs.Select(pack => pack.Id).ToHashSet();
+        try
+        {
+            foreach (var pack in packs)
+            {
+                if (pack.State != PackState.Missing)
+                    await RetryAsync(() => now ? _storage.DeleteFileAsync(pack.Path, cancellationToken) : _storage.MoveAsync(pack.Path, TrashPath($"{pack.Id}.pack"), cancellationToken), cancellationToken);
+                EndRemoving(pack.Id);
+                left.Remove(pack.Id);
+            }
+        }
+        // Files that could not be removed are harmless: the next comparison with the target finds them again.
+        finally { foreach (var id in left) EndRemoving(id); }
+    }
+
+    private void EndRemoving(ChunkId id)
+    {
+        lock (_gate)
+            if (_removing.Remove(id, out var removing)) removing.SetResult();
+    }
 
     private async Task<long> EmptyTrashAsync(bool now, CancellationToken cancellationToken)
     {
@@ -337,16 +364,17 @@ public sealed partial class RepositoryEngine
         await CloseAsync();
 
         await EnsureOwnerAsync(cancellationToken);
-        List<PackInfo> old;
+        List<PackInfo> old, gone;
         lock (_gate)
         {
             // A pack someone has relied on meanwhile keeps its place with all of its blocks; the copy of the needed ones does no harm.
-            old = [.. unit.Where(pack => pack.TouchedDay < unusedSince)];
+            old = [.. unit.Where(pack => pack.TouchedDay < unusedSince && !_storing.ContainsKey(pack.Id))];
+            // The same blocks in the same order give the same file: then there is nothing to remove.
+            gone = [.. old.Where(pack => written.All(item => item.Id != pack.Id))];
+            BeginRemoving(gone);
             _index.ReplacePacks(written, [.. old.Select(pack => pack.No)], Now);
         }
-        foreach (var pack in old)
-            // The same blocks in the same order give the same file: then there is nothing to remove.
-            if (written.All(item => item.Id != pack.Id)) await RemovePackFileAsync(pack, now, cancellationToken);
+        await RemovePackFilesAsync(gone, now, cancellationToken);
         return old.Sum(pack => pack.Size) - written.Sum(pack => pack.Size);
     }
 

@@ -57,6 +57,9 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private RepositoryOwner? _owner;
     private DateTimeOffset _lastReconcile = DateTimeOffset.MinValue;
     private long _reconciledAtLoss;
+    // Under _gate: packs whose file is being written (how often), and packs whose old file is being taken away.
+    private readonly Dictionary<ChunkId, int> _storing = [];
+    private readonly Dictionary<ChunkId, TaskCompletionSource> _removing = [];
     private bool _disposed;
     private (DateTimeOffset At, StorageSpace? Space) _space;
 
@@ -216,6 +219,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         if (FindPending(id) is { } pending)
         {
             pending.Pack.Contributors.Add(session);
+            // Just finished: it stands in the index since an earlier moment already.
+            if (_index.Find(id) is { } finished) _index.Touch(finished.Pack.No, today);
             return true;
         }
         if (_index.Find(id) is not { } found || found.Pack.State != PackState.Ok) return false;
@@ -285,8 +290,13 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             try
             {
                 var (content, id, length) = pack.Finish();
-                await StorePackAsync(content, id, length, _closing.Token);
-                _index.AddPack(id, pack.Kind, length, pack.Entries, Now);
+                await BeginStoringAsync(id, _closing.Token);
+                try
+                {
+                    await StorePackAsync(content, id, length, _closing.Token);
+                    _index.AddPack(id, pack.Kind, length, pack.Entries, Now);
+                }
+                finally { EndStoring(id); }
             }
             finally { _writerSlots.Release(); }
             lock (_gate) _writing.Remove(pack);
@@ -300,6 +310,34 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                 foreach (var session in pack.Contributors.OfType<Session>()) session.Fail(exception);
             }
         }
+    }
+
+    /// <summary>
+    /// The name of a pack is its content, so a backup may write the very file that cleanup is just taking away. Either it waits until the old file is gone, or
+    /// cleanup sees that the pack is being written and leaves it alone.
+    /// </summary>
+    private async Task BeginStoringAsync(ChunkId id, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task removed;
+            lock (_gate)
+            {
+                if (!_removing.TryGetValue(id, out var removing))
+                {
+                    _storing[id] = _storing.GetValueOrDefault(id) + 1;
+                    return;
+                }
+                removed = removing.Task;
+            }
+            await removed.WaitAsync(cancellationToken);
+        }
+    }
+
+    private void EndStoring(ChunkId id)
+    {
+        lock (_gate)
+            if (--_storing[id] == 0) _storing.Remove(id);
     }
 
     private async Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, CancellationToken cancellationToken)
@@ -651,6 +689,11 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         _index.SetMeta(key, $"{runId}|{started}|{Now.ToUnixTimeSeconds()}");
     }
 
+    private void RememberEnd(string group, string runId)
+    {
+        if (_index.GetMeta("run/" + group)?.StartsWith(runId + "|", StringComparison.Ordinal) == true) RememberRun(group, runId);
+    }
+
     private void ForgetRun(string group) => _index.SetMeta("run/" + group, "");
 
     /// <summary>One user of the repository. Its state is guarded by the engine's <c>_gate</c>.</summary>
@@ -696,8 +739,9 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         {
             lock (engine._gate)
             {
+                // The time for which an interrupted run keeps its blocks counts from its end.
+                if (engine._sessions.Remove(this) && !_closed && request.Purpose == SessionPurpose.Backup) engine.RememberEnd(request.Group, request.RunId);
                 _closed = true;
-                engine._sessions.Remove(this);
             }
             return ValueTask.CompletedTask;
         }

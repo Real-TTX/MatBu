@@ -419,6 +419,53 @@ public sealed class RepositoryEngineTests
         Assert.Equal(0, (await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedPacks);
     }
 
+    [Fact]
+    public async Task A_backup_that_writes_the_pack_cleanup_is_taking_away_waits_and_keeps_its_blocks()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        var old = await fixture.SaveAsync(Files(1));
+        await fixture.SaveAsync(Files(2), group: "task/other");
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Manage }, default)) await session.DeleteSnapshotsAsync([old.Id], default);
+        fixture.Clock.Advance(TimeSpan.FromDays(20));
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        storage.BeforeMove = async path =>
+        {
+            if (!path.StartsWith("packs/", StringComparison.Ordinal)) return;
+            reached.TrySetResult();
+            await release.Task;
+        };
+
+        var cleanup = Task.Run(() => fixture.MaintainAsync(new MaintenanceRequest { Cleanup = true }));
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        // The same content gives the same pack under the same name.
+        var saving = Task.Run(() => fixture.SaveAsync(Files(1)));
+        await Task.Delay(300);
+        Assert.False(saving.IsCompleted);
+        release.SetResult();
+        Assert.True((await cleanup).RemovedPacks > 0);
+        var version = await saving.WaitAsync(TimeSpan.FromSeconds(30));
+        AssertSame(Files(1), await fixture.ReadAsync(version.Id));
+        Assert.Equal(0, (await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedPacks);
+    }
+
+    [Fact]
+    public async Task Cleanup_leaves_the_blocks_of_a_backup_alone_that_has_been_running_for_months()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        await using var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/slow", RunId = "run" }, default);
+        var chunk = ChunkCodec.Encode(ChunkKind.Data, RepositoryFixture.Random(500_000, 77));
+        await session.PutAsync([chunk], default);
+        await session.FlushAsync(default);
+        for (var month = 0; month < 5; month++)
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(30));
+            Assert.Equal(0, (await fixture.MaintainAsync(new MaintenanceRequest { Cleanup = true })).RemovedPacks);
+        }
+        Assert.False(Assert.Single(await session.MissingAsync([chunk.Id], default)));
+    }
+
     private static async Task WaitAsync(Func<bool> condition)
     {
         for (var attempt = 0; attempt < 200 && !condition(); attempt++) await Task.Delay(25);
