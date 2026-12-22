@@ -26,6 +26,16 @@ public static class RunFormat
         _ => $"{Math.Max(0, value)} B",
     };
 
+    /// <summary>As a Mac and the label of a disk count it: 1000 GB are 1 TB.</summary>
+    public static string DecimalBytes(long value) => value switch
+    {
+        >= 1_000_000_000_000 => $"{Number(value / 1e12, 2)} TB",
+        >= 1_000_000_000 => $"{Number(value / 1e9, 1)} GB",
+        >= 1_000_000 => $"{Number(value / 1e6, 0)} MB",
+        > 0 => "unter 1 MB",
+        _ => "0 GB",
+    };
+
     public static string Speed(long bytesPerSecond) => bytesPerSecond switch
     {
         <= 0 => "—",

@@ -2,6 +2,7 @@ using System.Text.Json;
 using MatBu.Controls;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.TimeMachine;
 
 namespace MatBu.Logic;
 
@@ -17,7 +18,8 @@ public sealed record BackupTaskRow(
     string TargetInstanceName,
     IReadOnlyList<JobLabel> Labels,
     BackupStorageMetrics Storage,
-    long? LatestVersionId)
+    long? LatestVersionId,
+    string? WaitsForMac = null)
 {
     public string ScheduleText => BackupSchedule.Normalize(Task.Schedule);
 
@@ -184,7 +186,8 @@ public static class BackupTaskLogic
                     .OrderBy(label => label.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList(),
                 BackupStorageMetricsCalculator.Calculate(data, task.Id, task.Token),
-                latestVersions.TryGetValue(task.Id, out var versionId) ? versionId : null))
+                latestVersions.TryGetValue(task.Id, out var versionId) ? versionId : null,
+                task.State == PlannedState ? TimeMachineRules.FindWriter(data, task, Biz.Now)?.Name : null))
             .ToList();
 
         return new PagedList<BackupTaskRow>

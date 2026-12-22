@@ -12,10 +12,25 @@ services:
       # Soll Proxmox VE hierher sichern (Seite „Repository“ eines Ziels → Zugang für Proxmox), diese Zeile einschalten. Aus ist sie, weil ein
       # Proxmox Backup Server oder ein zweites MatBu auf demselben Rechner denselben Port belegt und MatBu dann gar nicht startet.
       # - "8007:8007"
+      # Sollen Macs mit Time Machine hierher sichern (Seite „Time Machine“ eines Ziels), diese Zeile einschalten. Gibt der Rechner selbst Ordner
+      # im Netz frei (NAS, Windows), ist 445 belegt: dann auf der Seite einen anderen Port einstellen und ihn hier zweimal eintragen.
+      # - "445:445"
     volumes:
       - web-data:/data
       # Docker-Volumes dieses Hosts sichern (und Container für konsistente Backups pausieren).
       - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # Damit Macs den Time-Machine-Server von selbst finden, zusätzlich diesen kleinen Dienst einschalten. Er braucht das Netz des Rechners; über
+  # die Adresse geht es auch ohne ihn.
+  # announce:
+  #   image: ghcr.io/real-ttx/matbu:latest
+  #   restart: unless-stopped
+  #   network_mode: host
+  #   command: ["time-machine-announce"]
+  #   healthcheck:
+  #     disable: true
+  #   volumes:
+  #     - web-data:/data:ro
 
 volumes:
   web-data:

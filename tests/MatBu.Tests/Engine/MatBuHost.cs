@@ -1,6 +1,8 @@
 using MatBu.Data;
 using MatBu.Services;
 using MatBu.Services.Repository;
+using MatBu.Services.TimeMachine;
+using MatBu.Tests.TimeMachine;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -37,6 +39,9 @@ internal static class MatBuHost
             services.AddSingleton<IHttpClientFactory>(new Clients(network ?? new SocketsHttpHandler()));
             services.AddSingleton<IHostApplicationLifetime, Lifetime>();
             services.AddRepositories(dataPath, proxmoxPort: 0);
+            // Neither a real Samba nor the users of this computer.
+            services.AddSingleton<ISambaServer, FakeSamba>();
+            services.AddSingleton(new SambaFiles(Path.Combine(dataPath, "samba"), Path.Combine(dataPath, "samba-state"), Path.Combine(dataPath, "users")));
             services.AddSingleton<SecondaryRepositoryWorker>();
             foreach (var type in ServiceTypes) services.AddSingleton(type);
             var provider = services.BuildServiceProvider();

@@ -31,9 +31,10 @@ LABEL org.opencontainers.image.title="MatBu" \
       org.opencontainers.image.description="Backup & Sync für Dateien, SMB-Freigaben, Docker-Volumes und Proxmox – mit Secondary-Instanzen hinter der Firewall" \
       org.opencontainers.image.source="https://github.com/Real-TTX/MatBu"
 
-# curl for the health check, smbclient for SMB sources and targets.
+# curl for the health check, smbclient for SMB sources and targets, samba for the Macs that back up with Time Machine and avahi to make that known in the network
+# (both run only when there is an access for a Mac).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl smbclient \
+    && apt-get install -y --no-install-recommends curl smbclient samba samba-vfs-modules avahi-daemon \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -41,8 +42,8 @@ COPY --from=build /app/publish .
 
 ENV ASPNETCORE_URLS=http://+:9293 \
     MATBU_DATA_PATH=/data
-# 8007: the receiver for Proxmox VE, open only while there is an access for it.
-EXPOSE 9293 8007
+# 8007: the receiver for Proxmox VE, 445: the server for Time Machine; each is open only while there is an access for it.
+EXPOSE 9293 8007 445
 
 # Everything MatBu keeps lives in /data: the database, the keys, the settings, the transfer cache.
 VOLUME ["/data"]

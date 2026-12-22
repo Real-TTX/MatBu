@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBu.Models;
 using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.TimeMachine;
 using MatBu.Services.Repository;
 
 namespace MatBu.Services;
@@ -32,6 +33,7 @@ public sealed partial class SecondaryConnectionWorker(
     RestoreRunner restores,
     ProxmoxService proxmox,
     ProxmoxReceiverHost receiver,
+    TimeMachineHost timeMachine,
     ILogger<SecondaryConnectionWorker> logger,
     TransferSettingsStore? transferSettings = null) : BackgroundService
 {
@@ -373,6 +375,9 @@ public sealed partial class SecondaryConnectionWorker(
                     break;
                 case SecondaryCommandKind.ConfigureProxmoxReceiver:
                     await CompleteAsync(client, command.Id, true, await ConfigureReceiverAsync(command, cancellationToken), "", cancellationToken);
+                    break;
+                case SecondaryCommandKind.ConfigureTimeMachine:
+                    await CompleteAsync(client, command.Id, true, await ConfigureTimeMachineAsync(command, cancellationToken), "", cancellationToken);
                     break;
                 case SecondaryCommandKind.RestoreRepositorySnapshot:
                     await CompleteAsync(client, command.Id, true, await RestoreSnapshotAsync(client, command, cancellationToken), "", cancellationToken);

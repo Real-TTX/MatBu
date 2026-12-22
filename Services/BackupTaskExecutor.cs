@@ -4,6 +4,7 @@ using MatBu.Logic;
 using MatBu.Models;
 using MatBu.Services.ProxmoxReceiver;
 using MatBu.Services.Repository;
+using MatBu.Services.TimeMachine;
 
 namespace MatBu.Services;
 
@@ -82,6 +83,7 @@ public sealed partial class BackupTaskExecutor(
             sourceInstance.Name,
             source.Location);
         MarkTask(task.Id, "Läuft");
+        var begin = DateTimeOffset.UtcNow;
 
         try
         {
@@ -248,6 +250,15 @@ public sealed partial class BackupTaskExecutor(
                 currentJob.TotalBytes);
             logger.LogWarning(ex, "Task {TaskId} ({TaskName}) failed; retry will use the retained checkpoint", task.Id, task.Name);
         }
+        finally { WarnAboutMacs(task, job.Id, sourceInstance, source, begin); }
+    }
+
+    /// <summary>The disk image of a Mac that was written to while it was read may be of no use; the version of the next run is.</summary>
+    private void WarnAboutMacs(BackupTask task, long jobId, MatBuInstance sourceInstance, BackupObject source, DateTimeOffset begin)
+    {
+        var names = store.Query(data => TimeMachineRules.AccessesIn(data, task).Where(item => item.LastWriteDate > begin).Select(item => item.Name).ToList());
+        if (names.Count == 0 || ReadJob(jobId).State != "Completed") return;
+        AppendStep(jobId, "Hinweis", "Warning", $"Während dieses Laufs hat ein Mac sein Time-Machine-Backup geschrieben ({string.Join(", ", names)}). Diese Version davon ist vielleicht nicht brauchbar.", sourceInstance.Name, source.Location);
     }
 
     private async Task ExecuteProxmoxNativeAsync(

@@ -1,5 +1,6 @@
 using MatBu.Data;
 using MatBu.Models;
+using MatBu.Services.TimeMachine;
 
 namespace MatBu.Services;
 
@@ -15,6 +16,9 @@ public sealed class DockerVolumeBackupWorker(
     IHostEnvironment environment,
     ILogger<DockerVolumeBackupWorker> logger) : BackgroundService
 {
+    /// <summary>Since when a job waits for a Mac that is writing into its source.</summary>
+    private readonly Dictionary<long, DateTimeOffset> _waitingForMac = [];
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (MatBuRole.IsSecondary)
@@ -62,8 +66,22 @@ public sealed class DockerVolumeBackupWorker(
         await Task.WhenAll(running.Values.Select(item => item.Work));
     }
 
-    private List<(BackupTask Task, JobRoute Route)> PlannedJobs() => store.Query(data => data.Tasks.Where(task => task.State == "Geplant").ToList().Select(task =>
-        (task, new JobRoute(task.Method == BackupMethod.Deduplicated, InstanceOf(data, task.SourceId), InstanceOf(data, task.TargetId)))).ToList());
+    /// <summary>What may start now. A job whose source a Mac is backing up to at the moment stays planned, and keeps nobody else waiting.</summary>
+    internal List<(BackupTask Task, JobRoute Route)> PlannedJobs()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var planned = store.Query(data => data.Tasks.Where(task => task.State == "Geplant").ToList().Select(task =>
+            (Task: task, Route: new JobRoute(task.Method == BackupMethod.Deduplicated, InstanceOf(data, task.SourceId), InstanceOf(data, task.TargetId)), Writer: TimeMachineRules.FindWriter(data, task, now)?.Name)).ToList());
+        foreach (var id in _waitingForMac.Keys.Where(id => planned.All(item => item.Task.Id != id || item.Writer is null)).ToList()) _waitingForMac.Remove(id);
+        return [.. planned.Where(item => MayStart(item.Task, item.Writer, now)).Select(item => (item.Task, item.Route))];
+    }
+
+    private bool MayStart(BackupTask task, string? writer, DateTimeOffset now)
+    {
+        if (writer is null) return true;
+        if (_waitingForMac.TryAdd(task.Id, now)) logger.LogInformation("Task {TaskId} ({TaskName}) waits until the backup of Mac {Access} is through", task.Id, task.Name, writer);
+        return now - _waitingForMac[task.Id] >= TimeMachineRules.LongestWait;
+    }
 
     private static long InstanceOf(AppData data, long objectId) => data.Objects.FirstOrDefault(item => item.Id == objectId)?.InstanceId ?? 0;
 

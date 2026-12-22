@@ -8,6 +8,7 @@ using MatBu.Platform;
 using MatBu.Services;
 using MatBu.Services.ProxmoxReceiver;
 using MatBu.Services.Repository;
+using MatBu.Services.TimeMachine;
 using MatPlatform;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -24,6 +25,19 @@ if (args is [RepositoryCommandLine.Command, .. var command])
         stop.Cancel();
     };
     Environment.ExitCode = RepositoryCommandLine.RunAsync(command, Console.Out, Console.Error, stop.Token).GetAwaiter().GetResult();
+    return;
+}
+
+// "time-machine-announce": makes the Time Machine server known in the network, in a container of its own (docker-compose.yml).
+if (args is [TimeMachineAnnouncer.Command])
+{
+    using var stop = new CancellationTokenSource();
+    using var ended = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, signal =>
+    {
+        signal.Cancel = true;
+        stop.Cancel();
+    });
+    Environment.ExitCode = TimeMachineAnnouncer.RunAsync(Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? "/data", Console.Out, stop.Token).GetAwaiter().GetResult();
     return;
 }
 
@@ -87,6 +101,8 @@ builder.Services.AddHostedService(provider => provider.GetRequiredService<Reposi
 builder.Services.AddHostedService<SecondaryRepositoryWorker>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<ProxmoxReceiverHost>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<ProxmoxAccessWorker>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<TimeMachineHost>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<TimeMachineAccessWorker>());
 builder.Services.AddSingleton<BackupTaskExecutor>();
 builder.Services.AddSingleton<DockerConsistencyService>();
 builder.Services.AddHostedService<ConsistencyRecoveryWorker>();

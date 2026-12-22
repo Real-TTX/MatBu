@@ -2,6 +2,7 @@ using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.TimeMachine;
 using MatBu.Services.Repository;
 using Microsoft.AspNetCore.Mvc;
 
@@ -85,6 +86,14 @@ public static class GatewayApi
             // A Secondary speaks only for the repositories that lie at it.
             var isItsOwn = store.Query(data => data.ProxmoxAccesses.Any(access => access.Name == report.Datastore && data.Objects.Any(item => item.Id == access.ObjectId && item.InstanceId == instance.Id)));
             if (isItsOwn) runs.Record(report);
+            return Results.NoContent();
+        });
+        app.MapPost("/api/secondary/time-machine-report", async (HttpContext context, SecondaryCommandService commands, PersistentStore store, CancellationToken cancellationToken) =>
+        {
+            if (commands.FindInstance(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is not { } instance) return Results.Unauthorized();
+            using var body = new MemoryStream();
+            await context.Request.Body.CopyToAsync(body, cancellationToken);
+            TimeMachineRules.Record(store, instance.Id, RepositoryJson.FromBytes<TimeMachineState>(body.ToArray()));
             return Results.NoContent();
         });
         // The data of a transfer are only for the Secondaries that have a command for it.

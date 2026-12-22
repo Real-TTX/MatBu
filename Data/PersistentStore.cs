@@ -20,6 +20,7 @@ public sealed class PersistentStore
     private readonly IDataProtector _credentialProtector;
     private readonly IDataProtector _instanceTokenProtector;
     private readonly IDataProtector _secondaryCommandProtector;
+    private readonly IDataProtector _timeMachineProtector;
 
     public PersistentStore(IHostEnvironment environment)
     {
@@ -34,6 +35,7 @@ public sealed class PersistentStore
         _credentialProtector = _dataProtectionProvider.CreateProtector("MatBu.SmbCredential.v1");
         _instanceTokenProtector = _dataProtectionProvider.CreateProtector("MatBu.InstanceToken.v1");
         _secondaryCommandProtector = _dataProtectionProvider.CreateProtector("MatBu.SecondaryCommand.v1");
+        _timeMachineProtector = _dataProtectionProvider.CreateProtector("MatBu.TimeMachineAccess.v1");
         _connectionString = $"Data Source={Path.Combine(directory, "matbu.db")};Default Timeout=30";
         var builder = new DbContextOptionsBuilder<MatBuDbContext>().UseSqlite(_connectionString);
         _options = builder.Options;
@@ -169,6 +171,10 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_Repository_ObjectId ON Repository (ObjectId)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS ProxmoxAccess (Id INTEGER NOT NULL CONSTRAINT PK_ProxmoxAccess PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Name TEXT NOT NULL, TokenId TEXT NOT NULL, SecretHash TEXT NOT NULL, Enabled INTEGER NOT NULL, Retention TEXT NOT NULL, KeepAtLeast INTEGER NOT NULL, CopyTargetId INTEGER NOT NULL, CopyRetention TEXT NOT NULL, ReceiverPort INTEGER NOT NULL, ReceiverFingerprint TEXT NOT NULL, ReceiverMessage TEXT NOT NULL, ReceiverDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_ProxmoxAccess_Name ON ProxmoxAccess (Name)");
+        // Time Machine (22.12.2026).
+        AddColumn(db, "MatBuInstance", "TimeMachinePort INTEGER NOT NULL DEFAULT 445");
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TimeMachineAccess (Id INTEGER NOT NULL CONSTRAINT PK_TimeMachineAccess PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Name TEXT NOT NULL, ProtectedHash TEXT NOT NULL, Enabled INTEGER NOT NULL, LimitBytes INTEGER NOT NULL, HasFolder INTEGER NOT NULL, UsedBytes INTEGER NOT NULL, DiskFreeBytes INTEGER NOT NULL, DiskTotalBytes INTEGER NOT NULL, LastBackupDate TEXT NULL, LastWriteDate TEXT NULL, IsConnected INTEGER NOT NULL, IsReady INTEGER NOT NULL, ServerMessage TEXT NOT NULL, ServerDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TimeMachineAccess_Name ON TimeMachineAccess (Name)");
         if (!db.Users.Any()) ImportOrSeed(db);
         if (!db.Instances.Any())
         {
@@ -231,7 +237,8 @@ public sealed class PersistentStore
                 TransferChunks = tables.Load<TransferChunk>(),
                 NotificationDeliveries = tables.Load<NotificationDelivery>(),
                 Repositories = tables.Load<RepositoryRecord>(),
-                ProxmoxAccesses = tables.Load<ProxmoxAccess>()
+                ProxmoxAccesses = tables.Load<ProxmoxAccess>(),
+                TimeMachineAccesses = tables.Load<TimeMachineAccess>()
             };
         }
     }
@@ -285,7 +292,8 @@ public sealed class PersistentStore
                 JobLabels = db.JobLabels.AsNoTracking().ToList(),
                 BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList(),
                 Repositories = db.Repositories.AsNoTracking().ToList(),
-                ProxmoxAccesses = db.ProxmoxAccesses.AsNoTracking().ToList()
+                ProxmoxAccesses = db.ProxmoxAccesses.AsNoTracking().ToList(),
+                TimeMachineAccesses = db.TimeMachineAccesses.AsNoTracking().ToList()
             };
         }
     }
@@ -610,6 +618,15 @@ public sealed class PersistentStore
         const string prefix = "protected:v1:";
         if (!value.StartsWith(prefix, StringComparison.Ordinal)) return value;
         return _secondaryCommandProtector.Unprotect(value[prefix.Length..]);
+    }
+
+    public string ProtectTimeMachineHash(string hash) => _timeMachineProtector.Protect(hash);
+
+    /// <summary>Null when the keys of this MatBu are not the ones it was written with (a database that was moved without them).</summary>
+    public string? UnprotectTimeMachineHash(string value)
+    {
+        try { return _timeMachineProtector.Unprotect(value); }
+        catch (CryptographicException) { return null; }
     }
 
     public void SetInstanceToken(AppData data, long instanceId, string token)

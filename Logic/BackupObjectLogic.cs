@@ -109,6 +109,9 @@ public static class BackupObjectLogic
                 break;
         }
 
+        if (existing is not null && !TimeMachineLogic.CanServe(new BackupObject { Kind = input.Kind, Direction = direction }) && data.TimeMachineAccesses.Any(item => item.ObjectId == existing.Id))
+            throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur in einen lokalen Ordner als Ziel. Bitte zuerst die Zugänge löschen.", "Input.Kind");
+
         var secret = !string.IsNullOrEmpty(input.Password) ? input.Password : keepsStoredSecret ? stored!.Value.Password : null;
         var savedId = id ?? 0;
         biz.Store.Update(current =>
@@ -152,6 +155,8 @@ public static class BackupObjectLogic
         if (usedBy > 0) throw new BizException($"Das Object wird noch von {usedBy} Job(s) verwendet und kann deshalb nicht gelöscht werden.");
         var accesses = data.ProxmoxAccesses.Count(item => item.ObjectId == id || item.CopyTargetId == id);
         if (accesses > 0) throw new BizException($"Das Object wird noch von {accesses} Proxmox-Zugang/Zugängen verwendet und kann deshalb nicht gelöscht werden.");
+        var macs = data.TimeMachineAccesses.Count(item => item.ObjectId == id);
+        if (macs > 0) throw new BizException($"Hierher sichern Macs mit Time Machine ({macs} Zugang/Zugänge). Bitte zuerst die Zugänge löschen.");
         biz.Store.Update(current =>
         {
             current.Objects.RemoveAll(item => item.Id == id);

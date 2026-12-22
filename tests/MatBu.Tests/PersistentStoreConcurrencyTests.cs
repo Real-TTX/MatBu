@@ -200,7 +200,7 @@ public sealed class PersistentStoreConcurrencyTests
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
-                command.CommandText = "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; DROP TABLE Repository; DROP TABLE ProxmoxAccess;";
+                command.CommandText = "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; ALTER TABLE MatBuInstance DROP COLUMN TimeMachinePort; DROP TABLE Repository; DROP TABLE ProxmoxAccess; DROP TABLE TimeMachineAccess;";
                 command.ExecuteNonQuery();
             }
             SqliteConnection.ClearAllPools();
@@ -212,6 +212,8 @@ public sealed class PersistentStoreConcurrencyTests
                 Assert.Equal((1, false, BackupMethod.ReverseIncremental), (task.KeepAtLeast, task.RetentionHold, task.Method));
                 Assert.Empty(data.Repositories);
                 Assert.Empty(data.ProxmoxAccesses);
+                Assert.Empty(data.TimeMachineAccesses);
+                Assert.All(data.Instances, item => Assert.Equal(445, item.TimeMachinePort));
                 Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(file)!, "db-backups"), "*.db"));
             }
         }

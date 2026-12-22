@@ -116,7 +116,8 @@ public static class InstanceLogic
         try
         {
             var receivesProxmox = biz.Store.Query(data => data.ProxmoxAccesses.Any(access => data.Objects.Any(item => item.Id == access.ObjectId && item.InstanceId == id)));
-            return new SecondarySetup(instance, SecondaryComposeGenerator.Generate(instance.Endpoint, token, MatBuVersion.Channel, receivesProxmox), null);
+            var servesMacs = biz.Store.Query(data => data.TimeMachineAccesses.Any(access => data.Objects.Any(item => item.Id == access.ObjectId && item.InstanceId == id)));
+            return new SecondarySetup(instance, SecondaryComposeGenerator.Generate(instance.Endpoint, token, MatBuVersion.Channel, receivesProxmox, servesMacs ? instance.TimeMachinePort : null), null);
         }
         catch (ArgumentException exception)
         {

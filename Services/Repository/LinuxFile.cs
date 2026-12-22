@@ -65,6 +65,20 @@ public static class LinuxFile
         static long ReadTime(ReadOnlySpan<byte> time) => FileTimes.FromSeconds(BinaryPrimitives.ReadInt64LittleEndian(time), BinaryPrimitives.ReadUInt32LittleEndian(time[8..]));
     }
 
+    /// <summary>What an entry takes of the disk (holes in a file take nothing) and when it was written last, in nanoseconds since 1970; null when it is gone.</summary>
+    public static (int Type, long AllocatedBytes, long Modified)? GetUsage(string path)
+    {
+        var buffer = new byte[256];
+        if (StatX(CurrentFolder, path, DoNotFollow, BasicStatus, buffer) != 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            return error is NotFound or NotAFolder ? null : throw Failure(path, error);
+        }
+        var status = buffer.AsSpan();
+        return (BinaryPrimitives.ReadUInt16LittleEndian(status[28..]) & LinuxFileStatus.TypeMask, BinaryPrimitives.ReadInt64LittleEndian(status[48..]) * 512,
+            FileTimes.FromSeconds(BinaryPrimitives.ReadInt64LittleEndian(status[112..]), BinaryPrimitives.ReadUInt32LittleEndian(status[120..])));
+    }
+
     /// <summary>Opens a regular file. A link or a pipe that has taken its place meanwhile is neither followed nor waited for.</summary>
     public static SafeFileHandle OpenForReading(string path)
     {

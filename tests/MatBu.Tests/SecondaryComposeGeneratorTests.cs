@@ -30,6 +30,16 @@ public sealed class SecondaryComposeGeneratorTests
     }
 
     [Fact]
+    public void MacsReachASecondaryThroughItsPortAndFindItThroughAServiceBesideIt()
+    {
+        var compose = SecondaryComposeGenerator.Generate("https://backup.example.de", "token", "nightly", receivesProxmox: true, timeMachinePort: 1445).ReplaceLineEndings("\n");
+
+        Assert.Contains("    ports:\n      # Hierher sichert Proxmox.\n      - \"8007:8007\"\n      # Hierher sichern Macs mit Time Machine.\n      - \"1445:1445\"\n    environment:\n", compose);
+        Assert.Contains("\n  announce:\n    image: ghcr.io/real-ttx/matbu:nightly\n    pull_policy: always\n    restart: unless-stopped\n    network_mode: host\n    command: [\"time-machine-announce\"]\n    healthcheck:\n      disable: true\n    volumes:\n      - matbu-remote-data:/data:ro\n\nvolumes:\n  matbu-remote-data:", compose);
+        Assert.DoesNotContain("announce", SecondaryComposeGenerator.Generate("https://backup.example.de", "token"));
+    }
+
+    [Fact]
     public void TheSecondaryRunsTheChannelOfItsPrimary()
     {
         Assert.Contains("image: ghcr.io/real-ttx/matbu:nightly", SecondaryComposeGenerator.Generate("https://backup.example.de", "token", "nightly"));

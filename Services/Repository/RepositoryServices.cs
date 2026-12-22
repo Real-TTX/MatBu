@@ -1,6 +1,7 @@
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.TimeMachine;
 
 namespace MatBu.Services.Repository;
 
@@ -25,6 +26,7 @@ public static class RepositoryServices
         services.AddSingleton<ReceiverReports>();
         services.AddSingleton(provider => new ProxmoxReceiverHost(provider.GetRequiredService<RepositoryHost>(), provider.GetRequiredService<PersistentStore>(), provider.GetRequiredService<ReceiverReports>(), provider.GetRequiredService<ILoggerFactory>(), dataPath, NameOf(provider.GetRequiredService<PersistentStore>())) { Port = proxmoxPort });
         services.AddSingleton<ProxmoxAccessWorker>();
+        services.AddTimeMachine(dataPath);
         return services;
     }
 

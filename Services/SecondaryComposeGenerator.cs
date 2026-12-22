@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.TimeMachine;
 
 namespace MatBu.Services;
 
@@ -16,9 +17,10 @@ public static class SecondaryComposeGenerator
     /// as its Primary (<c>:nightly</c> for a nightly Primary, else <c>:latest</c>), so both speak the same protocol. The volume keeps its
     /// first name: renaming it would leave the data of an existing Secondary behind when its compose is downloaded again.
     /// <paramref name="receivesProxmox"/>: a Proxmox VE backs up to a repository of this Secondary, so the port of the receiver is opened (only then: it may
-    /// be taken by a Proxmox Backup Server on the same host).
+    /// be taken by a Proxmox Backup Server on the same host). <paramref name="timeMachinePort"/>: Macs back up to a target of this Secondary, so that port is opened
+    /// and a small service beside it makes the server known in the network there.
     /// </summary>
-    public static string Generate(string primaryEndpoint, string instanceToken, string channel = "release", bool receivesProxmox = false)
+    public static string Generate(string primaryEndpoint, string instanceToken, string channel = "release", bool receivesProxmox = false, int? timeMachinePort = null)
     {
         var endpoint = primaryEndpoint.Trim().TrimEnd('/');
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
@@ -30,7 +32,25 @@ public static class SecondaryComposeGenerator
         var yamlEndpoint = JsonSerializer.Serialize(endpoint);
         var yamlToken = JsonSerializer.Serialize(instanceToken);
         var tag = string.Equals(channel, "nightly", StringComparison.OrdinalIgnoreCase) ? "nightly" : "latest";
-        var ports = receivesProxmox ? $"    ports:\n      # Hierher sichert Proxmox.\n      - \"{ProxmoxReceiverOptions.DefaultPort}:{ProxmoxReceiverOptions.DefaultPort}\"\n" : "";
+        var ports = "";
+        if (receivesProxmox) ports += $"      # Hierher sichert Proxmox.\n      - \"{ProxmoxReceiverOptions.DefaultPort}:{ProxmoxReceiverOptions.DefaultPort}\"\n";
+        if (timeMachinePort is { } port) ports += $"      # Hierher sichern Macs mit Time Machine.\n      - \"{port}:{port}\"\n";
+        if (ports.Length > 0) ports = "    ports:\n" + ports;
+        var announcer = timeMachinePort is null ? "" : $"""
+
+              # Macht den Time-Machine-Server im Netz bekannt, damit Macs ihn von selbst finden.
+              announce:
+                image: ghcr.io/real-ttx/matbu:{tag}
+                pull_policy: always
+                restart: unless-stopped
+                network_mode: host
+                command: ["{TimeMachineAnnouncer.Command}"]
+                healthcheck:
+                  disable: true
+                volumes:
+                  - matbu-remote-data:/data:ro
+
+            """.ReplaceLineEndings("\n");
         return $$"""
             name: matbu-remote-secondary
 
@@ -49,7 +69,7 @@ public static class SecondaryComposeGenerator
                 volumes:
                   - matbu-remote-data:/data
                   - /var/run/docker.sock:/var/run/docker.sock:ro
-
+            {{announcer}}
             volumes:
               matbu-remote-data:
             """;

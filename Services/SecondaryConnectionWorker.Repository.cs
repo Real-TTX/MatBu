@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using MatBu.Models;
 using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.TimeMachine;
 using MatBu.Services.Repository;
 
 namespace MatBu.Services;
@@ -83,6 +84,9 @@ public sealed partial class SecondaryConnectionWorker
 
     private async Task<string> ConfigureReceiverAsync(SecondaryCommandEnvelope command, CancellationToken cancellationToken) => Encoding.UTF8.GetString(RepositoryJson.ToBytes(
         await receiver.ApplyAsync(RepositoryJson.FromBytes<ReceiverSettings>(Encoding.UTF8.GetBytes(command.PayloadJson)), cancellationToken)));
+
+    private async Task<string> ConfigureTimeMachineAsync(SecondaryCommandEnvelope command, CancellationToken cancellationToken) => Encoding.UTF8.GetString(RepositoryJson.ToBytes(
+        await timeMachine.ApplyAsync(RepositoryJson.FromBytes<TimeMachineSettings>(Encoding.UTF8.GetBytes(command.PayloadJson)), cancellationToken)));
 
     /// <summary>
     /// The session belongs to the Primary, which closes it when the command is done. Closing it here would end it as well when this MatBu is only restarted, and the

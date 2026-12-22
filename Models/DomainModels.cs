@@ -26,7 +26,8 @@ public enum SecondaryCommandKind
     CreateRepositorySnapshot,
     RestoreRepositorySnapshot,
     ConfigureProxmoxReceiver,
-    TriggerProxmoxBackup
+    TriggerProxmoxBackup,
+    ConfigureTimeMachine
 }
 public enum BackupMethod { Full, ForwardIncremental, Differential, ReverseIncremental, ProxmoxNative, Deduplicated }
 public enum BackupCompression { None, Fast, Balanced, Maximum }
@@ -69,6 +70,8 @@ public sealed class MatBuInstance : AuditedEntity
     /// <summary>What a Secondary said about itself at its last poll; empty for one that is older than this information.</summary>
     public string Version { get; set; } = "";
     public string Capabilities { get; set; } = "";
+    /// <summary>The port of its Time Machine server. A NAS needs 445 for itself.</summary>
+    public int TimeMachinePort { get; set; } = 445;
 }
 
 public sealed class SmbCredential : AuditedEntity
@@ -313,6 +316,7 @@ public sealed class AppData
     private List<NotificationDelivery>? _notificationDeliveries;
     private List<RepositoryRecord>? _repositories;
     private List<ProxmoxAccess>? _proxmoxAccesses;
+    private List<TimeMachineAccess>? _timeMachineAccesses;
 
     public AppData() { }
     internal AppData(Data.IAppTables tables) => _tables = tables;
@@ -336,6 +340,7 @@ public sealed class AppData
     public List<NotificationDelivery> NotificationDeliveries { get => Get(ref _notificationDeliveries); set => Set(ref _notificationDeliveries, value); }
     public List<RepositoryRecord> Repositories { get => Get(ref _repositories); set => Set(ref _repositories, value); }
     public List<ProxmoxAccess> ProxmoxAccesses { get => Get(ref _proxmoxAccesses); set => Set(ref _proxmoxAccesses, value); }
+    public List<TimeMachineAccess> TimeMachineAccesses { get => Get(ref _timeMachineAccesses); set => Set(ref _timeMachineAccesses, value); }
 
     private List<T> Get<T>(ref List<T>? list) where T : class => list ??= _tables?.Load<T>() ?? [];
 
@@ -398,4 +403,31 @@ public sealed class ProxmoxAccess : AuditedEntity
     public DateTimeOffset? ReceiverDate { get; set; }
     public long CopyTargetId { get; set; }
     public string CopyRetention { get; set; } = "";
+}
+
+/// <summary>
+/// One Mac (or one person) that backs up with Time Machine into a folder of a target: a name to sign in with, a password and the space it gets to see.
+/// </summary>
+public sealed class TimeMachineAccess : AuditedEntity
+{
+    /// <summary>The target object, a local folder, below which its folder lies.</summary>
+    public long ObjectId { get; set; }
+    /// <summary>What the person enters on the Mac; also the name of the folder.</summary>
+    public string Name { get; set; } = "";
+    /// <summary>The NT hash of the password, encrypted: whoever has the hash gets in as with the password. The password itself is shown once and not kept.</summary>
+    public string ProtectedHash { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+    public long LimitBytes { get; set; }
+    /// <summary>The folder has been there once. When it is missing later the disk is not mounted, and nothing new is begun in its place.</summary>
+    public bool HasFolder { get; set; }
+    /// <summary>What the server said last (<see cref="ServerDate"/>): the space, the Mac, and why the access does not work ("" = it does).</summary>
+    public long UsedBytes { get; set; }
+    public long DiskFreeBytes { get; set; }
+    public long DiskTotalBytes { get; set; }
+    public DateTimeOffset? LastBackupDate { get; set; }
+    public DateTimeOffset? LastWriteDate { get; set; }
+    public bool IsConnected { get; set; }
+    public bool IsReady { get; set; }
+    public string ServerMessage { get; set; } = "";
+    public DateTimeOffset? ServerDate { get; set; }
 }

@@ -3,6 +3,7 @@ using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.ProxmoxReceiver;
 using MatBu.Services.Repository;
+using MatBu.Services.TimeMachine;
 using MatBu.Tests.Platform;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,7 +17,7 @@ internal sealed class SecondaryRig : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "matbu-pair-" + Guid.NewGuid().ToString("N"));
     private readonly MatBuFactory _primary = new();
     private readonly ServiceProvider _secondary;
-    private bool _hasReceivers;
+    private bool _hasReceivers, _servesMacs;
 
     /// <param name="source">Null: a folder of the Secondary.</param>
     /// <param name="target">Null: a folder.</param>
@@ -85,6 +86,16 @@ internal sealed class SecondaryRig : IDisposable
         _hasReceivers = true;
     }
 
+    /// <summary>The Time Machine server of the Secondary, with a stand-in for Samba, and what brings the accesses to it.</summary>
+    public async Task StartTimeMachineAsync()
+    {
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", null);
+        await OnPrimary<TimeMachineAccessWorker>().StartAsync(CancellationToken.None);
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
+        await OnSecondary<TimeMachineHost>().StartAsync(CancellationToken.None);
+        _servesMacs = true;
+    }
+
     public async Task<TransferJob> RunAsync()
     {
         await OnPrimary<BackupTaskExecutor>().ExecuteAsync(Task, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
@@ -107,6 +118,11 @@ internal sealed class SecondaryRig : IDisposable
                 OnPrimary<ProxmoxAccessWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
                 OnPrimary<ProxmoxReceiverHost>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
                 OnSecondary<ProxmoxReceiverHost>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+            }
+            if (_servesMacs)
+            {
+                OnPrimary<TimeMachineAccessWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
+                OnSecondary<TimeMachineHost>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
             }
             OnSecondary<SecondaryConnectionWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
             OnSecondary<SecondaryRepositoryWorker>().StopAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds(10));
