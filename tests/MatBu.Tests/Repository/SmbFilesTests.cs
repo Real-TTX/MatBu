@@ -2,6 +2,8 @@ using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.Repository;
 using Microsoft.Extensions.Logging.Abstractions;
+using SMBLibrary;
+using SMBLibrary.Client;
 
 namespace MatBu.Tests.Repository;
 
@@ -172,6 +174,44 @@ public sealed class SmbFilesTests
         share.Fault = (name, _) => name == "list" && share.Count("list") > 1 ? SmbFault.RequestLost : SmbFault.None;
         var second = await SaveAsync(repository, share, source, "lauf-2");
         Assert.Equal((2, 1), (second.Snapshot.Stats.Files, second.WarningCount));
+    }
+
+    [Fact]
+    public async Task A_file_a_program_keeps_open_at_a_Windows_server_is_saved_as_it_is()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var fixture = await BackupFixture.CreateAsync();
+        share.Memory.ListsWhatWasClosed = true;
+        var source = share.Location + @"\Quelle";
+        await WriteAsync(share, source, "brief.txt", "x"u8.ToArray(), Summer);
+        await WriteAsync(share, source, "dienst.log", "alt"u8.ToArray(), DateTime.UtcNow.AddDays(-20));
+        await SaveAsync(fixture.Repository, share, source, "lauf-1");
+
+        // It writes and writes, and never closes the file.
+        var program = share.Memory.Connect();
+        program.CreateFile(out var file, out _, Assert.Single(share.Memory.Files("dienst.log")), AccessMask.GENERIC_WRITE, 0, ShareAccess.Read, CreateDisposition.FILE_OPEN, 0, null);
+        Assert.Equal(NTStatus.STATUS_SUCCESS, program.WriteFile(out _, file, 3, " und neu"u8.ToArray()));
+        share.CountFromHere();
+        var second = await SaveAsync(fixture.Repository, share, source, "lauf-2");
+        Assert.Equal("alt und neu"u8.ToArray(), await fixture.ContentAsync(second.Snapshot.Id, "dienst.log"));
+        Assert.Equal(11, second.Snapshot.Stats.ReadBytes);
+
+        // Only the files of the last weeks are asked for one by one, and none of a server that lists them as they are.
+        share.CountFromHere();
+        Assert.Equal(0, (await SaveAsync(fixture.Repository, share, source, "lauf-3")).Snapshot.Stats.ReadBytes);
+        Assert.Equal(1, share.Count("info"));
+        share.Memory.ListsWhatWasClosed = false;
+        share.CountFromHere();
+        Assert.Equal(0, (await SaveAsync(fixture.Repository, share, source, "lauf-4")).Snapshot.Stats.ReadBytes);
+        Assert.Equal(0, share.Count("info"));
+    }
+
+    [Theory, Shares, RealShare]
+    public async Task A_Samba_server_is_recognized(bool isReal)
+    {
+        await using var share = new SmbTestShare(isReal);
+        await WriteAsync(share, share.Location, "a", [1]);
+        Assert.True(await share.Smb.IsSambaAsync(share.Location, share.Credential, default));
     }
 
     [Fact]

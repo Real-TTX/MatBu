@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Reflection;
 using MatBu.Services;
@@ -284,6 +285,7 @@ internal sealed class MemoryShare
         public DateTime Modified = DateTime.UtcNow;
         public DateTime Changed = DateTime.UtcNow;
         public SmbFileAttributes Attributes;
+        public (int Length, DateTime Modified, DateTime Changed) WhenClosed;
         public SmbFileAttributes AllAttributes => IsFolder ? Attributes | SmbFileAttributes.Directory : Attributes == 0 ? SmbFileAttributes.Archive : Attributes;
     }
 
@@ -293,6 +295,7 @@ internal sealed class MemoryShare
     {
         public required Node Node;
         public bool DeleteOnClose;
+        public bool HasWritten;
         public bool IsClosed;
     }
 
@@ -302,6 +305,8 @@ internal sealed class MemoryShare
     public bool RefusesFlush { get; set; }
     /// <summary>An older server that names neither file ids nor kinds of links.</summary>
     public bool KnowsOnlySimpleLists { get; set; }
+    /// <summary>As Windows does it: while a program has a file open, the folder shows it as it was before.</summary>
+    public bool ListsWhatWasClosed { get; set; }
     /// <summary>Changes the bytes on their way to the disk.</summary>
     public Action<string, byte[]>? Damage { get; set; }
     /// <summary>The disk cannot read this file any more.</summary>
@@ -362,6 +367,7 @@ internal sealed class MemoryShare
         {
             if (handle.IsClosed) return NTStatus.STATUS_FILE_CLOSED;
             handle.IsClosed = true;
+            if (handle.HasWritten) handle.Node.WhenClosed = (handle.Node.Length, handle.Node.Modified, handle.Node.Changed);
             _handles.Remove(handle);
             if (handle.DeleteOnClose && !handle.Node.IsDeleted)
             {
@@ -424,6 +430,7 @@ internal sealed class MemoryShare
                 var end = (int)offset + data.Length;
                 if (node.Content.Length < end) Array.Resize(ref node.Content, Math.Max(end, node.Content.Length * 2));
                 data.CopyTo(node.Content, offset);
+                ((Handle)handle).HasWritten = true;
                 node.Length = Math.Max(node.Length, end);
                 node.Modified = node.Changed = DateTime.UtcNow;
                 numberOfBytesWritten = data.Length;
@@ -453,9 +460,10 @@ internal sealed class MemoryShare
                 foreach (var (path, node) in share.In(share.PathOf(self)).Prepend(new("..", self)).Prepend(new(".", self)))
                 {
                     var name = path[(path.LastIndexOf('\\') + 1)..];
+                    var (length, modified, changed) = share.ListsWhatWasClosed && !node.IsFolder ? node.WhenClosed : (node.Length, node.Modified, node.Changed);
                     result.Add(hasIds
-                        ? new FileIdBothDirectoryInformation { FileName = name, EndOfFile = node.Length, FileAttributes = node.AllAttributes, LastWriteTime = node.Modified, ChangeTime = node.Changed, CreationTime = node.Created, FileId = (ulong)node.Id }
-                        : new FileDirectoryInformation { FileName = name, EndOfFile = node.Length, FileAttributes = node.AllAttributes, LastWriteTime = node.Modified, ChangeTime = node.Changed, CreationTime = node.Created });
+                        ? new FileIdBothDirectoryInformation { FileName = name, EndOfFile = length, FileAttributes = node.AllAttributes, LastWriteTime = modified, ChangeTime = changed, CreationTime = node.Created, FileId = (ulong)node.Id }
+                        : new FileDirectoryInformation { FileName = name, EndOfFile = length, FileAttributes = node.AllAttributes, LastWriteTime = modified, ChangeTime = changed, CreationTime = node.Created });
                 }
                 return NTStatus.STATUS_NO_MORE_FILES;
             }
@@ -479,6 +487,7 @@ internal sealed class MemoryShare
             {
                 var node = ((Handle)handle).Node;
                 if (node.IsDeleted) return NTStatus.STATUS_OBJECT_NAME_NOT_FOUND;
+                ((Handle)handle).HasWritten = true;
                 switch (information)
                 {
                     case FileRenameInformationType2 rename:
@@ -509,6 +518,13 @@ internal sealed class MemoryShare
         public NTStatus GetFileSystemInformation(out FileSystemInformation result, FileSystemInformationClass informationClass)
         {
             result = null!;
+            if (informationClass == FileSystemInformationClass.FileFsObjectIdInformation && !share.ListsWhatWasClosed)
+            {
+                var mark = new byte[48];
+                BinaryPrimitives.WriteUInt32LittleEndian(mark, 0x536D4261);
+                result = new FileFsObjectIdInformation { ExtendedInfo = mark };
+                return NTStatus.STATUS_SUCCESS;
+            }
             // An older server: it only knows the short form.
             if (share.Space is not { } space || informationClass != FileSystemInformationClass.FileFsSizeInformation) return NTStatus.STATUS_INVALID_INFO_CLASS;
             result = new FileFsSizeInformation { TotalAllocationUnits = space.TotalBytes / 4096, AvailableAllocationUnits = space.FreeBytes / 4096, SectorsPerAllocationUnit = 8, BytesPerSector = 512 };

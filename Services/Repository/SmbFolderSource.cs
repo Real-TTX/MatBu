@@ -8,6 +8,8 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
 {
     private const uint MountPoint = 0xA0000003, SymbolicLink = 0xA000000C;
     private const int ReadOnly = 1, Hidden = 2, System = 4, Archive = 32;
+    // Longer than the rolling full read of a daily backup takes to get to every file.
+    private static readonly TimeSpan OpenFileWindow = TimeSpan.FromDays(35);
     // Each of them costs minutes, and a server that is about to fail must not turn a whole source into warnings.
     private const int UndeliveredLimit = 20;
 
@@ -18,6 +20,7 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
     private readonly ConcurrentDictionary<string, SmbEntry> _justRead = [];
     // What the server gave no answer for since it delivered the content of a file the last time.
     private readonly ConcurrentDictionary<string, bool> _undelivered = [];
+    private bool _isSamba;
 
     protected override async Task ConnectAsync(CancellationToken cancellationToken)
     {
@@ -25,6 +28,7 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
         _ahead.Clear();
         _undelivered.Clear();
         if (!await AskAsync(() => smb.FolderExistsAsync(location, credential, cancellationToken))) throw Missing();
+        _isSamba = await smb.IsSambaAsync(location, credential, cancellationToken);
     }
 
     private SnapshotSourceException Missing() => new($"Die Quelle „{location}“ ist nicht da. Gibt es den Ordner auf der Freigabe noch, und ist der Datenträger am Server eingehängt?");
@@ -70,6 +74,10 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
             throw Missing();
         }
 
+        // Windows writes size and times of a file into its folder when the file is closed. While a program has it open, only a question about the file itself brings the
+        // real ones, and that costs three requests. So it is asked for files that were closed within the last weeks; an older one that was opened since then is found by
+        // the rolling full read, and from then on in every run, because the version has its real state and the listing another one.
+        var recent = _isSamba ? long.MaxValue : FileTimes.From(DateTime.UtcNow - OpenFileWindow);
         var result = new List<ListedEntry>(found.Count);
         foreach (var item in found)
         {
@@ -78,9 +86,17 @@ public sealed class SmbFolderSource(SmbClientService smb, string location, (stri
             if (item.IsFolder && item.ReparseTag is MountPoint or SymbolicLink) error = "Verknüpfung auf einen anderen Ordner, ihr Inhalt wird nicht gesichert";
             else if (item.IsFolder && item.Id != 0) _ahead[entry.Path] = (item.Id, item.Created);
             else if (item.ReparseTag == SymbolicLink) error = "Verknüpfung auf eine andere Datei, wird nicht gesichert";
-            result.Add(new ListedEntry(item.Name, new SourceEntry(entry, error)));
+            var mayBeOpen = !item.IsFolder && error is null && item.Modified >= recent;
+            result.Add(new ListedEntry(item.Name, mayBeOpen ? null : new SourceEntry(entry, error)));
         }
         return result;
+    }
+
+    protected override async ValueTask<SourceEntry?> DescribeAsync(string folder, string name, CancellationToken cancellationToken)
+    {
+        var entry = new ManifestEntry { Folder = folder, Name = name };
+        try { return await GetAsync(entry, cancellationToken) is { } found ? new SourceEntry(found) : null; }
+        catch (Exception ex) when (IsLocal(ex, cancellationToken)) { return new SourceEntry(entry, FileErrors.Explain(ex)); }
     }
 
     private void Enter(string folder)
