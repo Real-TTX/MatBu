@@ -18,8 +18,8 @@ services:
       - web-data:/data
       - /var/run/docker.sock:/var/run/docker.sock:ro
 
-  # Damit Macs den Time-Machine-Server von selbst finden, zusätzlich diesen kleinen Dienst einschalten. Er braucht das Netz des Rechners; über
-  # die Adresse geht es auch ohne ihn.
+  # Damit Macs den Time-Machine-Server von selbst finden, zusätzlich diesen kleinen Dienst einschalten. Er braucht das Netz des Rechners. Mit
+  # Port 445 geht es über die Adresse auch ohne ihn, mit einem anderen Port findet Time Machine den Server nur so.
   # announce:
   #   image: ghcr.io/real-ttx/matbu:nightly
   #   restart: unless-stopped

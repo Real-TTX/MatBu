@@ -30,7 +30,13 @@ public class TimeMachineModel : AppPageModel
     public bool CanEdit => Biz.CanEdit;
     /// <summary>The address the Macs reach this MatBu at. That of a Secondary is not known here.</summary>
     public bool IsOnPrimary => View.Instance.Role == InstanceRole.Primary;
-    public string Address => $"smb://{(IsOnPrimary ? Request.Host.Host : $"<Adresse von {View.Instance.Name}>")}{(View.Instance.TimeMachinePort == TimeMachineRules.DefaultPort ? "" : $":{View.Instance.TimeMachinePort}")}/{TimeMachineRules.ShareName}";
+    /// <summary>
+    /// Time Machine keeps the password of an address without its port and then does not find it again ("Authentication error" with macOS 27.2). With a port of
+    /// its own the server is therefore chosen by its name in the network; the Finder takes the address all the same.
+    /// </summary>
+    public bool HasOwnPort => View.Instance.TimeMachinePort != TimeMachineRules.DefaultPort;
+    public string ServerName => TimeMachineRules.ServerNameOf(View.Instance.Name);
+    public string Address => $"smb://{(IsOnPrimary ? Request.Host.Host : $"<Adresse von {View.Instance.Name}>")}{(HasOwnPort ? $":{View.Instance.TimeMachinePort}" : "")}/{TimeMachineRules.ShareName}";
 
     public ActionBarModel Actions => new([ActionItem.Back(Url.Page("/Objects/Index")!)]) { UnderList = true };
 

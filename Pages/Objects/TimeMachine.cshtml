@@ -56,9 +56,18 @@
                     <summary>Mac verbinden<icon name="chevron-down" class="mat-accordion__chev" /></summary>
                     <div class="mat-accordion__body mat-stack">
                         <ol class="matbu-steps">
+                        @if (Model.HasOwnPort)
+                        {
+                            <li>@(Model.IsOnPrimary ? "In der docker-compose.yml von MatBu" : $"Im Compose von {view.Instance.Name}") muss der Dienst <code>announce</code> eingeschaltet sein.</li>
+                            <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ auf „@Model.ServerName“ wählen.</li>
+                            <li>Als „@access.Name“ mit dem Passwort anmelden.</li>
+                        }
+                        else
+                        {
                             <li>Im Finder „Gehe zu → Mit Server verbinden“ öffnen und <code>@Model.Address</code> eingeben.</li>
                             <li>Als „@access.Name“ mit dem Passwort anmelden und es im Schlüsselbund sichern.</li>
                             <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ wählen.</li>
+                        }
                         </ol>
                     </div>
                 </details>
@@ -136,7 +145,7 @@
     <div class="mat-card__head"><icon name="network" /><h2 class="mat-card__title">Server</h2></div>
     <div class="mat-card__body mat-stack">
         <dl class="mat-kv">
-            <dt>Adresse</dt><dd><code class="matbu-path">@Model.Address</code></dd>
+            <dt>Adresse</dt><dd><code class="matbu-path">@Model.Address</code>@if (Model.HasOwnPort) { <small class="mat-muted"> nur für den Finder</small> }</dd>
             <dt>Ordner</dt><dd><code class="matbu-path">@TimeMachineRules.FolderOf(view.Object.Location, "…")</code> <small class="mat-muted">auf @view.Instance.Name</small></dd>
             @if (view.DiskTotalBytes > 0)
             {
@@ -152,7 +161,7 @@
                     <div class="mat-field">
                         <label class="mat-label" for="port">Port</label>
                         <input class="mat-input" id="port" name="Port" type="number" min="1" max="65535" step="1" required inputmode="numeric" value="@port" />
-                        <span class="mat-hint">Ein NAS oder Windows belegt 445 selbst; dort zum Beispiel 1445 nehmen.</span>
+                        <span class="mat-hint">Ein NAS oder Windows belegt 445 selbst; dort zum Beispiel 1445 nehmen. Time Machine braucht dann den Dienst <code>announce</code>.</span>
                     </div>
                     <div class="mat-row"><button class="mat-btn mat-btn--secondary" type="submit"><icon name="save" /><span>Port speichern</span></button></div>
                 </form>

@@ -259,15 +259,16 @@ Ein Ziel vom Typ „Lokaler Ordner“ nimmt Backups von Macs an. Jeder Mac (oder
 3. Am Mac im Finder **Gehe zu → Mit Server verbinden** öffnen, `smb://<Adresse von MatBu>/MatBu` eingeben, mit Name und Passwort anmelden und das Passwort im Schlüsselbund sichern.
 4. In den **Systemeinstellungen → Allgemein → Time Machine** mit **+** das Volume „MatBu“ wählen. Wer dort „Backup verschlüsseln“ einschaltet, dessen Backup kann auch auf dem Server niemand lesen.
 
-**Von selbst gefunden** wird der Server mit dem kleinen Dienst `announce`, der in der `docker-compose.yml` auskommentiert dabei ist. Er braucht das Netz des Rechners, weil Bekanntmachungen (Bonjour) nicht aus dem Docker-Netz hinauskommen. Ohne ihn geht alles genauso über die Adresse.
+**Von selbst gefunden** wird der Server mit dem kleinen Dienst `announce`, der in der `docker-compose.yml` auskommentiert dabei ist. Er braucht das Netz des Rechners, weil Bekanntmachungen (Bonjour) nicht aus dem Docker-Netz hinauskommen. Mit Port 445 geht ohne ihn alles genauso über die Adresse.
 
-**Auf einem NAS** gibt das NAS selbst Ordner frei und belegt Port 445. Dann auf der Seite „Time Machine“ unter **Server → Port ändern** einen anderen einstellen, zum Beispiel 1445, und ihn im Compose außen wie innen eintragen (`"1445:1445"`). Die Adresse heißt dann `smb://<Adresse>:1445/MatBu`.
+**Auf einem NAS** gibt das NAS selbst Ordner frei und belegt Port 445. Dann auf der Seite „Time Machine“ unter **Server → Port ändern** einen anderen einstellen, zum Beispiel 1445, und ihn im Compose außen wie innen eintragen (`"1445:1445"`). **Der Dienst `announce` ist dann Pflicht:** Bei einer Adresse mit Port findet Time Machine sein gespeichertes Passwort nicht wieder. Am Mac deshalb gleich in den Systemeinstellungen mit **+** „MatBu“ auf „MatBu <Name der Instanz>“ wählen. Nur der Finder nimmt auch `smb://<Adresse>:1445/MatBu`.
 
 **An einer Secondary** läuft der Server dort, neben den Macs, und die Backups gehen nicht über die Leitung. Ihr Compose (**Instanzen → Setup & Compose**) enthält den Port und den Dienst `announce`, sobald es einen Zugang gibt; dort einmal neu einspielen. Ist die Primary nicht erreichbar, sichern die Macs weiter.
 
 ### Wie die Grenze wirkt
 
-- Der Mac bekommt gemeldet: Größe = Grenze, frei = Grenze minus belegter Platz, aber nie mehr, als die Platte wirklich noch hat. Wird es eng, löscht Time Machine von selbst seine ältesten Stände.
+- Der Mac bekommt gemeldet: Größe = Grenze, frei = Grenze minus belegter Platz, aber nie mehr, als die Platte wirklich noch hat. Wird es eng, löscht Time Machine von selbst seine ältesten Stände, nur den jüngsten behält es immer.
+- Beim Löschen alter Stände wird der Platz erst etwas später frei. Dieses eine Backup kann deshalb mit „nicht genügend Speicherplatz“ enden; das nächste läuft dann durch. Kommt die Meldung immer wieder, ist die Grenze zu klein.
 - Die Grenze lässt sich jederzeit ändern und gilt sofort, auch während ein Mac verbunden ist. Unter dem belegten Platz sieht der Mac keinen freien Platz mehr; die Seite zeigt das an.
 - **Der Mac hält die Grenze ein, nicht der Server.** Ist kein Platz mehr frei, bricht macOS das Schreiben in das Backup-Image ab. MatBu zählt den belegten Platz dafür alle paar Sekunden neu, bei sehr großen Backups seltener, kurz vor der Grenze wieder öfter. Was der Mac zwischen zwei Zählungen schreibt, kann über die Grenze hinausgehen: bei einem schnellen Netz 1 bis 2 GB, bei sehr großen Backups auch mehr. Dateien, die jemand von Hand auf die Freigabe kopiert, hält die Grenze nicht auf.
 - Sind alle Grenzen zusammen größer als der freie Platz der Platte, warnt die Seite.
@@ -287,7 +288,7 @@ Time Machine hält seine Stände in einem einzigen Image. Gegen einen Ausfall de
 - Ein gelöschter Zugang lässt seinen Ordner `<Ziel>/MatBu/time-machine/<Name>` liegen. Ein neuer Zugang mit demselben Namen führt ihn weiter; wer den Platz braucht, löscht den Ordner auf dem Server.
 - Fehlt der Ordner eines Zugangs, der schon Backups hatte, legt MatBu keinen neuen an: Meist ist nur die Platte nicht eingehängt.
 - Den Server gibt es nur im Docker-Image, das dafür Samba enthält. Er läuft nur, solange es einen aktiven Zugang gibt.
-- Geprüft mit macOS 27.2: Finden im Netz, Anmelden, falsches und erneuertes Passwort, geänderte Grenze, Schreiben in ein Disk-Image bis zum Abbruch an der Grenze und erneutes Öffnen danach. Ein vollständiges Backup mit Time Machine und das Wiederherstellen daraus stehen noch aus.
+- Geprüft mit macOS 27.2 an einem Mac mini, mit Port 14450 und dem Dienst `announce`: vollständiges Backup mit Time Machine, weitere Backups bis an die Grenze (bei 10 GB höchstens 0,13 GB darüber), Löschen alter Stände und Wiederherstellen einzelner Dateien mit gleicher Prüfsumme. Nicht geprüft: ein verschlüsseltes Backup, das Wiederherstellen eines ganzen Macs und ein Backup über die Adresse statt über den Namen im Netz.
 
 ## Backup-Methoden
 

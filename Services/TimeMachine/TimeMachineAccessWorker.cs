@@ -53,7 +53,7 @@ public sealed class TimeMachineAccessWorker(
             .OrderBy(item => item.Access.Name, StringComparer.Ordinal).ToList());
         return new TimeMachineSettings
         {
-            ServerName = $"MatBu {instance.Name}",
+            ServerName = TimeMachineRules.ServerNameOf(instance.Name),
             Port = instance.TimeMachinePort,
             // Without its keys nobody gets in; an empty hash would be a password.
             Shares = [.. accesses.Select(item => (item.Access, item.Location, Hash: store.UnprotectTimeMachineHash(item.Access.ProtectedHash))).Where(item => item.Hash is { Length: 32 })

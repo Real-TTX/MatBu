@@ -65,6 +65,9 @@ public static class TimeMachineRules
     public const string ShareName = "MatBu";
     public const string ParentFolder = "MatBu/time-machine";
 
+    /// <summary>How the server of an instance is called in the network, and in the list of Time Machine on a Mac.</summary>
+    public static string ServerNameOf(string instanceName) => $"MatBu {instanceName}";
+
     /// <summary>A backup writes all the time; a Mac that has only opened the share in the Finder does not.</summary>
     private static readonly TimeSpan QuietAfter = TimeSpan.FromMinutes(10);
     /// <summary>A server that has not been heard of for so long says nothing about now.</summary>

@@ -120,6 +120,27 @@ public sealed class TimeMachineHostTests : IDisposable
         Assert.Equal((2, false), (Assert.Single(view.Accesses).UsedPercent, view.Accesses[0].IsOver));
     }
 
+    [Theory]
+    [InlineData("<array/>")]
+    [InlineData("<array>\n\t</array>")]
+    public async Task A_first_backup_that_is_still_running_is_not_yet_the_last_backup(string emptyList)
+    {
+        await StartAsync();
+        var (id, _) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa", limit: 1));
+        await UntilAsync(() => Access("lisa").IsReady);
+
+        _samba.Connect(7, "lisa");
+        Write("lisa", "Mac.sparsebundle/bands/0", 40_000_000);
+        // As macOS 27.2 writes it when its first backup begins.
+        File.WriteAllText(Path.Combine(FolderOf("lisa"), "Mac.sparsebundle", "com.apple.TimeMachine.SnapshotHistory.plist"),
+            $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>Snapshots</key>\n\t{emptyList}\n</dict>\n</plist>\n");
+        TimeMachineLogic.SaveAccess(Biz, 5, id, Input(null, limit: 2));
+        await UntilAsync(() => Access("lisa") is { IsConnected: true, UsedBytes: >= 40_000_000 });
+
+        Assert.Null(Access("lisa").LastBackupDate);
+        Assert.NotNull(Access("lisa").LastWriteDate);
+    }
+
     [Fact]
     public async Task A_new_password_and_a_deleted_access_end_the_connection_but_a_new_limit_does_not()
     {

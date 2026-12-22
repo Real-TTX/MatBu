@@ -15,11 +15,12 @@ public sealed record FolderUsage
 /// <summary>The folder of one access. A Mac puts a disk image into it: a folder with a list of its backups and thousands of files of equal size ("bands").</summary>
 public static partial class TimeMachineFolder
 {
-    /// <summary>The Mac writes it whenever a backup is complete.</summary>
+    /// <summary>The Mac makes it at the start of its first backup, with an empty list, and adds every backup that is complete.</summary>
     private const string HistoryFile = "com.apple.TimeMachine.SnapshotHistory.plist";
     private const long LargestHistory = 16 * 1024 * 1024;
     private const string TestAttribute = "user.matbu.test";
 
+    [GeneratedRegex(@"Snapshots</key>\s*<array\s*(/>|>\s*</array>)")] private static partial Regex EmptyHistory();
     [GeneratedRegex(@"SnapshotCompletionDate</key>\s*<date>([^<]+)</date>")] private static partial Regex CompletionDate();
 
     /// <summary>Reads what every file really takes, not how long it is: a Mac gives back space by punching holes into the bands.</summary>
@@ -62,14 +63,16 @@ public static partial class TimeMachineFolder
         return file.Exists ? (false, file.Length, FileTimes.From(file.LastWriteTimeUtc)) : null;
     }
 
-    /// <summary>The newest date in the list of the Mac; the time of the file itself when the list cannot be read.</summary>
+    /// <summary>The newest date in the list of the Mac; null = no backup is complete yet; the time of the file itself when the list cannot be read.</summary>
     private static DateTimeOffset? ReadLastBackup(string path, long modified)
     {
         try
         {
             if (new FileInfo(path).Length <= LargestHistory)
             {
-                var dates = CompletionDate().Matches(File.ReadAllText(path))
+                var history = File.ReadAllText(path);
+                if (EmptyHistory().IsMatch(history)) return null;
+                var dates = CompletionDate().Matches(history)
                     .Select(match => DateTimeOffset.TryParse(match.Groups[1].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : default).ToList();
                 if (dates.Count > 0 && dates.Max() is var newest && newest != default) return newest.ToUniversalTime();
             }
