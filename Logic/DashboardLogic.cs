@@ -52,6 +52,19 @@ public static class DashboardLogic
 
     private static readonly string[] DayNames = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 
+    /// <summary>What an administrator has to enter again because MatBu cannot read it any more.</summary>
+    public static IReadOnlyList<string> LostHints(Biz biz)
+    {
+        if (!biz.IsAdmin) return [];
+        var hints = new List<string>();
+        var (objects, secondaries) = biz.Store.UnreadableSecrets();
+        if (objects.Count > 0) hints.Add($"Das Passwort ist nicht mehr lesbar. Bitte neu eingeben: {string.Join(", ", objects)}");
+        if (secondaries.Count > 0) hints.Add($"Das Token ist nicht mehr lesbar. Bitte neu erzeugen: {string.Join(", ", secondaries)}");
+        foreach (var (key, label) in SettingsLogic.StoredAreas)
+            if (SettingsLogic.LostHint(biz, key) is { } hint) hints.Add($"{label}: {hint}");
+        return hints;
+    }
+
     public static DashboardOverview Overview(Biz biz) => Overview(biz, DateTimeOffset.Now);
 
     /// <summary>The dashboard as of <paramref name="now"/> (the days of the chart are local days of the server).</summary>

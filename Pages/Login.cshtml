@@ -16,6 +16,11 @@
         <div class="mat-alert mat-alert--danger" id="login-sso-error" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body"><strong>Anmeldung fehlgeschlagen.</strong> Die Anmeldung über MatIdentity ist fehlgeschlagen oder MatIdentity ist nicht erreichbar. Melde dich lokal an.</div></div>
     }
 
+    @if (Model.HasLostSecrets)
+    {
+        <div class="mat-alert mat-alert--warning" id="login-lost-secrets" role="alert">@Ui.Icon("alert")<div class="mat-alert__body">MatBu kann gespeicherte Passwörter nicht mehr lesen. Melde dich an und gib sie neu ein.</div></div>
+    }
+
     @if (Model.PendingLink is { } link)
     {
         <div class="mat-alert mat-alert--info" id="login-link">

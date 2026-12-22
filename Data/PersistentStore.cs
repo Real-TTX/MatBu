@@ -2,8 +2,10 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBu.Models;
+using MatBu.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Data.Sqlite;
 
 namespace MatBu.Data;
@@ -21,17 +23,20 @@ public sealed class PersistentStore
     private readonly IDataProtector _instanceTokenProtector;
     private readonly IDataProtector _secondaryCommandProtector;
     private readonly IDataProtector _timeMachineProtector;
+    private readonly ILogger? _logger;
 
-    public PersistentStore(IHostEnvironment environment)
+    public PersistentStore(IHostEnvironment environment, ILogger<PersistentStore>? logger = null)
     {
+        _logger = logger;
         var directory = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? Path.Combine(environment.ContentRootPath, "data");
         Directory.CreateDirectory(directory);
         var keysDirectory = Path.Combine(directory, "keys");
-        Directory.CreateDirectory(keysDirectory);
+        DurableFile.CreateFolder(keysDirectory);
         _legacyPath = Path.Combine(directory, "matbu.json");
         _monitoringTokenPath = Path.Combine(directory, "monitoring.token");
         _writeLockPath = Path.Combine(directory, "matbu.write.lock");
-        _dataProtectionProvider = DataProtectionProvider.Create(new DirectoryInfo(keysDirectory));
+        _dataProtectionProvider = DataProtectionProvider.Create(new DirectoryInfo(keysDirectory),
+            protection => protection.Services.Configure<KeyManagementOptions>(options => options.XmlRepository = new EncryptionKeys(keysDirectory, logger)));
         _credentialProtector = _dataProtectionProvider.CreateProtector("MatBu.SmbCredential.v1");
         _instanceTokenProtector = _dataProtectionProvider.CreateProtector("MatBu.InstanceToken.v1");
         _secondaryCommandProtector = _dataProtectionProvider.CreateProtector("MatBu.SecondaryCommand.v1");
@@ -416,7 +421,12 @@ public sealed class PersistentStore
     {
         lock (_gate)
         {
-            if (File.Exists(_monitoringTokenPath)) return File.ReadAllText(_monitoringTokenPath).Trim();
+            if (File.Exists(_monitoringTokenPath))
+            {
+                // Empty or full of zeros is what a power failure leaves of a file.
+                if (File.ReadAllText(_monitoringTokenPath).Trim('\0', ' ', '\r', '\n', '\t') is { Length: > 0 } token) return token;
+                _logger?.LogWarning("The monitoring token is unreadable; there is a new one under Einstellungen, Monitoring");
+            }
             return RegenerateMonitoringTokenLocked();
         }
     }
@@ -453,7 +463,7 @@ public sealed class PersistentStore
     private string RegenerateMonitoringTokenLocked()
     {
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace("+", "-").Replace("/", "_").TrimEnd('=');
-        File.WriteAllText(_monitoringTokenPath, token);
+        DurableFile.Write(_monitoringTokenPath, token);
         return token;
     }
 
@@ -617,7 +627,9 @@ public sealed class PersistentStore
     {
         const string prefix = "protected:v1:";
         if (!value.StartsWith(prefix, StringComparison.Ordinal)) return value;
-        return _secondaryCommandProtector.Unprotect(value[prefix.Length..]);
+        try { return _secondaryCommandProtector.Unprotect(value[prefix.Length..]); }
+        // Its key is lost. Without a payload the command fails at the Secondary; an error here would come back at every poll and hold up all commands behind it.
+        catch (CryptographicException) { return ""; }
     }
 
     public string ProtectTimeMachineHash(string hash) => _timeMachineProtector.Protect(hash);
@@ -654,6 +666,15 @@ public sealed class PersistentStore
         if (credential is null) return null;
         try { return (credential.Username, _credentialProtector.Unprotect(credential.ProtectedPassword)); }
         catch (CryptographicException) { return null; }
+    }
+
+    /// <summary>The names of the objects whose password and of the Secondaries whose token cannot be decrypted any more, because the key is lost.</summary>
+    public (IReadOnlyList<string> Objects, IReadOnlyList<string> Secondaries) UnreadableSecrets()
+    {
+        var (credentials, objects, secondaries) = Query(data => (data.SmbCredentials.ToList(), data.Objects.ToList(), data.Instances.Where(item => item.Role == InstanceRole.Secondary).ToList()));
+        var lost = credentials.Where(item => GetSmbCredential(item.ObjectId) is null).Select(item => item.ObjectId).ToHashSet();
+        return ([.. objects.Where(item => lost.Contains(item.Id)).Select(item => item.Name)],
+            [.. secondaries.Where(item => !string.IsNullOrWhiteSpace(item.ProtectedToken) && UnprotectInstanceToken(item) is null).Select(item => item.Name)]);
     }
 
     public static string HashPassword(string password)

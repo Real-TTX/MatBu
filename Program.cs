@@ -11,6 +11,7 @@ using MatBu.Services.Repository;
 using MatBu.Services.TimeMachine;
 using MatPlatform;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
@@ -44,11 +45,9 @@ if (args is [TimeMachineAnnouncer.Command])
 var builder = WebApplication.CreateBuilder(args);
 var dataPath = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? Path.Combine(builder.Environment.ContentRootPath, "data");
 var dataProtectionKeysPath = Path.Combine(dataPath, "keys");
-Directory.CreateDirectory(dataProtectionKeysPath);
-builder.Services
-    .AddDataProtection()
-    .SetApplicationName("MatBu")
-    .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+DurableFile.CreateFolder(dataProtectionKeysPath);
+builder.Services.AddDataProtection().SetApplicationName("MatBu");
+builder.Services.AddOptions<KeyManagementOptions>().Configure<ILogger<EncryptionKeys>>((options, logger) => options.XmlRepository = new EncryptionKeys(dataProtectionKeysPath, logger));
 builder.Services.AddSingleton<PersistentStore>();
 builder.Services.AddSingleton<MatBu.Controls.Toolkit>();
 // The business layer checks the input; a non-nullable string is not "required" by itself (an empty field is a rule of the logic, with its own message).
@@ -149,6 +148,7 @@ authentication.AddMatIdentitySignIn<MatBuIdentityUsers>(platform, options =>
 });
 
 var app = builder.Build();
+MatBuPlatform.SetAsideUnreadableFiles(dataPath, app.Logger);
 
 // Every time on a page is shown in the zone of Settings → Allgemein (the zone of the schedule), not in the zone of the container.
 AppTime.Use(app.Services.GetRequiredService<GeneralSettingsStore>().ResolveTimeZone);

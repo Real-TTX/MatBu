@@ -73,6 +73,9 @@ public sealed class TransferSettingsStore
     private TransferSettings? _cached;
     private long _cachedTicks;
 
+    /// <summary>The file is there but nobody can read it: the defaults apply until somebody saves again.</summary>
+    public bool IsUnreadable { get; private set; }
+
     public TransferSettingsStore(IHostEnvironment environment)
     {
         var directory = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? Path.Combine(environment.ContentRootPath, "data");
@@ -100,16 +103,9 @@ public sealed class TransferSettingsStore
         var clamped = input.Clamped();
         lock (_gate)
         {
-            // Write to a temp file and move into place so the separate worker process never reads a half-written file.
-            var temp = _path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(clamped, JsonOptions));
-            // Retry the atomic replace: on Windows the worker process may momentarily hold the destination open
-            // for reading, which briefly blocks the rename with a sharing violation (harmless, resolves in ms).
-            for (var attempt = 0; ; attempt++)
-            {
-                try { File.Move(temp, _path, overwrite: true); break; }
-                catch (IOException) when (attempt < 10) { Thread.Sleep(20); }
-            }
+            // Replaced as a whole, so the separate worker process never reads a half-written file.
+            DurableFile.Write(_path, JsonSerializer.Serialize(clamped, JsonOptions));
+            IsUnreadable = false;
             _cached = clamped;
             _cachedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         }
@@ -126,10 +122,12 @@ public sealed class TransferSettingsStore
                 // (Windows) without hitting a sharing violation; this reader keeps the old content until it closes.
                 using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(stream);
-                return (JsonSerializer.Deserialize<TransferSettings>(reader.ReadToEnd(), JsonOptions) ?? TransferSettings.FromEnvironmentDefaults()).Clamped();
+                var loaded = JsonSerializer.Deserialize<TransferSettings>(reader.ReadToEnd(), JsonOptions);
+                IsUnreadable = loaded is null;
+                return (loaded ?? TransferSettings.FromEnvironmentDefaults()).Clamped();
             }
         }
-        catch { /* fall through to env/defaults on a corrupt or vanishing file */ }
+        catch { IsUnreadable = File.Exists(_path); /* fall through to env/defaults on a corrupt or vanishing file */ }
         return TransferSettings.FromEnvironmentDefaults();
     }
 }

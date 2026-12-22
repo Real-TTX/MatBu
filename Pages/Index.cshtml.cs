@@ -6,6 +6,9 @@ public class IndexModel : AppPageModel
 {
     public DashboardOverview Overview { get; private set; } = null!;
 
+    /// <summary>What has to be entered again (administrators only).</summary>
+    public IReadOnlyList<string> LostHints { get; private set; } = [];
+
     public bool CanEdit => Biz.CanEdit;
 
     public string Greeting => DateTimeOffset.Now.Hour switch
@@ -15,5 +18,9 @@ public class IndexModel : AppPageModel
         _ => "Guten Abend",
     };
 
-    public void OnGet() => Overview = DashboardLogic.Overview(Biz);
+    public void OnGet()
+    {
+        Overview = DashboardLogic.Overview(Biz);
+        LostHints = DashboardLogic.LostHints(Biz);
+    }
 }

@@ -25,6 +25,9 @@ public class LoginModel(Biz biz, UserAccountService accounts, MatPlatformSetting
     /// <summary>True when the sign-in through MatIdentity is configured.</summary>
     public bool IdentityEnabled => platform.IdentityEnabled;
 
+    /// <summary>Passwords have to be entered again: the key they were encrypted with is lost. Which ones, the dashboard says after the sign-in.</summary>
+    public bool HasLostSecrets => biz.Store.UnreadableSecrets() is not ({ Count: 0 }, { Count: 0 });
+
     /// <summary><c>?ssoError=1</c>: the sign-in at MatIdentity failed or MatIdentity is not reachable.</summary>
     public bool SsoError { get; private set; }
 

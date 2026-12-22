@@ -25,6 +25,30 @@ public sealed class MatBuPlatform(
     /// <summary>The cookie scheme the OpenID Connect handler of MatIdentity signs in with; MatBu itself keeps its own session cookie.</summary>
     public const string ExternalCookieScheme = "MatBu.External";
 
+    /// <summary>
+    /// MatPlatform stops with an error when it cannot read one of its files, and after a power failure that would be every request until somebody deletes the file.
+    /// So an unreadable one steps aside at the start: the people come back with their next sign-in, the connections have to be set up again.
+    /// </summary>
+    public static void SetAsideUnreadableFiles(string dataPath, ILogger logger)
+    {
+        foreach (var path in new[] { ConnectionsPath(dataPath), Path.Combine(dataPath, MatBindingStore.Folder, MatAccess.FileName) })
+        {
+            if (!File.Exists(path)) continue;
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(path));
+                if (document.RootElement.ValueKind != JsonValueKind.Null) continue;
+            }
+            catch (JsonException) { }
+            logger.LogError("{File} is unreadable and is now called {Aside}", path, DurableFile.SetAside(path) ?? path);
+        }
+    }
+
+    /// <summary>The connections were unreadable at a start and nobody has set up new ones since.</summary>
+    public static bool HasLostConnections(string dataPath) => !File.Exists(ConnectionsPath(dataPath)) && File.Exists(ConnectionsPath(dataPath) + ".unreadable");
+
+    private static string ConnectionsPath(string dataPath) => Path.Combine(dataPath, MatBindingStore.Folder, MatBindingStore.FileName);
+
     /// <summary>The MatApiDefinition of MatBu (<c>GET /api</c>); <c>auth</c> and <c>endpoints</c> are filled in by MatPlatform.</summary>
     public static void Describe(MatPlatformBuilder o) => Describe(o, new MatSmtpSettings());
 

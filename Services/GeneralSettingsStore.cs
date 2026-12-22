@@ -28,6 +28,9 @@ public sealed class GeneralSettingsStore
     private GeneralSettings? _cached;
     private long _cachedTicks;
 
+    /// <summary>The file is there but nobody can read it: the defaults apply until somebody saves again.</summary>
+    public bool IsUnreadable { get; private set; }
+
     public GeneralSettingsStore(IHostEnvironment environment)
     {
         var directory = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? Path.Combine(environment.ContentRootPath, "data");
@@ -52,13 +55,8 @@ public sealed class GeneralSettingsStore
         var normalized = new GeneralSettings { TimeZoneId = string.IsNullOrWhiteSpace(input.TimeZoneId) ? "Europe/Berlin" : input.TimeZoneId.Trim() };
         lock (_gate)
         {
-            var temp = _path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(normalized, JsonOptions));
-            for (var attempt = 0; ; attempt++)
-            {
-                try { File.Move(temp, _path, overwrite: true); break; }
-                catch (IOException) when (attempt < 10) { Thread.Sleep(20); }
-            }
+            DurableFile.Write(_path, JsonSerializer.Serialize(normalized, JsonOptions));
+            IsUnreadable = false;
             _cached = normalized;
             _cachedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         }
@@ -93,12 +91,13 @@ public sealed class GeneralSettingsStore
                 using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(stream);
                 var loaded = JsonSerializer.Deserialize<GeneralSettings>(reader.ReadToEnd(), JsonOptions);
+                IsUnreadable = loaded is null;
                 // Guard an explicit null/blank TimeZoneId in the JSON (deserialization overrides the field initializer),
                 // which would otherwise cache a null id and throw in ResolveTimeZone().
                 return loaded is null || string.IsNullOrWhiteSpace(loaded.TimeZoneId) ? GeneralSettings.FromEnvironmentDefaults() : loaded;
             }
         }
-        catch { /* fall through to env/defaults on a corrupt or vanishing file */ }
+        catch { IsUnreadable = File.Exists(_path); /* fall through to env/defaults on a corrupt or vanishing file */ }
         return GeneralSettings.FromEnvironmentDefaults();
     }
 }

@@ -37,6 +37,12 @@ public sealed class NotificationSettingsStore
     private readonly object _gate = new();
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
+    /// <summary>The file is there but nobody can read it: nothing is sent until somebody saves the settings again.</summary>
+    public bool IsUnreadable { get; private set; }
+
+    /// <summary>There is a password, but the key it was encrypted with is lost.</summary>
+    public bool HasUnreadablePassword { get; private set; }
+
     public NotificationSettingsStore(IHostEnvironment environment, IDataProtectionProvider protectionProvider)
     {
         var directory = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? Path.Combine(environment.ContentRootPath, "data");
@@ -49,10 +55,24 @@ public sealed class NotificationSettingsStore
     {
         lock (_gate)
         {
-            if (!File.Exists(_path)) return new NotificationSettings();
-            var stored = JsonSerializer.Deserialize<StoredNotificationSettings>(File.ReadAllText(_path), JsonOptions) ?? new StoredNotificationSettings();
-            return Copy(stored, Unprotect(stored.ProtectedSmtpPassword));
+            var stored = Load();
+            var password = Unprotect(stored.ProtectedSmtpPassword);
+            HasUnreadablePassword = password.Length == 0 && !string.IsNullOrWhiteSpace(stored.ProtectedSmtpPassword);
+            return Copy(stored, password);
         }
+    }
+
+    private StoredNotificationSettings Load()
+    {
+        IsUnreadable = false;
+        if (!File.Exists(_path)) return new StoredNotificationSettings();
+        try
+        {
+            if (JsonSerializer.Deserialize<StoredNotificationSettings>(File.ReadAllText(_path), JsonOptions) is { } stored) return stored;
+        }
+        catch (JsonException) { }
+        IsUnreadable = true;
+        return new StoredNotificationSettings();
     }
 
     /// <summary>
@@ -63,9 +83,7 @@ public sealed class NotificationSettingsStore
     {
         lock (_gate)
         {
-            var existing = File.Exists(_path)
-                ? JsonSerializer.Deserialize<StoredNotificationSettings>(File.ReadAllText(_path), JsonOptions) ?? new StoredNotificationSettings()
-                : new StoredNotificationSettings();
+            var existing = Load();
             var password = !string.IsNullOrEmpty(input.SmtpPassword) ? input.SmtpPassword
                 : clearPassword ? ""
                 : Unprotect(existing.ProtectedSmtpPassword);
@@ -85,7 +103,8 @@ public sealed class NotificationSettingsStore
                 NotifyOnFailure = input.NotifyOnFailure,
                 ActivationDate = DateTimeOffset.UtcNow
             };
-            File.WriteAllText(_path, JsonSerializer.Serialize(stored, JsonOptions));
+            DurableFile.Write(_path, JsonSerializer.Serialize(stored, JsonOptions));
+            IsUnreadable = HasUnreadablePassword = false;
             return Copy(stored, password);
         }
     }

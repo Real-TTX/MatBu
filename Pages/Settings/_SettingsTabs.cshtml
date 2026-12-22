@@ -1,5 +1,6 @@
 @* The areas of the settings as link tabs (shared tabs control): the same bar on each page of the settings. *@
 @model string
+@inject MatBu.Logic.Biz Biz
 @{
     var tabs = new MatBu.Controls.TabsModel
     {
@@ -17,3 +18,7 @@
     };
 }
 <partial name="_Tabs" model="tabs" />
+@if (MatBu.Logic.SettingsLogic.LostHint(Biz, Model) is { } hint)
+{
+    <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("alert")<div class="mat-alert__body">@hint</div></div>
+}

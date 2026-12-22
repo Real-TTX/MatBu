@@ -20,6 +20,11 @@
     }
 }
 
+@foreach (var hint in Model.LostHints)
+{
+    <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("alert")<div class="mat-alert__body">@hint</div></div>
+}
+
 <section class="mat-stats" aria-label="Backup-Kennzahlen">
     <a class="mat-stat @(running > 0 ? "mat-stat--info" : "")" asp-page="/Jobs" asp-route-StatusFilter="@TransferJobLogic.Running">
         @Ui.Icon("activity", "mat-stat__icon")

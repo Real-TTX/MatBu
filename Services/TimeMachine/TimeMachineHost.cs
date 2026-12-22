@@ -372,10 +372,7 @@ public sealed class TimeMachineHost(
     /// <summary>With what is worth as much as the passwords in it, so it is encrypted like everything of that kind.</summary>
     private void Save(TimeMachineSettings settings)
     {
-        Directory.CreateDirectory(_folder);
-        var temporary = SettingsPath + ".new";
-        File.WriteAllText(temporary, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings))));
-        File.Move(temporary, SettingsPath, overwrite: true);
+        DurableFile.Write(SettingsPath, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings))));
     }
 
     private TimeMachineSettings? Load()

@@ -1,4 +1,6 @@
+using MatBu.Platform;
 using MatBu.Services;
+using MatPlatform;
 
 namespace MatBu.Logic;
 
@@ -19,6 +21,37 @@ public sealed record NotificationDeliveryRow(long Id, long JobId, string JobName
 /// </summary>
 public static class SettingsLogic
 {
+    /// <summary>The areas of the settings that are kept in a file, as the tabs call them.</summary>
+    public static readonly IReadOnlyList<(string Key, string Label)> StoredAreas =
+        [("general", "Allgemein"), ("transfer", "Transfer & Speicher"), ("notifications", "Benachrichtigungen"), ("connections", "Verbindungen")];
+
+    /// <summary>What to do when the settings of an area were lost (a power failure can leave an empty file, or a password without its key), or null.</summary>
+    public static string? LostHint(Biz biz, string area)
+    {
+        biz.RequireAdmin();
+        const string defaults = "Die Einstellungen waren nicht lesbar, es gelten die Standardwerte. Bitte prüfen und speichern.";
+        switch (area)
+        {
+            case "general":
+                var general = biz.Service<GeneralSettingsStore>();
+                general.Read();
+                return general.IsUnreadable ? defaults : null;
+            case "transfer":
+                var transfer = biz.Service<TransferSettingsStore>();
+                transfer.Read();
+                return transfer.IsUnreadable ? defaults : null;
+            case "notifications":
+                var notifications = biz.Service<NotificationSettingsStore>();
+                notifications.Read();
+                return notifications.IsUnreadable ? "Die Einstellungen waren nicht lesbar. Bitte neu eingeben und speichern."
+                    : notifications.HasUnreadablePassword ? "Das SMTP-Passwort ist nicht mehr lesbar. Bitte neu eingeben." : null;
+            case "connections":
+                return MatBuPlatform.HasLostConnections(biz.Service<MatPlatformOptions>().DataDirectory!) ? "Die Verbindungen waren nicht lesbar. Bitte neu einrichten." : null;
+            default:
+                return null;
+        }
+    }
+
     // ---- Allgemein ----------------------------------------------------------------------------------------------------------------
 
     public static GeneralSettings General(Biz biz)

@@ -33,6 +33,9 @@ public class MatBuFactory : WebApplicationFactory<Program>
 
     private readonly string _data = Path.Combine(Path.GetTempPath(), "matbu-tests-" + Guid.NewGuid().ToString("N"));
     private readonly string? _authority;
+
+    /// <summary>The data folder; what a test puts there before it uses the site is what MatBu finds at its start.</summary>
+    public string DataPath => _data;
     private readonly bool _reachable;
 
     public MatBuFactory()
