@@ -17,8 +17,11 @@ public sealed partial class SmbClientService
     // Well below the negotiated maximum: one request must not use up the 16 credits SMBLibrary asks for (64 KiB each).
     private const int MaxSlice = 256 * 1024;
     private const long FlushInterval = 64L * 1024 * 1024;
-    private static readonly TimeSpan[] RetryDelays = [.. new[] { 1, 2, 5, 10, 20 }.Select(seconds => TimeSpan.FromSeconds(seconds))];
     private readonly SmbSessionPool _sessions = new();
+
+    /// <summary>The waits before an operation is repeated on a new connection; tests shorten them.</summary>
+    internal IReadOnlyList<TimeSpan> RetryDelays { get; set; } = [.. new[] { 1, 2, 5, 10, 20 }.Select(seconds => TimeSpan.FromSeconds(seconds))];
+    internal SmbSessionPool Sessions => _sessions;
 
     public void Dispose() => _sessions.Dispose();
 
@@ -302,7 +305,7 @@ public sealed partial class SmbClientService
     /// Runs an operation on a connection of the pool, off the calling thread (SMBLibrary is synchronous). A lost connection is opened again and
     /// the operation repeated, so every operation must be able to run twice; <paramref name="progress"/> renews the attempts while it moves on.
     /// </summary>
-    private Task<T> RunAsync<T>(string location, (string Username, string Password)? credential, Func<SmbShare, T> action, CancellationToken cancellationToken, Func<long>? progress = null) => Task.Run(async () =>
+    private Task<T> RunAsync<T>(string location, (string Username, string Password)? credential, Func<SmbShare, T> action, CancellationToken cancellationToken, Func<long>? progress = null, int repeats = int.MaxValue) => Task.Run(async () =>
     {
         var target = SmbPath.Parse(location);
         var (username, domain) = credential is null ? ("", null) : SplitUsername(credential.Value.Username);
@@ -321,7 +324,7 @@ public sealed partial class SmbClientService
                     reached = position;
                     attempt = 0;
                 }
-                if (attempt >= RetryDelays.Length) throw;
+                if (attempt >= Math.Min(repeats, RetryDelays.Count)) throw;
                 logger.LogWarning("SMB operation on {Share} is repeated in {Delay}: {Message}", target.Share, RetryDelays[attempt], ex.Message);
                 await Task.Delay(RetryDelays[attempt], cancellationToken);
                 attempt++;
@@ -358,7 +361,7 @@ public sealed partial class SmbClientService
         finally
         {
             if (healthy) _sessions.Return(session);
-            else session.Abandon();
+            else _sessions.Discard(session);
         }
     }
 
@@ -404,7 +407,7 @@ public sealed partial class SmbClientService
     }
 
     /// <summary>A connected share and the folder of the location in it.</summary>
-    private sealed class SmbShare(ISMBFileStore store, SmbLocation location, bool hasCredential)
+    private sealed partial class SmbShare(ISMBFileStore store, SmbLocation location, bool hasCredential)
     {
         public ISMBFileStore Store => store;
         public int WriteSlice => (int)Math.Min(store.MaxWriteSize == 0 ? 65536u : store.MaxWriteSize, MaxSlice);
@@ -512,7 +515,7 @@ public sealed partial class SmbClientService
         }
     }
 
-    private sealed class SmbFile(SmbShare share, object handle) : IDisposable
+    private sealed partial class SmbFile(SmbShare share, object handle) : IDisposable
     {
         public object Handle => handle;
         public int ReadSlice => share.ReadSlice;
