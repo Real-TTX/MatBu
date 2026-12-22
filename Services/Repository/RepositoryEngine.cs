@@ -62,7 +62,10 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private readonly Dictionary<ChunkId, TaskCompletionSource> _removing = [];
     // Packs of which nothing can be read, not even what they hold. They stay where they are, and the next check asks for them again.
     private readonly HashSet<ChunkId> _unreadablePacks = [];
+    // Notes that are on their way to the target.
+    private readonly HashSet<string> _marksInWork = [];
     private bool _disposed;
+    private volatile bool _isIndexLost;
     private (DateTimeOffset At, StorageSpace? Space) _space;
 
     private RepositoryEngine(IRepositoryStorage storage, RepositoryOptions options, ILogger logger, RepositoryIndex index, FileStream dataLock)
@@ -79,6 +82,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     public RepositoryDescription Description => _description;
     public string Location => _storage.Location;
     public int SessionCount { get { lock (_gate) return _sessions.Count; } }
+    /// <summary>The index turned out to be damaged: this engine is of no use any more, and opening the repository again builds a new one from the target.</summary>
+    public bool IsIndexLost => _isIndexLost;
     /// <summary>
     /// Somebody works with the repository. The session the questions of Proxmox hosts are answered through does not count: they ask every few seconds, so it is almost
     /// always there, and it is opened again when it is lost.
@@ -113,22 +118,25 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     public static async Task<RepositoryEngine> OpenAsync(IRepositoryStorage storage, RepositoryDescription description, RepositoryOptions options, ILogger logger, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(options.DataFolder);
+        try { return await OpenOnceAsync(storage, description, options, logger, cancellationToken); }
+        catch (Exception ex) when (RepositoryIndex.IsDamage(ex))
+        {
+            logger.LogWarning(ex, "The index of repository {Repository} is damaged and is built again from the target", description.Id);
+            RepositoryIndex.MarkDamaged(IndexPathOf(options));
+            return await OpenOnceAsync(storage, description, options, logger, cancellationToken);
+        }
+    }
+
+    private static string IndexPathOf(RepositoryOptions options) => Path.Combine(options.DataFolder, "index.db");
+
+    private static async Task<RepositoryEngine> OpenOnceAsync(IRepositoryStorage storage, RepositoryDescription description, RepositoryOptions options, ILogger logger, CancellationToken cancellationToken)
+    {
         FileStream dataLock;
         try { dataLock = new FileStream(Path.Combine(options.DataFolder, "engine.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
         catch (IOException ex) { throw new RepositoryException("Dieses Repository ist bereits in einem anderen MatBu-Prozess auf diesem Computer geöffnet.", ex); }
 
         RepositoryIndex index;
-        var indexPath = Path.Combine(options.DataFolder, "index.db");
-        try
-        {
-            try { index = new RepositoryIndex(indexPath); }
-            catch (Microsoft.Data.Sqlite.SqliteException ex)
-            {
-                logger.LogWarning(ex, "The index of repository {Repository} is damaged and is built again from the target", description.Id);
-                foreach (var file in new[] { indexPath, indexPath + "-wal", indexPath + "-shm" }) File.Delete(file);
-                index = new RepositoryIndex(indexPath);
-            }
-        }
+        try { index = RepositoryIndex.Open(IndexPathOf(options)); }
         catch
         {
             dataLock.Dispose();
@@ -145,11 +153,39 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             await engine.ReconcileAsync(cancellationToken);
             return engine;
         }
-        catch
+        catch (Exception ex)
         {
-            await engine.DisposeAsync();
+            // With a damaged index it is tried once more, with the same storage.
+            await engine.CloseAsync(withStorage: !RepositoryIndex.IsDamage(ex));
             throw;
         }
+    }
+
+    /// <summary>
+    /// SQLite notices a damaged page only when it is read, maybe in the middle of a backup. Then everything that is open ends, and the next one who opens the
+    /// repository builds the index again; otherwise every run would fail at the same place.
+    /// </summary>
+    private async Task<T> WatchIndexAsync<T>(Func<Task<T>> action)
+    {
+        try { return await action(); }
+        catch (Exception ex) when (RepositoryIndex.IsDamage(ex)) { throw LoseIndex(ex); }
+    }
+
+    private RepositorySessionLostException LoseIndex(Exception exception)
+    {
+        var lost = new RepositorySessionLostException("Der Index des Repositorys ist beschädigt und wird jetzt neu aufgebaut. Bitte noch einmal versuchen.", exception);
+        lock (_gate)
+        {
+            if (!_isIndexLost)
+            {
+                _logger.LogError(exception, "The index of repository {Repository} is damaged; it is built again when the repository is opened the next time", Location);
+                _isIndexLost = true;
+                try { RepositoryIndex.MarkDamaged(IndexPathOf(_options)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.LogWarning(ex, "The damaged index of repository {Repository} could not be marked", Location); }
+            }
+            foreach (var session in _sessions) session.Fail(lost);
+        }
+        return lost;
     }
 
     private async Task BecomeOwnerAsync(CancellationToken cancellationToken)
@@ -315,6 +351,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         catch (Exception exception)
         {
             _logger.LogError(exception, "A pack of repository {Repository} could not be written", Location);
+            if (RepositoryIndex.IsDamage(exception)) LoseIndex(exception);
             lock (_gate)
             {
                 _writing.Remove(pack);
@@ -660,11 +697,15 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     internal static SnapshotDocument DecodeSnapshot(ReadOnlySpan<byte> file)
     {
-        var end = file.IndexOf((byte)'\n');
-        if (end <= 0 || !Encoding.ASCII.GetString(file[(end + 1)..]).Trim().Equals(Convert.ToHexStringLower(SHA256.HashData(file[..end])), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Die Datei der Version ist beschädigt.");
-        var snapshot = RepositoryJson.FromBytes<SnapshotDocument>(file[..end]);
+        if (!IsWhole(file)) throw new InvalidDataException("Die Datei der Version ist beschädigt.");
+        var snapshot = RepositoryJson.FromBytes<SnapshotDocument>(file[..file.IndexOf((byte)'\n')]);
         return snapshot.FormatVersion <= RepositoryDescription.CurrentVersion ? snapshot : throw new InvalidDataException("Die Version stammt von einer neueren MatBu-Version.");
+    }
+
+    private static bool IsWhole(ReadOnlySpan<byte> file)
+    {
+        var end = file.IndexOf((byte)'\n');
+        return end > 0 && Encoding.ASCII.GetString(file[(end + 1)..]).Trim().Equals(Convert.ToHexStringLower(SHA256.HashData(file[..end])), StringComparison.OrdinalIgnoreCase);
     }
 
     internal static SnapshotInfo Describe(SnapshotDocument snapshot) => new()
@@ -683,14 +724,20 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     private SnapshotDocument? LoadSnapshot(string id)
     {
-        if (_index.SnapshotFile(id) is not { Length: > 0 } file) return null;
+        if (CopyOf(id) is not { } file) return null;
         try { return DecodeSnapshot(file); }
         catch (InvalidDataException ex) { throw new RepositoryDamagedException(ex.Message); }
     }
 
+    /// <summary>The version file as the index holds it; null when nobody could ever read it. Only whole ones are put in, so a broken one says that the index is damaged.</summary>
+    private byte[]? CopyOf(string id) =>
+        _index.SnapshotFile(id) is not { Length: > 0 } file ? null : IsWhole(file) ? file : throw new IndexDamagedException($"The copy of version {id} is damaged.");
+
     // ---- Sessions -----------------------------------------------------------------------------------------------------------------
 
-    public async Task<IRepositorySession> OpenSessionAsync(SessionRequest request, CancellationToken cancellationToken)
+    public Task<IRepositorySession> OpenSessionAsync(SessionRequest request, CancellationToken cancellationToken) => WatchIndexAsync(() => OpenOneSessionAsync(request, cancellationToken));
+
+    private async Task<IRepositorySession> OpenOneSessionAsync(SessionRequest request, CancellationToken cancellationToken)
     {
         if (request.Purpose == SessionPurpose.Backup)
         {
@@ -790,20 +837,23 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (_failure is not null) throw new RepositorySessionLostException($"Ins Repository konnte nicht geschrieben werden: {_failure.Message}", _failure);
         }
 
-        public Task<bool[]> MissingAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => Task.Run(() => engine.FindMissing(this, ids), cancellationToken);
-        public Task<long> PutAsync(IReadOnlyList<StoredChunk> chunks, CancellationToken cancellationToken) => Task.Run(() => engine.PutAsync(this, chunks, verify: true, cancellationToken), cancellationToken);
-        public Task FlushAsync(CancellationToken cancellationToken) => engine.FlushAsync(this, cancellationToken);
-        public Task<SnapshotInfo> CommitAsync(SnapshotDocument snapshot, CancellationToken cancellationToken) => Task.Run(() => engine.CommitAsync(this, snapshot, cancellationToken), cancellationToken);
-        public Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => Task.Run(() => engine.ReadAsync(ids, cancellationToken), cancellationToken);
+        private Task<T> RunAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken) => Task.Run(() => engine.WatchIndexAsync(action), cancellationToken);
+        private Task<T> RunAsync<T>(Func<T> action, CancellationToken cancellationToken) => RunAsync(() => Task.FromResult(action()), cancellationToken);
+
+        public Task<bool[]> MissingAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => RunAsync(() => engine.FindMissing(this, ids), cancellationToken);
+        public Task<long> PutAsync(IReadOnlyList<StoredChunk> chunks, CancellationToken cancellationToken) => RunAsync(() => engine.PutAsync(this, chunks, verify: true, cancellationToken), cancellationToken);
+        public Task FlushAsync(CancellationToken cancellationToken) => engine.WatchIndexAsync(async () => { await engine.FlushAsync(this, cancellationToken); return true; });
+        public Task<SnapshotInfo> CommitAsync(SnapshotDocument snapshot, CancellationToken cancellationToken) => RunAsync(() => engine.CommitAsync(this, snapshot, cancellationToken), cancellationToken);
+        public Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => RunAsync(() => engine.ReadAsync(ids, cancellationToken), cancellationToken);
         public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(string? group, CancellationToken cancellationToken) =>
-            Task.Run<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info).Where(item => MaySee(item.Id, item.Group))], cancellationToken);
-        public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => Task.Run(engine._index.DeletedSnapshots, cancellationToken);
+            RunAsync<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info).Where(item => MaySee(item.Id, item.Group))], cancellationToken);
+        public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => RunAsync(engine._index.DeletedSnapshots, cancellationToken);
         public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => 
-            Task.Run(() => engine.LoadSnapshot(snapshotId) is { } snapshot && MaySee(snapshotId, snapshot.Group) ? snapshot : null, cancellationToken);
-        public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => Task.Run(() => engine.DeleteByHandAsync(snapshotIds, cancellationToken), cancellationToken);
-        public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => Task.Run(() => engine.MarkSnapshot(snapshotId, notes, isProtected), cancellationToken);
-        public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => Task.Run(() => engine.GetStatusAsync(cancellationToken), cancellationToken);
-        public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest maintenance, CancellationToken cancellationToken) => Task.Run(() => engine.MaintainAsync(maintenance, cancellationToken), cancellationToken);
+            RunAsync(() => engine.LoadSnapshot(snapshotId) is { } snapshot && MaySee(snapshotId, snapshot.Group) ? snapshot : null, cancellationToken);
+        public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => RunAsync(() => engine.DeleteByHandAsync(snapshotIds, cancellationToken), cancellationToken);
+        public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => RunAsync(() => { engine.MarkSnapshot(snapshotId, notes, isProtected); return true; }, cancellationToken);
+        public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => RunAsync(() => engine.GetStatusAsync(cancellationToken), cancellationToken);
+        public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest maintenance, CancellationToken cancellationToken) => RunAsync(() => engine.MaintainAsync(maintenance, cancellationToken), cancellationToken);
 
         public Task KeepAliveAsync(CancellationToken cancellationToken)
         {
@@ -816,7 +866,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             lock (engine._gate)
             {
                 // The time for which an interrupted run keeps its blocks counts from its end.
-                if (engine._sessions.Remove(this) && !_closed && request.Purpose == SessionPurpose.Backup) engine.RememberEnd(request.Group, request.RunId);
+                try { if (engine._sessions.Remove(this) && !_closed && request.Purpose == SessionPurpose.Backup) engine.RememberEnd(request.Group, request.RunId); }
+                catch (Exception ex) when (RepositoryIndex.IsDamage(ex)) { engine.LoseIndex(ex); }
                 _closed = true;
             }
             return ValueTask.CompletedTask;
@@ -872,7 +923,9 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     private static string ByteSize(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.0} GB" : $"{bytes / (double)(1L << 20):0} MB";
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(CloseAsync(withStorage: true));
+
+    private async Task CloseAsync(bool withStorage)
     {
         Task[] writing;
         lock (_gate)
@@ -889,7 +942,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         try { _index.SaveTouches(); } catch (Microsoft.Data.Sqlite.SqliteException) { }
         _index.Dispose();
         _dataLock.Dispose();
-        _storage.Dispose();
+        if (withStorage) _storage.Dispose();
         _closing.Dispose();
     }
 

@@ -35,6 +35,9 @@ internal sealed record IndexedSnapshot(SnapshotInfo Info, string FileName, int[]
     public SnapshotState State { get; init; }
 }
 
+/// <summary>What the index gives back is not what was put in.</summary>
+internal sealed class IndexDamagedException(string message, Exception? inner = null) : Exception(message, inner);
+
 /// <summary>
 /// What lies where in a repository, on this computer. Only a memory: everything in it can be read again from the target (the tables at the end of the
 /// packs, the version files), so a lost or damaged index costs time, never data. Blocks are looked up in SQLite (tens of millions fit); the packs
@@ -57,6 +60,44 @@ internal sealed class RepositoryIndex : IDisposable
     private readonly HashSet<int> _touched = [];
     private int _nextPackNo = 1;
 
+    /// <summary>
+    /// Only this is a reason to throw the index away. A file that is locked, a full disk or a missing right would be the same with a new one, and it would have
+    /// forgotten what only the index knows.
+    /// </summary>
+    public static bool IsDamage(Exception exception) => exception is IndexDamagedException or SqliteException { SqliteErrorCode: 11 or 26 };
+
+    private static string MarkerOf(string path) => path + ".damaged";
+
+    /// <summary>The next <see cref="Open"/> starts a new index; until then the file is in use.</summary>
+    public static void MarkDamaged(string path) => File.WriteAllText(MarkerOf(path), "");
+
+    public static RepositoryIndex Open(string path)
+    {
+        if (!File.Exists(MarkerOf(path))) return new RepositoryIndex(path);
+        // The target cannot say which versions were deleted on purpose, and the second copy would bring them back.
+        var deleted = RescueDeleted(path);
+        foreach (var file in new[] { path, path + "-wal", path + "-shm", MarkerOf(path) }) File.Delete(file);
+        var index = new RepositoryIndex(path);
+        foreach (var (id, group, time) in deleted) index.RemoveSnapshot(id, group, time, remember: true);
+        return index;
+    }
+
+    private static List<(string Id, string Group, DateTimeOffset Time)> RescueDeleted(string path)
+    {
+        var deleted = new List<(string, string, DateTimeOffset)>();
+        try
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT id, grp, deleted FROM deleted_snapshot;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) deleted.Add((reader.GetString(0), reader.GetString(1), DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(2))));
+        }
+        catch (Exception ex) when (ex is SqliteException or InvalidCastException or InvalidOperationException or ArgumentOutOfRangeException) { }
+        return deleted;
+    }
+
     public RepositoryIndex(string path)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
@@ -64,7 +105,8 @@ internal sealed class RepositoryIndex : IDisposable
         try
         {
             _connection.Open();
-            Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;");
+            Execute("PRAGMA journal_mode=WAL; PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;");
+            IsReadingIn = false;
             var version = (long)Scalar("PRAGMA user_version;")!;
             if (version > SchemaVersion) throw new RepositoryException("Der Index des Repositorys stammt von einer neueren MatBu-Version.");
             Execute("""
@@ -83,7 +125,8 @@ internal sealed class RepositoryIndex : IDisposable
             _find.CommandText = "SELECT pack, slot, offset, raw, stored, encoding FROM chunk WHERE hash=$hash;";
             _findHash = _find.Parameters.Add("$hash", SqliteType.Blob);
             _find.Prepare();
-            LoadPacks();
+            try { LoadPacks(); }
+            catch (Exception ex) when (ex is InvalidCastException or ArgumentException) { throw new IndexDamagedException("The list of packs cannot be read.", ex); }
         }
         catch
         {
@@ -91,6 +134,13 @@ internal sealed class RepositoryIndex : IDisposable
             throw;
         }
     }
+
+    /// <summary>
+    /// Normally every commit is on the disk before MatBu goes on: files at the target are removed right after it, and a power failure must not bring back an index
+    /// that still counts on them. That takes about 10 ms, nothing beside writing a pack of 32 MB. While thousands of packs are read in from the target it would double
+    /// the time, and what is lost of that is read in again.
+    /// </summary>
+    public bool IsReadingIn { set { lock (_gate) Execute($"PRAGMA synchronous={(value ? "NORMAL" : "FULL")};"); } }
 
     // ---- Packs --------------------------------------------------------------------------------------------------------------------
 
@@ -194,8 +244,7 @@ internal sealed class RepositoryIndex : IDisposable
         {
             // A number is never used twice: blocks of a removed pack may still carry it until they are cleared.
             no = _nextPackNo++;
-            using var next = Command("INSERT INTO meta(key,value) VALUES('next-pack',$value) ON CONFLICT(key) DO UPDATE SET value=excluded.value;", transaction, ("$value", _nextPackNo.ToString()));
-            next.ExecuteNonQuery();
+            SetMeta("next-pack", _nextPackNo.ToString(), transaction);
         }
         var pack = new PackInfo { No = no, Id = id, Kind = kind, Size = size, Count = entries.Count, WrittenUtc = now, TouchedDay = DayOf(now), State = PackState.Ok };
         using (var insert = Command("""
@@ -338,15 +387,30 @@ internal sealed class RepositoryIndex : IDisposable
         }
     }
 
-    /// <summary>The note and the protection. Apart from the state, because somebody may write them while a check walks through the version.</summary>
-    public void SetSnapshotInfo(SnapshotInfo info)
+    /// <summary>
+    /// The note and the protection, in one step with the number of the change. Apart from the state, because somebody may write them while a check walks through the
+    /// version. Null when nothing changes, or when a <paramref name="number"/> from the target is not newer than what is known here.
+    /// </summary>
+    public (SnapshotInfo Info, long Number)? Mark(string id, string? notes, bool? isProtected, long? number = null)
     {
         lock (_gate)
         {
-            using var command = Command("UPDATE snapshot SET info=$info WHERE id=$id;", null, ("$info", RepositoryJson.ToBytes(info)), ("$id", info.Id));
-            command.ExecuteNonQuery();
+            if (Snapshots(null, id) is not [{ Info: var info }]) return null;
+            var known = MarkNumber(id);
+            var changed = info with { Notes = notes ?? info.Notes, Protected = isProtected ?? info.Protected };
+            if (number is null ? changed == info : number <= known) return null;
+            using var transaction = _connection.BeginTransaction();
+            using (var command = Command("UPDATE snapshot SET info=$info WHERE id=$id;", transaction, ("$info", RepositoryJson.ToBytes(changed)), ("$id", id))) command.ExecuteNonQuery();
+            SetMeta(MarkKey + id, (number ?? known + 1).ToString(), transaction);
+            transaction.Commit();
+            return (changed, number ?? known + 1);
         }
     }
+
+    private const string MarkKey = "mark/";
+
+    /// <summary>The number of the last change of the note or the protection; 0 when there was none.</summary>
+    public long MarkNumber(string id) => long.TryParse(GetMeta(MarkKey + id), out var number) ? number : 0;
 
     public void SetSnapshotState(string id, SnapshotState state, int[]? packs = null)
     {
@@ -364,6 +428,8 @@ internal sealed class RepositoryIndex : IDisposable
         {
             using var transaction = _connection.BeginTransaction();
             using (var command = Command("DELETE FROM snapshot WHERE id=$id;", transaction, ("$id", id))) command.ExecuteNonQuery();
+            // If the version ever comes back, its note is read again.
+            using (var command = Command("DELETE FROM meta WHERE key=$key;", transaction, ("$key", MarkKey + id))) command.ExecuteNonQuery();
             if (remember)
                 using (var command = Command("INSERT OR REPLACE INTO deleted_snapshot(id,grp,deleted) VALUES($id,$grp,$deleted);", transaction,
                     ("$id", id), ("$grp", group), ("$deleted", now.ToUnixTimeSeconds())))
@@ -385,12 +451,15 @@ internal sealed class RepositoryIndex : IDisposable
     }
 
     /// <summary>Newest first.</summary>
-    public IReadOnlyList<IndexedSnapshot> Snapshots(string? group = null)
+    public IReadOnlyList<IndexedSnapshot> Snapshots(string? group = null) => Snapshots(group, null);
+
+    private IReadOnlyList<IndexedSnapshot> Snapshots(string? group, string? id)
     {
         lock (_gate)
         {
-            using var command = Command($"SELECT info, file, packs, state, length(document) FROM snapshot {(group is null ? "" : "WHERE grp=$grp")} ORDER BY created DESC, id DESC;", null);
-            if (group is not null) command.Parameters.AddWithValue("$grp", group);
+            using var command = Command($"SELECT info, file, packs, state, length(document) FROM snapshot {(id is not null ? "WHERE id=$id" : group is null ? "" : "WHERE grp=$grp")} ORDER BY created DESC, id DESC;", null);
+            if (id is not null) command.Parameters.AddWithValue("$id", id);
+            else if (group is not null) command.Parameters.AddWithValue("$grp", group);
             using var reader = command.ExecuteReader();
             var result = new List<IndexedSnapshot>();
             while (reader.Read())
@@ -398,8 +467,10 @@ internal sealed class RepositoryIndex : IDisposable
                 var state = (SnapshotState)reader.GetInt32(3);
                 var packs = PackNumbers((byte[])reader[2]);
                 var isUnreadable = state != SnapshotState.Ok && (packs.Contains(UnknownPacks) || reader.GetInt64(4) == 0);
-                var info = RepositoryJson.FromBytes<SnapshotInfo>((byte[])reader[0]) with { State = state, IsUnreadable = isUnreadable };
-                result.Add(new IndexedSnapshot(info, reader.GetString(1), packs) { State = state });
+                SnapshotInfo info;
+                try { info = RepositoryJson.FromBytes<SnapshotInfo>((byte[])reader[0]); }
+                catch (System.Text.Json.JsonException ex) { throw new IndexDamagedException("The description of a version cannot be read.", ex); }
+                result.Add(new IndexedSnapshot(info with { State = state, IsUnreadable = isUnreadable }, reader.GetString(1), packs) { State = state });
             }
             return result;
         }
@@ -435,11 +506,13 @@ internal sealed class RepositoryIndex : IDisposable
         }
     }
 
-    public void SetMeta(string key, string value)
+    public void SetMeta(string key, string value) => SetMeta(key, value, null);
+
+    private void SetMeta(string key, string value, SqliteTransaction? transaction)
     {
         lock (_gate)
         {
-            using var command = Command("INSERT INTO meta(key,value) VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=excluded.value;", null, ("$key", key), ("$value", value));
+            using var command = Command("INSERT INTO meta(key,value) VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=excluded.value;", transaction, ("$key", key), ("$value", value));
             command.ExecuteNonQuery();
         }
     }

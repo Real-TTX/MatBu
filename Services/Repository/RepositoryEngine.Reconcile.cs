@@ -65,35 +65,39 @@ public sealed partial class RepositoryEngine
             }
         }
 
-        foreach (var (id, length) in present)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (_index.FindPack(id) is not null || _unreadablePacks.Contains(id)) continue;
-            changed = true;
-            try
-            {
-                var (kind, entries) = await ReadPackTableAsync(PackInfo.PathOf(id), length, cancellationToken);
-                lock (_gate) _index.AddPack(id, kind, length, entries, Now);
-            }
-            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
-            {
-                _logger.LogWarning("Pack {Pack} of repository {Repository} cannot be read in: {Message}", id, Location, ex.Message);
-                // A pack gets its name only when it is complete, so versions may rely on it: whatever is left of it is kept for them.
-                if (await ScanPackAsync(PackInfo.PathOf(id), length, cancellationToken) is { Entries.Count: > 0 } rest)
-                {
-                    lock (_gate) _index.SetPackState(_index.AddPack(id, rest.Kind, length, rest.Entries, Now).No, PackState.Damaged);
-                    continue;
-                }
-                if (ex is InvalidDataException { InnerException: not null }) _unreadablePacks.Add(id);
-                else if (mayWrite) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
-            }
-        }
+        var unknown = present.Where(pack => _index.FindPack(pack.Key) is null && !_unreadablePacks.Contains(pack.Key)).ToList();
+        changed |= unknown.Count > 0;
+        if (unknown.Count > 0) _index.IsReadingIn = true;
+        try { foreach (var (id, length) in unknown) await ReadInPackAsync(id, length, mayWrite, cancellationToken); }
+        finally { if (unknown.Count > 0) _index.IsReadingIn = false; }
 
         changed |= await ReconcileSnapshotsAsync(mayWrite, cancellationToken);
         if (changed) await RefreshSnapshotStatesAsync(cancellationToken);
         _lastReconcile = started;
         _reconciledAtLoss = losses;
         _index.SetMetaTime("last-reconcile", started);
+    }
+
+    private async Task ReadInPackAsync(ChunkId id, long length, bool mayWrite, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var (kind, entries) = await ReadPackTableAsync(PackInfo.PathOf(id), length, cancellationToken);
+            lock (_gate) _index.AddPack(id, kind, length, entries, Now);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
+        {
+            _logger.LogWarning("Pack {Pack} of repository {Repository} cannot be read in: {Message}", id, Location, ex.Message);
+            // A pack gets its name only when it is complete, so versions may rely on it: whatever is left of it is kept for them.
+            if (await ScanPackAsync(PackInfo.PathOf(id), length, cancellationToken) is { Entries.Count: > 0 } rest)
+            {
+                lock (_gate) _index.SetPackState(_index.AddPack(id, rest.Kind, length, rest.Entries, Now).No, PackState.Damaged);
+                return;
+            }
+            if (ex is InvalidDataException { InnerException: not null }) _unreadablePacks.Add(id);
+            else if (mayWrite) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
+        }
     }
 
     private async Task<(ChunkKind Kind, IReadOnlyList<PackEntry> Entries)> ReadPackTableAsync(string path, long length, CancellationToken cancellationToken)
@@ -158,10 +162,7 @@ public sealed partial class RepositoryEngine
 
     private async Task<bool> ReconcileSnapshotsAsync(bool mayWrite, CancellationToken cancellationToken)
     {
-        // Set once the notes and the protection of all known versions were read; an interrupted attempt does it again.
-        const string marksRead = "marks-read";
         var isTakenOver = _index.GetMeta(TakenOver) is "yes";
-        if (isTakenOver) _index.SetMeta(marksRead, "");
         var changed = false;
         var known = _index.Snapshots().ToDictionary(item => item.Info.Id);
         // A second file with the same id must not make the repository unusable; the one the index knows counts, otherwise the oldest.
@@ -177,7 +178,6 @@ public sealed partial class RepositoryEngine
             // Unknown, or known only by its name because nobody could read it so far.
             var isUnread = copy is not { Length: > 0 };
             if (!isUnread && (item!.State == SnapshotState.Damaged || copy!.Length == file.Length)) continue;
-            if (item is null) _index.SetMeta(marksRead, "");
             try
             {
                 var content = await ReadTargetFileAsync(() => _storage.ReadFileAsync("snapshots/" + file.Name, MaximumSnapshotFile, cancellationToken), isKnownAsDamaged: item is not null && isUnread, cancellationToken) ?? [];
@@ -198,10 +198,13 @@ public sealed partial class RepositoryEngine
             }
         }
 
-        foreach (var item in known.Values.Where(item => !files.ContainsKey(item.Info.Id)))
+        var gone = known.Values.Where(item => !files.ContainsKey(item.Info.Id)).ToList();
+        var trash = gone.Count > 0 && !isTakenOver ? await ListTrashAsync(cancellationToken) : [];
+        foreach (var item in gone)
         {
             changed = true;
-            if (isTakenOver) _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: true);
+            // In the trash: MatBu has deleted it, and an index that does not know (put back from a backup, or the end of MatBu came in between) must not bring it back.
+            if (isTakenOver || trash.Contains(item.FileName)) _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: true);
             else if (_index.SnapshotFile(item.Info.Id) is { Length: > 0 })
             {
                 if (mayWrite) await RestoreSnapshotFileAsync(item, cancellationToken);
@@ -209,18 +212,22 @@ public sealed partial class RepositoryEngine
             else _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: false);
         }
 
-        if (_index.GetMeta(marksRead) is not "yes")
-        {
-            await ReadMarksAsync(cancellationToken);
-            _index.SetMeta(marksRead, "yes");
-        }
+        await CompareMarksAsync(mayWrite, cancellationToken);
         if (isTakenOver) _index.SetMeta(TakenOver, "");
         return changed;
     }
 
+    private async Task<HashSet<string>> ListTrashAsync(CancellationToken cancellationToken)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var day in (await _storage.ListAsync("trash", cancellationToken)).Where(entry => entry.IsFolder))
+            names.UnionWith((await _storage.ListAsync("trash/" + day.Name, cancellationToken)).Select(file => file.Name));
+        return names;
+    }
+
     private async Task RestoreSnapshotFileAsync(IndexedSnapshot item, CancellationToken cancellationToken)
     {
-        if (_index.SnapshotFile(item.Info.Id) is not { Length: > 0 } copy) return;
+        if (CopyOf(item.Info.Id) is not { } copy) return;
         _logger.LogWarning("Version file {File} of repository {Repository} is written again from the copy in the index", item.FileName, Location);
         await RetryAsync(() => WriteSmallAsync(_storage, "snapshots/" + item.FileName, copy, cancellationToken), cancellationToken);
     }
@@ -263,39 +270,48 @@ public sealed partial class RepositoryEngine
     /// </summary>
     private void MarkSnapshot(string snapshotId, string? notes, bool? isProtected)
     {
-        var item = _index.Snapshots().FirstOrDefault(item => item.Info.Id == snapshotId) ?? throw new RepositoryException("Diese Version gibt es nicht mehr.");
-        var info = item.Info with { Notes = notes ?? item.Info.Notes, Protected = isProtected ?? item.Info.Protected };
-        if (info == item.Info) return;
-        _index.SetSnapshotInfo(info);
-        if (_options.ReadOnly) return;
-        var counter = long.TryParse(_index.GetMeta("mark/" + snapshotId), out var last) ? last + 1 : 1;
-        _index.SetMeta("mark/" + snapshotId, counter.ToString());
+        if (_index.SnapshotFile(snapshotId) is null) throw new RepositoryException("Diese Version gibt es nicht mehr.");
+        if (_index.Mark(snapshotId, notes, isProtected) is { } mark && !_options.ReadOnly) WriteMark(mark.Info, mark.Number);
+    }
+
+    private void WriteMark(SnapshotInfo info, long number)
+    {
+        var path = $"marks/{info.Id}-{number:D6}.json";
+        lock (_gate)
+            if (!_marksInWork.Add(path)) return;
         var content = RepositoryJson.ToBytes(new SnapshotMark(info.Notes, info.Protected));
         _ = Task.Run(async () =>
         {
-            try { await RetryAsync(() => WriteSmallAsync(_storage, $"marks/{snapshotId}-{counter:D6}.json", content, _closing.Token), _closing.Token); }
-            catch (Exception ex) { _logger.LogWarning(ex, "The note of version {Snapshot} could not be written to {Repository}", snapshotId, Location); }
+            try { await RetryAsync(() => WriteSmallAsync(_storage, path, content, _closing.Token), _closing.Token); }
+            catch (Exception ex) { _logger.LogWarning(ex, "The note of version {Snapshot} could not be written to {Repository} and will be written later", info.Id, Location); }
+            finally { lock (_gate) _marksInWork.Remove(path); }
         });
     }
 
-    private async Task ReadMarksAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Notes and protection stand here and at the target, each with the number of its change, and the higher number counts. So neither an index that was put back nor
+    /// a file that never arrived takes the protection from a version.
+    /// </summary>
+    private async Task CompareMarksAsync(bool mayWrite, CancellationToken cancellationToken)
     {
-        var marks = (await _storage.ListAsync("marks", cancellationToken)).Where(file => !file.IsFolder && file.Name.Length == 44 && file.Name.EndsWith(".json", StringComparison.Ordinal));
-        var snapshots = _index.Snapshots().ToDictionary(item => item.Info.Id);
-        foreach (var mark in marks.GroupBy(file => file.Name[..32]).Select(group => group.MaxBy(file => file.Name, StringComparer.Ordinal)))
+        var files = (await _storage.ListAsync("marks", cancellationToken)).Where(file => !file.IsFolder && file.Name.Length == 44 && file.Name.EndsWith(".json", StringComparison.Ordinal))
+            .GroupBy(file => file.Name[..32]).ToDictionary(group => group.Key, group => group.Select(file => file.Name).Max(StringComparer.Ordinal)!);
+        foreach (var item in _index.Snapshots())
         {
-            if (!snapshots.TryGetValue(mark.Name[..32], out var item) ) continue;
-            // A note of today may still be on its way to the target.
-            var number = long.TryParse(mark.Name.AsSpan(33, 6), out var parsed) ? parsed : 0;
-            if (long.TryParse(_index.GetMeta("mark/" + item.Info.Id), out var newest) && newest >= number) continue;
+            var file = files.GetValueOrDefault(item.Info.Id);
+            var there = file is not null && long.TryParse(file.AsSpan(33, 6), out var number) ? number : 0;
+            var here = _index.MarkNumber(item.Info.Id);
+            // Without a number: MatBu ended between the two when it still wrote them down one after the other.
+            if (here == 0 && (item.Info.Protected || item.Info.Notes.Length > 0)) here = 1;
+            if (there < here && mayWrite) WriteMark(item.Info, here);
+            if (there <= here) continue;
             try
             {
-                if (await ReadTargetFileAsync(() => _storage.ReadFileAsync("marks/" + mark.Name, 1024 * 1024, cancellationToken), isKnownAsDamaged: false, cancellationToken) is not { } content) continue;
+                if (await ReadTargetFileAsync(() => _storage.ReadFileAsync("marks/" + file, 1024 * 1024, cancellationToken), isKnownAsDamaged: false, cancellationToken) is not { } content) continue;
                 var value = RepositoryJson.FromBytes<SnapshotMark>(content);
-                _index.SetSnapshotInfo(item.Info with { Notes = value.Notes ?? "", Protected = value.Protected });
-                _index.SetMeta("mark/" + item.Info.Id, number.ToString());
+                _index.Mark(item.Info.Id, value.Notes ?? "", value.Protected, there);
             }
-            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", mark.Name, Location); }
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", file, Location); }
         }
     }
 }

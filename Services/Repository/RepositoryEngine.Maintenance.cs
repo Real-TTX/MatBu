@@ -490,8 +490,8 @@ public sealed partial class RepositoryEngine
         if (_options.ReadOnly) return;
         foreach (var item in _index.Snapshots())
         {
-            // Empty when nobody could ever read it.
-            if (_index.SnapshotFile(item.Info.Id) is not { Length: > 0 } copy) continue;
+            // Null when nobody could ever read it.
+            if (CopyOf(item.Info.Id) is not { } copy) continue;
             try { if (await ReadTargetFileAsync(() => _storage.HashAsync("snapshots/" + item.FileName, cancellationToken), isKnownAsDamaged: false, cancellationToken) is { } found && found.Hash == ChunkId.Of(copy)) continue; }
             catch (InvalidDataException) { }
             await _exclusive.WaitAsync(cancellationToken);
