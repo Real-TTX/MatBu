@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
 using MatBu.Services;
 using MatPlatform;
 using Microsoft.Extensions.DependencyInjection;
@@ -334,6 +336,21 @@ public sealed class PlatformStateTests(SeededFactory site) : IClassFixture<Seede
         Assert.Equal(SeededFactory.StoredBytes, values.GetProperty("storageUsed").GetProperty("value").GetInt64());
         Assert.Equal(1, values.GetProperty("objectsAttention").GetProperty("value").GetInt32());
         Assert.Equal(0, values.GetProperty("runningJobs").GetProperty("value").GetInt32());
+    }
+
+    [Fact]
+    public void An_object_nobody_has_tested_yet_raises_no_alarm_but_a_failed_test_does()
+    {
+        using var own = new MatBuFactory();
+        var store = own.Services.GetRequiredService<PersistentStore>();
+        var biz = new Biz(store, new AppUser { Id = 7, UserName = "test", Role = UserRole.Admin }, own.Services);
+        store.Update(data => data.Objects.Add(new BackupObject { Id = 900, Name = "Neu", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = "/neu", Status = ObjectStatus.Warning, InstanceId = 1 }));
+        Assert.Equal(0, ActivatorUtilities.CreateInstance<MatBuStatusService>(own.Services).GetStatus().ObjectsNeedingAttention);
+        Assert.True(MonitoringLogic.Health(biz, null).Healthy);
+
+        store.Update(data => data.Objects.First(item => item.Id == 900).LastTestDate = DateTimeOffset.UtcNow);
+        Assert.Equal(1, ActivatorUtilities.CreateInstance<MatBuStatusService>(own.Services).GetStatus().ObjectsNeedingAttention);
+        Assert.False(MonitoringLogic.Health(biz, null).Healthy);
     }
 
     [Fact]
