@@ -501,6 +501,7 @@ public static class BackupTaskLogic
             return;
         }
 
+        if (!BackupMethodPolicy.IsChunked(values.Method)) throw BackupMethodPolicy.Unknown(values.Method);
         if (!ChunkSizesMiB.Contains(values.ChunkSizeMiB))
         {
             throw new BizException("Für blockbasierte Methoden sind 4, 8, 16 oder 32 MiB erlaubt.", nameof(BackupTask.ChunkSizeMiB));

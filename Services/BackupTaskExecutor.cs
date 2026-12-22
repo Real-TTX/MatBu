@@ -88,6 +88,9 @@ public sealed class BackupTaskExecutor(
                 return;
             }
 
+            // Everything below is "Full".
+            if (task.Method != BackupMethod.Full) throw BackupMethodPolicy.Unknown(task.Method);
+
             if (task.Method == BackupMethod.Full &&
                 sourceInstance.Role == InstanceRole.Secondary &&
                 targetInstance.Role == InstanceRole.Primary)
@@ -200,10 +203,12 @@ public sealed class BackupTaskExecutor(
             var incrementalCheckpoint = string.IsNullOrWhiteSpace(currentJob.TransferId)
                 ? string.Empty
                 : incrementalSources.TransferDirectory(currentJob.TransferId);
-            var checkpoint = BackupMethodPolicy.IsChunked(task.Method)
+            // An unknown method is what may have led here.
+            var chunked = Enum.IsDefined(task.Method) && BackupMethodPolicy.IsChunked(task.Method);
+            var checkpoint = chunked
                 ? incrementalCheckpoint
                 : File.Exists(partialPath) ? partialPath : cachePath;
-            var bytes = BackupMethodPolicy.IsChunked(task.Method)
+            var bytes = chunked
                 ? currentJob.BytesTransferred
                 : File.Exists(checkpoint) ? new FileInfo(checkpoint).Length : 0;
             MarkJob(job.Id, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
@@ -1022,8 +1027,7 @@ public sealed class BackupTaskExecutor(
         {
             try { await transfers.CancelTransferAsync(job.Id, current.TransferId, CancellationToken.None); }
             catch (Exception ex) { logger.LogWarning(ex, "Cancel cleanup of transfer artifacts failed for job {JobId}", job.Id); }
-            if (BackupMethodPolicy.IsChunked(task.Method))
-                TryDeleteDirectory(incrementalSources.TransferDirectory(current.TransferId));
+            TryDeleteDirectory(incrementalSources.TransferDirectory(current.TransferId));
         }
         TryDelete(cachePath);
         TryDelete(partialPath);

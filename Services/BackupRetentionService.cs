@@ -89,6 +89,11 @@ public sealed partial class BackupRetentionService(
         (string Username, string Password)? credential,
         CancellationToken cancellationToken)
     {
+        // Before anything is deleted: the caller marks all of them as expired, also one that nothing below takes care of.
+        foreach (var version in expiredVersions)
+            if (!BackupMethodPolicy.IsChunked(version.Method) && version.Method is not (BackupMethod.Full or BackupMethod.ProxmoxNative))
+                throw BackupMethodPolicy.Unknown(version.Method);
+
         foreach (var version in expiredVersions.Where(version => version.Method == BackupMethod.Full))
         {
             cancellationToken.ThrowIfCancellationRequested();
