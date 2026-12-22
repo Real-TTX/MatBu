@@ -94,6 +94,24 @@ public sealed class DeduplicatedJobTests
     }
 
     [Fact]
+    public async Task Only_files_that_are_really_gone_hold_the_old_versions_and_the_run_says_how_many()
+    {
+        using var rig = CreateRig();
+        for (var index = 0; index < 60; index++) rig.Write($"{(index < 40 ? "fotos" : "briefe")}/{index}.txt", BitConverter.GetBytes(index));
+        await rig.RunSuccessfullyAsync();
+        Directory.Move(Path.Combine(rig.Source, "fotos"), Path.Combine(rig.Source, "bilder"));
+        await rig.RunSuccessfullyAsync();
+        Assert.False(rig.Store.Query(data => data.Tasks.Single().RetentionHold));
+
+        Directory.Delete(Path.Combine(rig.Source, "briefe"), recursive: true);
+        var job = await rig.RunSuccessfullyAsync();
+        Assert.True(rig.Store.Query(data => data.Tasks.Single().RetentionHold));
+        Assert.Contains(rig.Store.ReadRun(job.Id).JobSteps, step => step.TransferJobId == job.Id && step.Message.StartsWith("20 von 60 Dateien der letzten Version fehlen"));
+        // A Secondary that does not count them yet.
+        Assert.StartsWith("Viele Dateien", BackupTaskExecutor.ExplainShrunkenSource(new SnapshotRunResult { SourceShrank = true, ParentFiles = 60 }));
+    }
+
+    [Fact]
     public async Task The_explorer_shows_the_folders_and_hands_out_single_files()
     {
         using var rig = CreateRig();

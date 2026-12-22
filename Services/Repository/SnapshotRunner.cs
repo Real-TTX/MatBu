@@ -23,6 +23,8 @@ public sealed record SnapshotRunResult
     public bool WasCompletedBefore { get; init; }
     public bool SourceShrank { get; init; }
     public long ParentFiles { get; init; }
+    /// <summary>0 with <see cref="SourceShrank"/>: a Secondary that does not count them yet.</summary>
+    public long GoneFiles { get; init; }
     public long WarningCount { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
@@ -67,6 +69,7 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
             WasCompletedBefore = result.WasCompletedBefore,
             SourceShrank = result.SourceShrank,
             ParentFiles = result.ParentFiles,
+            GoneFiles = result.GoneFiles,
             WarningCount = result.WarningCount,
             Warnings = result.Warnings
         };

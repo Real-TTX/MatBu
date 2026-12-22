@@ -49,6 +49,8 @@ public sealed record SnapshotBuildResult
     /// <summary>At least 20 % of the files of the last version are gone, or more than half of a few: old versions must not be deleted until someone has looked.</summary>
     public bool SourceShrank { get; init; }
     public long ParentFiles { get; init; }
+    /// <summary>Files of the last version that are neither at their place nor, with the same content, anywhere else.</summary>
+    public long GoneFiles { get; init; }
 }
 
 /// <summary>How far a run is; <see cref="TotalBytes"/> is the size of the last version until the scan is through, and 0 while nothing says how much there is.</summary>

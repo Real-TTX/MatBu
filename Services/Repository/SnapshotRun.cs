@@ -32,6 +32,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private readonly Dictionary<string, CheckpointFile> _openFiles = [];
     private readonly HashSet<string> _keptFolders = [];
     private readonly List<string> _warnings = [], _unreadFolders = [];
+    private readonly RenamedFiles _renamed = new();
     private KnownVersion? _parent, _interrupted;
     private BuildCheckpoint? _checkpoint;
     private ManifestEntry? _last;
@@ -96,11 +97,13 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
 
         await _manifest.FinishAsync(_cancellationToken);
         await _blocks.DrainAsync();
+        var goneFiles = _goneFiles - _renamed.Count();
         var outcome = new CheckpointOutcome
         {
             Scan = new ScanWindow(_started, Now),
-            SourceShrank = SnapshotBuilder.HasShrunk(_goneFiles, _files, parentFiles),
+            SourceShrank = SnapshotBuilder.HasShrunk(goneFiles, _files, parentFiles),
             ParentFiles = parentFiles,
+            GoneFiles = goneFiles,
             WarningCount = _warningCount,
             Warnings = _warnings
         };
@@ -109,7 +112,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         var info = await _session.CommitAsync(CreateDocument(), _cancellationToken);
         Finish(info.Id, outcome.Scan);
         _logger.LogInformation("Version {Snapshot} of {Group}: {Files} files, {Bytes} bytes, {Read} read, {New} new, {Warnings} warnings", info.Id, _request.Group, _files, _bytes, info.Stats.ReadBytes, info.Stats.NewBytes, _warningCount);
-        return new SnapshotBuildResult { Snapshot = info, Warnings = _warnings, WarningCount = _warningCount, SourceShrank = outcome.SourceShrank, ParentFiles = parentFiles };
+        return new SnapshotBuildResult { Snapshot = info, Warnings = _warnings, WarningCount = _warningCount, SourceShrank = outcome.SourceShrank, ParentFiles = parentFiles, GoneFiles = goneFiles };
     }
 
     private SnapshotDocument CreateDocument() => new()
@@ -234,6 +237,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         else if (entry.Type == EntryType.File) result = await ProcessFileAsync(entry, previous, interrupted);
         else result = entry;
         if (result is null) return;
+        if (previous is null && Parent is not null && result.Type is EntryType.File or EntryType.HardLink) _renamed.AddNew(result);
         await WriteAsync(result);
         if (result.Warning is { } warning) Warn(result.Path, warning);
     }
@@ -258,9 +262,15 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
                 if (IsUnreadInParent(known.Entry.Path)) AddUnread(known.Entry.Path);
             }
             // What is no longer selected is not missing.
-            else if (isFile && SourceSelection.Includes(known.Entry.Path, _source.Info.Selection)) _goneFiles++;
+            else if (isFile && SourceSelection.Includes(known.Entry.Path, _source.Info.Selection)) MarkGone(known.Entry);
         }
         return null;
+    }
+
+    private void MarkGone(ManifestEntry entry)
+    {
+        _goneFiles++;
+        _renamed.AddGone(entry);
     }
 
     private bool IsKept(string folder)

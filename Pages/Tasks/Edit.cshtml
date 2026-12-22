@@ -323,7 +323,7 @@
             <div class="mat-stack">
                 @if (Model.HeldRepositoryId is { } held)
                 {
-                    <div class="mat-alert mat-alert--warning">@Ui.Icon("shield")<div class="mat-alert__body"><strong>Alte Versionen werden gerade nicht gelöscht.</strong> Die Quelle hat beim letzten Lauf einen großen Teil ihrer Dateien verloren. Ist das so gewollt, lässt sich die Aufbewahrung <a asp-page="/Objects/Repository" asp-route-id="@held">beim Repository</a> wieder freigeben.</div></div>
+                    <div class="mat-alert mat-alert--warning">@Ui.Icon("shield")<div class="mat-alert__body"><strong>Alte Versionen werden gerade nicht gelöscht.</strong> Viele Dateien der Quelle fehlen oder haben jetzt einen anderen Namen und Inhalt. Ist das so gewollt, lässt sich die Aufbewahrung <a asp-page="/Objects/Repository" asp-route-id="@held">beim Repository</a> wieder freigeben.</div></div>
                 }
                 @* js/task-form.js: Proxmox as the source and the deduplicating method. *@
                 <div class="mat-alert mat-alert--info" id="proxmox-retention-note" hidden>@Ui.Icon("info")<div class="mat-alert__body">Wie lange die Versionen von Proxmox bleiben und wohin eine zweite Kopie geht, steht beim Proxmox-Zugang des Ziels (Objects → Repository). So gilt für alle Backups eines Gastes dieselbe Regel.</div></div>

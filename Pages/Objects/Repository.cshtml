@@ -37,7 +37,7 @@
 {
     <form method="post" asp-page-handler="Release" asp-route-id="@Model.Id" asp-route-taskId="@task.Id">
         <div class="mat-alert mat-alert--warning"><icon name="shield" /><div class="mat-alert__body">
-            <strong>Alte Versionen von „@task.Name“ werden nicht gelöscht.</strong> Die Quelle hat beim letzten Lauf einen großen Teil ihrer Dateien verloren. Ist das so gewollt, die Aufbewahrung wieder freigeben.
+            <strong>Alte Versionen von „@task.Name“ werden nicht gelöscht.</strong> Viele Dateien der Quelle fehlen oder haben jetzt einen anderen Namen und Inhalt. Ist das so gewollt, die Aufbewahrung wieder freigeben.
             @if (Model.CanEdit) { <div class="mat-row"><button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" data-confirm="Alte Versionen von „@task.Name“ nach der Aufbewahrung wieder löschen?" data-confirm-ok="Freigeben"><icon name="check" /><span>Aufbewahrung freigeben</span></button></div> }
         </div></div>
     </form>
