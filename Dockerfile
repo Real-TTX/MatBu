@@ -41,7 +41,8 @@ COPY --from=build /app/publish .
 
 ENV ASPNETCORE_URLS=http://+:9293 \
     MATBU_DATA_PATH=/data
-EXPOSE 9293
+# 8007: the receiver for Proxmox VE, open only while there is an access for it.
+EXPOSE 9293 8007
 
 # Everything MatBu keeps lives in /data: the database, the keys, the settings, the transfer cache.
 VOLUME ["/data"]

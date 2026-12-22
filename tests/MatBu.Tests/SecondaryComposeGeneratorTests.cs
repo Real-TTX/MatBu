@@ -21,6 +21,15 @@ public sealed class SecondaryComposeGeneratorTests
     }
 
     [Fact]
+    public void ThePortForProxmoxIsOpenedOnlyWhenOneBacksUpToThisSecondary()
+    {
+        var compose = SecondaryComposeGenerator.Generate("https://backup.example.de", "token", receivesProxmox: true).ReplaceLineEndings("\n");
+
+        Assert.Contains("      - \"host.docker.internal:host-gateway\"\n    ports:\n      # Hierher sichert Proxmox.\n      - \"8007:8007\"\n    environment:\n      MATBU_INSTANCE_ROLE: Secondary\n", compose);
+        Assert.Contains("      - \"host.docker.internal:host-gateway\"\n    environment:\n      MATBU_INSTANCE_ROLE: Secondary\n", SecondaryComposeGenerator.Generate("https://backup.example.de", "token").ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
     public void TheSecondaryRunsTheChannelOfItsPrimary()
     {
         Assert.Contains("image: ghcr.io/real-ttx/matbu:nightly", SecondaryComposeGenerator.Generate("https://backup.example.de", "token", "nightly"));

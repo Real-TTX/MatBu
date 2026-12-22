@@ -15,7 +15,8 @@ public sealed partial class RepositoryEngine
 
     private async Task<MaintenanceResult> MaintainAsync(MaintenanceRequest request, CancellationToken cancellationToken)
     {
-        if (_options.ReadOnly) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
+        // Checking alone changes nothing at the target.
+        if (_options.ReadOnly && (request.Retention.Count > 0 || request.Cleanup || request.FreeNow)) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
         var messages = new List<string>();
         var deleted = new List<string>();
         int removed = 0, rewritten = 0, checkedPacks = 0, damaged = 0;
@@ -24,9 +25,9 @@ public sealed partial class RepositoryEngine
         await _exclusive.WaitAsync(cancellationToken);
         try
         {
-            await EnsureOwnerAsync(cancellationToken);
+            if (!_options.ReadOnly) await EnsureOwnerAsync(cancellationToken);
             await ReconcileIfOldAsync(cancellationToken);
-            if (EnsureClock(messages))
+            if (!_options.ReadOnly && EnsureClock(messages))
             {
                 if (request.Retention.Count > 0) deleted.AddRange(await ApplyRetentionAsync(request.Retention, cancellationToken));
                 if (request.Cleanup || request.FreeNow) (removed, freed) = await CleanUpAsync(request.FreeNow, messages, cancellationToken);

@@ -14,6 +14,19 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
 
+// "repository …": reads a repository without starting MatBu (docs/REPOSITORY-FORMAT.md).
+if (args is [RepositoryCommandLine.Command, .. var command])
+{
+    using var stop = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, pressed) =>
+    {
+        pressed.Cancel = true;
+        stop.Cancel();
+    };
+    Environment.ExitCode = RepositoryCommandLine.RunAsync(command, Console.Out, Console.Error, stop.Token).GetAwaiter().GetResult();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var dataPath = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? Path.Combine(builder.Environment.ContentRootPath, "data");
 var dataProtectionKeysPath = Path.Combine(dataPath, "keys");

@@ -833,7 +833,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
         Wiederherstellen auch ohne den bisherigen Server:
           - ein neues MatBu installieren, dieses Ziel anlegen und auf der Seite seines Repositorys „Repository übernehmen“ wählen, oder
-          - docker run --rm -v <Ordner mit MatBu>:/ziel -v <Ausgabe>:/ausgabe ghcr.io/real-ttx/matbu repository restore /ziel --version <Kennung> --to /ausgabe
+          - docker run --rm -v <Ordner mit MatBu>:/ziel:ro ghcr.io/real-ttx/matbu repository ls /ziel
+            docker run --rm -v <Ordner mit MatBu>:/ziel:ro -v <Ausgabe>:/ausgabe ghcr.io/real-ttx/matbu repository restore /ziel --version <Kennung> --to /ausgabe
 
         Der Aufbau aller Dateien ist beschrieben in docs/REPOSITORY-FORMAT.md im Quelltext von MatBu.
         """;

@@ -4,12 +4,12 @@ using Microsoft.Win32.SafeHandles;
 namespace MatBu.Services.Repository;
 
 /// <summary>A repository in a folder of this computer (also a NAS share that is mounted there).</summary>
-public sealed class LocalRepositoryStorage(string target) : IRepositoryStorage
+public sealed class LocalRepositoryStorage(string target, string folder = LocalRepositoryStorage.RepositoryFolder) : IRepositoryStorage
 {
     public const string RepositoryFolder = "MatBu/repository";
     private const string Incoming = "incoming";
     private readonly string _target = Path.GetFullPath(target);
-    private readonly string _root = Path.GetFullPath(Path.Combine(target, RepositoryFolder.Replace('/', Path.DirectorySeparatorChar)));
+    private readonly string _root = Path.GetFullPath(Path.Combine(target, folder.Replace('/', Path.DirectorySeparatorChar)));
 
     public string Location => _root;
     public long ConnectionLosses => 0;

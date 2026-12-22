@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using MatBu.Services.ProxmoxReceiver;
 
 namespace MatBu.Services;
 
@@ -14,8 +15,10 @@ public static class SecondaryComposeGenerator
     /// The compose of a remote Secondary with its values filled in (no placeholders, nothing to edit). The Secondary runs the same channel
     /// as its Primary (<c>:nightly</c> for a nightly Primary, else <c>:latest</c>), so both speak the same protocol. The volume keeps its
     /// first name: renaming it would leave the data of an existing Secondary behind when its compose is downloaded again.
+    /// <paramref name="receivesProxmox"/>: a Proxmox VE backs up to a repository of this Secondary, so the port of the receiver is opened (only then: it may
+    /// be taken by a Proxmox Backup Server on the same host).
     /// </summary>
-    public static string Generate(string primaryEndpoint, string instanceToken, string channel = "release")
+    public static string Generate(string primaryEndpoint, string instanceToken, string channel = "release", bool receivesProxmox = false)
     {
         var endpoint = primaryEndpoint.Trim().TrimEnd('/');
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
@@ -27,6 +30,7 @@ public static class SecondaryComposeGenerator
         var yamlEndpoint = JsonSerializer.Serialize(endpoint);
         var yamlToken = JsonSerializer.Serialize(instanceToken);
         var tag = string.Equals(channel, "nightly", StringComparison.OrdinalIgnoreCase) ? "nightly" : "latest";
+        var ports = receivesProxmox ? $"    ports:\n      # Hierher sichert Proxmox.\n      - \"{ProxmoxReceiverOptions.DefaultPort}:{ProxmoxReceiverOptions.DefaultPort}\"\n" : "";
         return $$"""
             name: matbu-remote-secondary
 
@@ -38,7 +42,7 @@ public static class SecondaryComposeGenerator
                 network_mode: bridge
                 extra_hosts:
                   - "host.docker.internal:host-gateway"
-                environment:
+            {{ports}}    environment:
                   MATBU_INSTANCE_ROLE: Secondary
                   MATBU_PRIMARY_ENDPOINT: {{yamlEndpoint}}
                   MATBU_INSTANCE_TOKEN: {{yamlToken}}
