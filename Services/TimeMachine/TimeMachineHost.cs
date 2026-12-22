@@ -23,9 +23,6 @@ public sealed class TimeMachineHost(
     private static readonly TimeSpan ReportWhileConnected = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MeasureUnused = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan TurnPatience = TimeSpan.FromMinutes(1);
-    /// <summary>Counting may keep the disk busy for this part of the time, but the figure of a Mac that is writing does not get older than this.</summary>
-    private const int MeasurePause = 10;
-    private static readonly TimeSpan OldestFigure = TimeSpan.FromMinutes(5);
 
     private readonly string _folder = Path.Combine(dataPath, "time-machine");
     private readonly bool _isSecondary = MatBuRole.IsSecondary;
@@ -54,6 +51,7 @@ public sealed class TimeMachineHost(
         public bool IsDue = true;
         public long MeasuredAt;
         public TimeSpan MeasureTook;
+        public long FreeWhenMeasured;
     }
 
     /// <summary>How long nothing is looked at; tests shorten it.</summary>
@@ -129,6 +127,8 @@ public sealed class TimeMachineHost(
             if (server.IsRunning)
             {
                 await server.StopAsync();
+                // Nothing of the last access stays behind, above all not what its password can be guessed from.
+                WriteFiles(settings);
                 logger.LogInformation("The Time Machine server has stopped: there is no access any more");
             }
             _error = "";
@@ -270,9 +270,10 @@ public sealed class TimeMachineHost(
         finally { _turn.Release(); }
         foreach (var share in shares)
         {
-            var pause = share.IsConnected ? TimeSpan.FromTicks(Math.Clamp(share.MeasureTook.Ticks * MeasurePause, CheckInterval.Ticks, Math.Max(CheckInterval.Ticks, OldestFigure.Ticks))) : MeasureUnused;
+            var pause = !share.IsConnected || share.Usage is not { } known ? MeasureUnused : TimeMachineRules.FigureHolds(share.MeasureTook, CheckInterval,
+                TimeMachineRules.FreeFor(share.Settings.LimitBytes, known.Bytes, share.Disk.Free), share.Disk.Free - share.FreeWhenMeasured);
             if (!share.IsDue && Stopwatch.GetElapsedTime(share.MeasuredAt) < pause) continue;
-            var begin = Stopwatch.GetTimestamp();
+            var (begin, freeBefore) = (Stopwatch.GetTimestamp(), share.Disk.Free);
             FolderUsage usage;
             try { usage = await Task.Run(() => TimeMachineFolder.Measure(share.Settings.Folder, cancellationToken), cancellationToken); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -284,7 +285,7 @@ public sealed class TimeMachineHost(
             try
             {
                 var isFirst = share.Usage is null;
-                (share.Usage, share.IsDue, share.MeasuredAt, share.MeasureTook) = (usage, false, Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(begin));
+                (share.Usage, share.IsDue, share.MeasuredAt, share.MeasureTook, share.FreeWhenMeasured) = (usage, false, Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(begin), freeBefore);
                 if (!_shares.TryGetValue(share.Settings.Name, out var current) || current != share) continue;
                 Prepare(share);
                 if (share.Message.Length > 0) continue;

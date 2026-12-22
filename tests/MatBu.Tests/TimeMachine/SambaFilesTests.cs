@@ -53,6 +53,17 @@ public sealed class SambaFilesTests
     [InlineData(1000, 1300, 5000, 0)]
     public void A_Mac_sees_its_limit_but_never_more_than_the_disk_has(long limit, long used, long disk, long expected) => Assert.Equal(expected, TimeMachineRules.FreeFor(limit, used, disk));
 
+    [Theory]
+    [InlineData(0.1, 500, 0, 10)]      // small backup: every time
+    [InlineData(6, 500, 0, 60)]        // a tenth of the time
+    [InlineData(60, 500, 0, 300)]      // but not older than five minutes
+    [InlineData(60, 500, -20, 300)]    // still far away from the limit
+    [InlineData(60, 500, -51, 60)]     // a good part of what is left has been written
+    [InlineData(60, 0, 1, 60)]         // full, and the Mac has just made room
+    [InlineData(6, 0, 0.05, 60)]       // full, and hardly anything has moved
+    public void A_figure_is_counted_anew_the_sooner_the_more_it_matters(double tookSeconds, double leftGigabytes, double movedGigabytes, double expectedSeconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), TimeMachineRules.FigureHolds(TimeSpan.FromSeconds(tookSeconds), TimeSpan.FromSeconds(10), (long)(leftGigabytes * 1e9), (long)(movedGigabytes * 1e9)));
+
     [Fact]
     public void The_sessions_are_read_from_the_answer_of_Samba()
     {

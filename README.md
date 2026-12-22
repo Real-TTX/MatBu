@@ -267,7 +267,7 @@ Ein Ziel vom Typ „Lokaler Ordner“ nimmt Backups von Macs an. Jeder Mac (oder
 
 - Der Mac bekommt gemeldet: Größe = Grenze, frei = Grenze minus belegter Platz, aber nie mehr, als die Platte wirklich noch hat. Wird es eng, löscht Time Machine von selbst seine ältesten Stände.
 - Die Grenze lässt sich jederzeit ändern und gilt sofort, auch während ein Mac verbunden ist. Unter dem belegten Platz sieht der Mac keinen freien Platz mehr; die Seite zeigt das an.
-- **MatBu bricht kein Schreiben ab.** Es zählt den belegten Platz alle paar Sekunden neu, bei sehr großen Backups höchstens alle fünf Minuten. Ein Mac, der sich nicht an den gemeldeten Platz hält, kann die Grenze überschreiten.
+- **Der Mac hält die Grenze ein, nicht der Server.** Ist kein Platz mehr frei, bricht macOS das Schreiben in das Backup-Image ab. MatBu zählt den belegten Platz dafür alle paar Sekunden neu, bei sehr großen Backups seltener, kurz vor der Grenze wieder öfter. Was der Mac zwischen zwei Zählungen schreibt, kann über die Grenze hinausgehen: bei einem schnellen Netz 1 bis 2 GB, bei sehr großen Backups auch mehr. Dateien, die jemand von Hand auf die Freigabe kopiert, hält die Grenze nicht auf.
 - Sind alle Grenzen zusammen größer als der freie Platz der Platte, warnt die Seite.
 
 ### Wiederherstellen

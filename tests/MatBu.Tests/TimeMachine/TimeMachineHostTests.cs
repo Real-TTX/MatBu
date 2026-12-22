@@ -147,6 +147,8 @@ public sealed class TimeMachineHostTests : IDisposable
 
         TimeMachineLogic.DeleteAccess(Biz, 5, lisa);
         await UntilAsync(() => !_samba.IsRunning);
+        // Neither the password nor the user of the last access stays behind.
+        await UntilAsync(() => File.ReadAllText(_files.PasswordPath).Length == 0 && !File.ReadAllText(_files.SystemUserPath).Contains(SambaFiles.UserPrefix) && !Directory.EnumerateFiles(_files.PeopleFolder).Any());
         Assert.False(File.Exists(Path.Combine(_root, "data", "time-machine", "announce.json")));
     }
 

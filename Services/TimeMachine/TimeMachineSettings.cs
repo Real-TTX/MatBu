@@ -69,6 +69,7 @@ public static class TimeMachineRules
     private static readonly TimeSpan QuietAfter = TimeSpan.FromMinutes(10);
     /// <summary>A server that has not been heard of for so long says nothing about now.</summary>
     private static readonly TimeSpan TrustFor = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan OldestFigure = TimeSpan.FromMinutes(5);
     /// <summary>The first backup of a Mac may take days; a job does not wait for that.</summary>
     public static readonly TimeSpan LongestWait = TimeSpan.FromHours(24);
 
@@ -76,6 +77,18 @@ public static class TimeMachineRules
 
     /// <summary>The Mac gets to see its limit, but never more than the disk really has.</summary>
     public static long FreeFor(long limitBytes, long usedBytes, long diskFreeBytes) => Math.Max(0, Math.Min(limitBytes - usedBytes, diskFreeBytes));
+
+    /// <summary>
+    /// How long the figure of a connected Mac holds. Counting may keep the disk busy for a tenth of the time; but when the free space of the disk, which costs nothing to ask for,
+    /// has moved by a good part of what the Mac has left, the figure is counted anew at once: the Mac must neither run past its limit nor be told "full" after it has made room.
+    /// </summary>
+    public static TimeSpan FigureHolds(TimeSpan countingTook, TimeSpan atLeast, long leftBytes, long diskChange)
+    {
+        const long noticeable = 100_000_000;
+        var hasMoved = Math.Abs(diskChange) > Math.Max(noticeable, leftBytes / 10);
+        var pause = hasMoved ? countingTook : countingTook * 10;
+        return pause < atLeast ? atLeast : pause < OldestFigure || atLeast > OldestFigure ? pause : OldestFigure;
+    }
 
     public static bool IsBackingUp(TimeMachineAccess access, DateTimeOffset now) =>
         access is { Enabled: true, IsConnected: true } && access.LastWriteDate > now - QuietAfter && access.ServerDate > now - TrustFor;
