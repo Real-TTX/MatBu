@@ -442,7 +442,7 @@ Die schnellen Kernlogik-Tests laufen mit:
 dotnet test tests/MatBu.Tests/MatBu.Tests.csproj
 ```
 
-Der Time-Machine-Server wird mit einem echten Samba in einem Wegwerf-Container geprüft (Docker nötig; ohne ihn werden diese Tests übersprungen):
+Der Time-Machine-Server wird mit echtem Samba und Avahi in einem Wegwerf-Container geprüft (Docker nötig; ohne ihn werden diese Tests übersprungen):
 
 ```bash
 tests/timemachine/run.sh

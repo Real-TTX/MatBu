@@ -43,7 +43,7 @@ public static partial class TimeMachineAnnouncer
         }
         var path = Path.Combine(dataPath, "time-machine", TimeMachineHost.AnnouncementFile);
         Process? daemon = null;
-        var shown = "";
+        var (shown, problem) = ("", "");
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -63,14 +63,19 @@ public static partial class TimeMachineAnnouncer
                             await File.WriteAllTextAsync(Path.Combine(ServiceFolder, "matbu.service"), wanted.Service, cancellationToken);
                             await File.WriteAllTextAsync(ConfigurationPath, wanted.Configuration, cancellationToken);
                             // Left behind when the container was cut off. Numbers are small in a container and come again, so Avahi would believe that it runs already.
-                            File.Delete(ProcessIdPath);
+                            if (File.Exists(ProcessIdPath)) File.Delete(ProcessIdPath);
                             daemon = Process.Start(new ProcessStartInfo(Program, ["--no-drop-root", "--no-rlimits", "-f", ConfigurationPath]) { UseShellExecute = false });
                         }
                         if (key != shown) await output.WriteLineAsync(key.Length > 0 ? "Der Time-Machine-Server wird im Netz bekannt gemacht." : "Der Time-Machine-Server wird nicht mehr bekannt gemacht.");
                         shown = key;
                     }
+                    problem = "";
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NetworkInformationException) { await output.WriteLineAsync(ex.Message); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NetworkInformationException)
+                {
+                    if (problem != ex.Message) await output.WriteLineAsync(ex.Message);
+                    problem = ex.Message;
+                }
                 await Task.Delay(CheckInterval, cancellationToken);
             }
         }
