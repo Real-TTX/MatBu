@@ -54,6 +54,7 @@ public sealed class IncrementalSourceService(
 
         ResetWorkingDirectory(workingDirectory);
         Directory.CreateDirectory(chunks);
+        var selection = SourceSelection.Normalize(includedPaths ?? []);
         var manifest = new IncrementalBackupManifest
         {
             TaskToken = taskToken,
@@ -65,13 +66,14 @@ public sealed class IncrementalSourceService(
 
         if (source.Kind == ObjectKind.LocalFolder)
         {
-            await ScanLocalFolderAsync(source.Location, manifest, transferId, SourceSelection.Normalize(includedPaths ?? []), Report, cancellationToken);
+            await ScanLocalFolderAsync(source.Location, manifest, transferId, selection, Report, cancellationToken);
         }
         else if (source.Kind is ObjectKind.Smb or ObjectKind.DockerVolume or ObjectKind.Proxmox)
         {
             var archive = Path.Combine(workingDirectory, "source.tar");
             await archiveService.CreateCompressedAsync(source, credential, archive, BackupCompression.None, bytesRead is null ? null : progress => bytesRead(progress.SourceBytes), cancellationToken, includedPaths);
-            try { await ScanTarAsync(archive, manifest, transferId, SourceSelection.Normalize(includedPaths ?? []), Report, cancellationToken); }
+            // For Proxmox the selection names guests ("qemu/101"); the archive has exactly their dumps, under names of their own.
+            try { await ScanTarAsync(archive, manifest, transferId, source.Kind == ObjectKind.Proxmox ? [] : selection, Report, cancellationToken); }
             finally { TryDelete(archive); }
         }
         else
@@ -79,6 +81,7 @@ public sealed class IncrementalSourceService(
             throw new InvalidOperationException($"Reverse Incremental unterstützt die Quelle '{source.Kind}' noch nicht.");
         }
 
+        if (selection.Count > 0 && manifest.Files.Count == 0) throw SourceSelection.NothingFound(selection);
         manifest.Files = manifest.Files.OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToList();
         await IncrementalManifestJson.WriteAsync(manifestPath, manifest, cancellationToken);
         logger.LogInformation(

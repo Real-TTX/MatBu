@@ -87,14 +87,7 @@ public sealed class ReverseIncrementalRepositoryService(
         (string Username, string Password)? credential,
         CancellationToken cancellationToken)
     {
-        await sources.VerifyChangedChunksAsync(manifest, job.TransferId, cancellationToken);
-        var result = target.Kind switch
-        {
-            ObjectKind.LocalFolder => await ApplyLocalAsync(task, target, job, manifest, previous, cancellationToken),
-            ObjectKind.Smb => await ApplySmbAsync(task, target, job, manifest, previous, credential, cancellationToken),
-            _ => throw new InvalidOperationException($"Reverse Incremental unterstützt das Ziel '{target.Kind}' noch nicht.")
-        };
-        await SaveCatalogAsync(task.Token, manifest, cancellationToken);
+        var result = await ApplyWithoutPrimaryCatalogAsync(task, target, job, manifest, previous, credential, cancellationToken);
         RecordSnapshot(task, job, manifest, result);
         return result;
     }
@@ -116,6 +109,8 @@ public sealed class ReverseIncrementalRepositoryService(
             _ => throw new InvalidOperationException($"Reverse Incremental unterstützt das Ziel '{target.Kind}' noch nicht.")
         };
         await SaveCatalogAsync(task.Token, manifest, cancellationToken);
+        // Only now: until the catalogue knows this version, the journals are all that says which files in "current" are from MatBu.
+        await RemoveStagingAsync(task, target, job, credential);
         return result;
     }
 
@@ -149,7 +144,8 @@ public sealed class ReverseIncrementalRepositoryService(
         Directory.CreateDirectory(currentRoot);
         Directory.CreateDirectory(chunkRoot);
         Directory.CreateDirectory(stagingRoot);
-        await WriteJournalAsync(Path.Combine(stagingRoot, "journal.json"), manifest, cancellationToken);
+        var interrupted = await InterruptedRuns.ReadAsync(Path.Combine(metadataRoot, "staging"), logger, cancellationToken);
+        await IncrementalManifestJson.WriteAsync(Path.Combine(stagingRoot, InterruptedRuns.JournalName(manifest)), manifest, cancellationToken);
 
         var oldFiles = ValidPrevious(previous, manifest)
             ? previous!.Files.ToDictionary(file => file.RelativePath, StringComparer.Ordinal)
@@ -160,27 +156,20 @@ public sealed class ReverseIncrementalRepositoryService(
             cancellationToken.ThrowIfCancellationRequested();
             var destination = EnsureWithin(currentRoot, Path.Combine(currentRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
             oldFiles.TryGetValue(file.RelativePath, out var oldFile);
-            if (File.Exists(destination) && await FileMatchesAsync(destination, file.ContentHash, cancellationToken)) continue;
-            if (oldFile is null && File.Exists(destination))
-                throw new InvalidDataException($"Das Plain-Current-Ziel enthält eine nicht katalogisierte Datei: {file.RelativePath}");
-            if (oldFile is not null && !File.Exists(destination))
-                throw new InvalidDataException($"Die katalogisierte Current-Datei fehlt: {file.RelativePath}");
-
-            await using var oldInput = oldFile is null
-                ? null
-                : new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess);
-            if (oldInput is not null)
-            {
-                var oldHash = await HashStreamAsync(oldInput, cancellationToken);
-                if (!oldHash.Equals(oldFile!.ContentHash, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"Die Current-Datei '{file.RelativePath}' wurde außerhalb von MatBu verändert.");
-                await PreserveChangedOldChunksLocalAsync(oldInput, oldFile, file, chunkRoot, cancellationToken);
-            }
+            await using var oldInput = File.Exists(destination)
+                ? new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess)
+                : null;
+            var presentHash = oldInput is null ? null : await HashStreamAsync(oldInput, cancellationToken);
+            if (file.ContentHash.Equals(presentHash, StringComparison.OrdinalIgnoreCase)) continue;
+            EnsureFromMatBu("", file.RelativePath, presentHash, oldFile, interrupted);
+            if (oldFile is not null) await PreserveChangedOldChunksLocalAsync(oldInput, oldFile, file, chunkRoot, cancellationToken);
 
             var staged = EnsureWithin(stagingRoot, Path.Combine(stagingRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar) + ".partial"));
             Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
-            await BuildFileAsync(staged, file, oldFile, oldInput, job.TransferId, cancellationToken);
+            await BuildFileAsync(staged, file, oldInput, hash => Task.FromResult<string?>(Path.Combine(chunkRoot, hash[..2], hash + ".chunk")), job.TransferId, cancellationToken);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            // Windows does not replace a file that is open.
+            if (oldInput is not null) await oldInput.DisposeAsync();
             File.Move(staged, destination, overwrite: true);
             File.SetLastWriteTimeUtc(destination, file.LastWriteDate.UtcDateTime);
         }
@@ -193,14 +182,22 @@ public sealed class ReverseIncrementalRepositoryService(
             if (!File.Exists(path)) continue;
             await using var oldInput = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess);
             var oldHash = await HashStreamAsync(oldInput, cancellationToken);
-            if (!oldHash.Equals(oldFile.ContentHash, StringComparison.OrdinalIgnoreCase))
+            if (!oldHash.Equals(oldFile.ContentHash, StringComparison.OrdinalIgnoreCase) && !interrupted.Published(oldFile.RelativePath, oldHash))
                 throw new InvalidDataException($"Die zu löschende Current-Datei '{oldFile.RelativePath}' wurde außerhalb von MatBu verändert.");
             await PreserveAllOldChunksLocalAsync(oldInput, oldFile, chunkRoot, cancellationToken);
+            await oldInput.DisposeAsync();
             File.Delete(path);
         }
 
+        // Only an interrupted run knew them: neither the last complete version nor this one has these files.
+        foreach (var relativePath in interrupted.Paths.Where(path => !newPaths.Contains(path) && !oldFiles.ContainsKey(path)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = EnsureWithin(currentRoot, Path.Combine(currentRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            if (File.Exists(path) && interrupted.Published(relativePath, await HashFileAsync(path, cancellationToken))) File.Delete(path);
+        }
+
         await IncrementalManifestJson.WriteAsync(manifestPath, manifest, cancellationToken);
-        TryDeleteDirectory(stagingRoot);
         logger.LogInformation("Reverse incremental snapshot {SnapshotToken} published to {Destination}", manifest.SnapshotToken, currentRoot);
         return new IncrementalApplyResult(currentRoot, manifest.TotalBytes, manifest.StoredBytes, manifest.ReusedBytes, manifest.Files.Count, manifestPath);
     }
@@ -332,9 +329,10 @@ public sealed class ReverseIncrementalRepositoryService(
         await smbClient.EnsureDirectoryAsync(target.Location, $"{metadataBase}/chunks", credential, cancellationToken);
         await smbClient.EnsureDirectoryAsync(target.Location, $"{metadataBase}/manifests", credential, cancellationToken);
 
-        var journal = Path.Combine(stagingRoot, "journal.json");
-        await WriteJournalAsync(journal, manifest, cancellationToken);
-        await smbClient.UploadRelativeFileAsync(target.Location, journal, $"{metadataBase}/staging/{job.TransferId}/journal.json", credential, cancellationToken);
+        var interrupted = await ReadInterruptedRunsSmbAsync(target.Location, $"{metadataBase}/staging", Path.Combine(stagingRoot, "interrupted"), credential, cancellationToken);
+        var journal = Path.Combine(stagingRoot, InterruptedRuns.JournalName(manifest));
+        await IncrementalManifestJson.WriteAsync(journal, manifest, cancellationToken);
+        await smbClient.UploadRelativeFileAsync(target.Location, journal, $"{metadataBase}/staging/{job.TransferId}/{InterruptedRuns.JournalName(manifest)}", credential, cancellationToken);
 
         var oldFiles = ValidPrevious(previous, manifest)
             ? previous!.Files.ToDictionary(file => file.RelativePath, StringComparer.Ordinal)
@@ -347,29 +345,26 @@ public sealed class ReverseIncrementalRepositoryService(
             var remoteCurrent = $"{currentBase}/{file.RelativePath}";
             var oldLocal = Path.Combine(stagingRoot, "old", file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             var staged = Path.Combine(stagingRoot, "new", file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+            var storedChunks = Path.Combine(stagingRoot, "stored-chunks");
             FileStream? oldInput = null;
             try
             {
                 // Unchanged, or already published by an interrupted run: checked on the share, without a copy in the cache.
                 if ((oldFile is null || oldFile.ContentHash.Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase)) &&
                     await smbClient.RelativeFileMatchesAsync(target.Location, remoteCurrent, file.Length, file.ContentHash, credential, cancellationToken)) continue;
-                if (oldFile is not null)
+                if (await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
                     await smbClient.DownloadRelativeFileAsync(target.Location, remoteCurrent, oldLocal, credential, cancellationToken);
-                    if (await FileMatchesAsync(oldLocal, file.ContentHash, cancellationToken)) continue;
-                    if (!await FileMatchesAsync(oldLocal, oldFile.ContentHash, cancellationToken))
-                        throw new InvalidDataException($"Die SMB-Current-Datei '{file.RelativePath}' wurde außerhalb von MatBu verändert.");
                     oldInput = new FileStream(oldLocal, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess);
-                    await PreserveChangedOldChunksSmbAsync(oldInput, oldFile, file, target.Location, metadataBase, stagingRoot, credential, cancellationToken);
                 }
-                else if (await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))
-                {
-                    throw new InvalidDataException($"Das SMB-Plain-Current-Ziel enthält eine nicht katalogisierte Datei: {file.RelativePath}");
-                }
+                var presentHash = oldInput is null ? null : await HashStreamAsync(oldInput, cancellationToken);
+                if (file.ContentHash.Equals(presentHash, StringComparison.OrdinalIgnoreCase)) continue;
+                EnsureFromMatBu("SMB-", file.RelativePath, presentHash, oldFile, interrupted);
+                if (oldFile is not null) await PreserveChangedOldChunksSmbAsync(oldInput, oldFile, file, target.Location, metadataBase, stagingRoot, credential, cancellationToken);
 
                 Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
-                await BuildFileAsync(staged, file, oldFile, oldInput, job.TransferId, cancellationToken);
+                await BuildFileAsync(staged, file, oldInput, hash => DownloadStoredChunkAsync(target.Location, metadataBase, hash, storedChunks, credential, cancellationToken), job.TransferId, cancellationToken);
                 await smbClient.UploadRelativeFileAsync(target.Location, staged, remoteCurrent, credential, cancellationToken, file.ContentHash);
             }
             finally
@@ -378,6 +373,7 @@ public sealed class ReverseIncrementalRepositoryService(
                 // The cache holds one file at a time, not the whole backup.
                 TryDelete(oldLocal);
                 TryDelete(staged);
+                TryDeleteDirectory(storedChunks);
             }
         }
 
@@ -389,7 +385,8 @@ public sealed class ReverseIncrementalRepositoryService(
             var oldLocal = Path.Combine(stagingRoot, "deleted", oldFile.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
             await smbClient.DownloadRelativeFileAsync(target.Location, remoteCurrent, oldLocal, credential, cancellationToken);
-            if (!await FileMatchesAsync(oldLocal, oldFile.ContentHash, cancellationToken))
+            var oldHash = await HashFileAsync(oldLocal, cancellationToken);
+            if (!oldHash.Equals(oldFile.ContentHash, StringComparison.OrdinalIgnoreCase) && !interrupted.Published(oldFile.RelativePath, oldHash))
                 throw new InvalidDataException($"Die zu löschende SMB-Current-Datei '{oldFile.RelativePath}' wurde außerhalb von MatBu verändert.");
             await using (var input = new FileStream(oldLocal, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess))
                 await PreserveAllOldChunksSmbAsync(input, oldFile, target.Location, metadataBase, stagingRoot, credential, cancellationToken);
@@ -397,23 +394,94 @@ public sealed class ReverseIncrementalRepositoryService(
             TryDelete(oldLocal);
         }
 
+        // Only an interrupted run knew them: neither the last complete version nor this one has these files.
+        foreach (var relativePath in interrupted.Paths.Where(path => !newPaths.Contains(path) && !oldFiles.ContainsKey(path)))
+        {
+            foreach (var entry in interrupted.EntriesOf(relativePath))
+            {
+                if (!await smbClient.RelativeFileMatchesAsync(target.Location, $"{currentBase}/{relativePath}", entry.Length, entry.ContentHash, credential, cancellationToken)) continue;
+                await smbClient.DeleteRelativeFileAsync(target.Location, $"{currentBase}/{relativePath}", credential, cancellationToken);
+                break;
+            }
+        }
+
         var localManifest = Path.Combine(stagingRoot, manifest.SnapshotToken + ".json");
         await IncrementalManifestJson.WriteAsync(localManifest, manifest, cancellationToken);
         var remoteManifest = $"{metadataBase}/manifests/{manifest.SnapshotToken}.json";
         await smbClient.UploadRelativeFileAsync(target.Location, localManifest, remoteManifest, credential, cancellationToken);
-        await smbClient.DeleteRelativeFileAsync(target.Location, $"{metadataBase}/staging/{job.TransferId}/journal.json", credential, cancellationToken);
-        TryDeleteDirectory(stagingRoot);
         var destination = target.Location.TrimEnd('\\', '/') + "\\" + currentBase.Replace('/', '\\');
         var manifestDestination = target.Location.TrimEnd('\\', '/') + "\\" + remoteManifest.Replace('/', '\\');
         logger.LogInformation("Reverse incremental snapshot {SnapshotToken} published to {Destination}", manifest.SnapshotToken, destination);
         return new IncrementalApplyResult(destination, manifest.TotalBytes, manifest.StoredBytes, manifest.ReusedBytes, manifest.Files.Count, manifestDestination);
     }
 
+    /// <summary>
+    /// A file in "current" may only be replaced when MatBu wrote it: it is the one of the last complete version, or the one an interrupted run had
+    /// already published. Missing is only what an interrupted run had already deleted.
+    /// </summary>
+    private static void EnsureFromMatBu(string prefix, string relativePath, string? presentHash, IncrementalFileManifest? oldFile, InterruptedRuns interrupted)
+    {
+        if (presentHash is null)
+        {
+            if (oldFile is not null && !interrupted.Deleted(relativePath)) throw new InvalidDataException($"Die katalogisierte {prefix}Current-Datei fehlt: {relativePath}");
+            return;
+        }
+        if (presentHash.Equals(oldFile?.ContentHash, StringComparison.OrdinalIgnoreCase) || interrupted.Published(relativePath, presentHash)) return;
+        throw new InvalidDataException(oldFile is null
+            ? $"Das {prefix}Plain-Current-Ziel enthält eine nicht katalogisierte Datei: {relativePath}"
+            : $"Die {prefix}Current-Datei '{relativePath}' wurde außerhalb von MatBu verändert.");
+    }
+
+    private async Task<InterruptedRuns> ReadInterruptedRunsSmbAsync(string location, string remoteStaging, string localCopy, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    {
+        TryDeleteDirectory(localCopy);
+        foreach (var transfer in await smbClient.ListRelativeEntriesAsync(location, remoteStaging, credential, cancellationToken))
+        {
+            if (!transfer.IsDirectory) continue;
+            foreach (var journal in await smbClient.ListRelativeEntriesAsync(location, $"{remoteStaging}/{transfer.Name}", credential, cancellationToken))
+                if (!journal.IsDirectory)
+                    await smbClient.DownloadRelativeFileAsync(location, $"{remoteStaging}/{transfer.Name}/{journal.Name}", Path.Combine(localCopy, transfer.Name, journal.Name), credential, cancellationToken);
+        }
+        return await InterruptedRuns.ReadAsync(localCopy, logger, cancellationToken);
+    }
+
+    /// <summary>Removes the journals and half-written files of this run and of all interrupted ones before it: a job has one run at a time.</summary>
+    private async Task RemoveStagingAsync(BackupTask task, BackupObject target, TransferJob job, (string Username, string Password)? credential)
+    {
+        var staging = $"{RepositoryRelativeBase(task)}/.matbu/staging";
+        try
+        {
+            if (target.Kind == ObjectKind.LocalFolder)
+            {
+                foreach (var transfer in Directory.EnumerateDirectories(Path.Combine(target.Location, staging.Replace('/', Path.DirectorySeparatorChar)))) TryDeleteDirectory(transfer);
+                return;
+            }
+            TryDeleteDirectory(Path.Combine(_dataPath, "transfer-cache", "incremental-target", job.TransferId));
+            foreach (var transfer in await smbClient.ListRelativeEntriesAsync(target.Location, staging, credential, CancellationToken.None))
+            {
+                if (transfer.IsDirectory) await smbClient.DeleteRelativeDirectoryAsync(target.Location, $"{staging}/{transfer.Name}", credential, CancellationToken.None);
+            }
+        }
+        // The version is complete; the next run tries again.
+        catch (Exception ex) { logger.LogWarning(ex, "Staging folders of {TaskId} could not be removed from {Target}", task.Id, target.Location); }
+    }
+
+    private async Task<string?> DownloadStoredChunkAsync(string location, string metadataBase, string hash, string localFolder, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    {
+        var relative = $"{metadataBase}/chunks/{hash[..2]}/{hash}.chunk";
+        if (!await smbClient.RelativeFileExistsAsync(location, relative, credential, cancellationToken)) return null;
+        var local = Path.Combine(localFolder, hash + ".chunk");
+        await smbClient.DownloadRelativeFileAsync(location, relative, local, credential, cancellationToken);
+        return local;
+    }
+
+    /// <param name="oldInput">The file in "current" that is about to be replaced; after an interrupted run not the one of the last complete version.</param>
+    /// <param name="storedChunk">A local path to a block of the chunk store, or null when the store does not have it.</param>
     private async Task BuildFileAsync(
         string outputPath,
         IncrementalFileManifest file,
-        IncrementalFileManifest? oldFile,
         FileStream? oldInput,
+        Func<string, Task<string?>> storedChunk,
         string transferId,
         CancellationToken cancellationToken)
     {
@@ -429,11 +497,14 @@ public sealed class ReverseIncrementalRepositoryService(
                 continue;
             }
 
-            var oldChunk = oldFile?.Chunks.FirstOrDefault(candidate => candidate.Sequence == chunk.Sequence && candidate.Hash.Equals(chunk.Hash, StringComparison.OrdinalIgnoreCase));
-            if (oldInput is null || oldChunk is null)
-                throw new InvalidDataException($"Unveränderter Chunk {chunk.Hash} kann nicht aus Plain Current gelesen werden.");
-            oldInput.Position = oldChunk.Offset;
-            await CopyExactAndVerifyAsync(oldInput, output, oldChunk.Length, oldChunk.Hash, cancellationToken);
+            // Unchanged since the last complete version: in the present file, or in the chunk store when an interrupted run had already replaced the block.
+            if (oldInput is not null && await TryCopyAsync(oldInput, chunk.Offset, output, chunk, cancellationToken)) continue;
+            if (await storedChunk(chunk.Hash) is { } stored && File.Exists(stored))
+            {
+                await using var input = new FileStream(stored, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                if (await TryCopyAsync(input, 0, output, chunk, cancellationToken)) continue;
+            }
+            throw new InvalidDataException($"Unveränderter Chunk {chunk.Hash} von '{file.RelativePath}' ist weder in Plain Current noch im Chunk-Speicher verfügbar.");
         }
         if (output.Length != file.Length) throw new InvalidDataException($"Die rekonstruierte Datei '{file.RelativePath}' hat eine falsche Länge.");
         await output.FlushAsync(cancellationToken);
@@ -444,22 +515,42 @@ public sealed class ReverseIncrementalRepositoryService(
             throw new InvalidDataException($"End-to-End-Prüfsumme für '{file.RelativePath}' stimmt nicht.");
     }
 
-    private async Task PreserveChangedOldChunksLocalAsync(FileStream oldInput, IncrementalFileManifest oldFile, IncrementalFileManifest newFile, string chunkRoot, CancellationToken cancellationToken)
+    /// <summary>Copies a block if it is really there; if not, the output stands where it stood before.</summary>
+    private static async Task<bool> TryCopyAsync(FileStream input, long offset, FileStream output, IncrementalChunkManifest chunk, CancellationToken cancellationToken)
+    {
+        if (input.Length < offset + chunk.Length) return false;
+        var start = output.Position;
+        input.Position = offset;
+        try
+        {
+            await CopyExactAndVerifyAsync(input, output, chunk.Length, chunk.Hash, cancellationToken);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            output.Position = start;
+            return false;
+        }
+    }
+
+    private async Task PreserveChangedOldChunksLocalAsync(FileStream? oldInput, IncrementalFileManifest oldFile, IncrementalFileManifest newFile, string chunkRoot, CancellationToken cancellationToken)
     {
         var newBySequence = newFile.Chunks.ToDictionary(chunk => chunk.Sequence);
         foreach (var oldChunk in oldFile.Chunks.Where(chunk => !newBySequence.TryGetValue(chunk.Sequence, out var next) || !next.Hash.Equals(chunk.Hash, StringComparison.OrdinalIgnoreCase)))
-            await PreserveChunkLocalAsync(oldInput, oldChunk, chunkRoot, cancellationToken);
+            await PreserveChunkLocalAsync(oldInput, oldFile, oldChunk, chunkRoot, cancellationToken);
     }
 
     private async Task PreserveAllOldChunksLocalAsync(FileStream oldInput, IncrementalFileManifest oldFile, string chunkRoot, CancellationToken cancellationToken)
     {
-        foreach (var chunk in oldFile.Chunks) await PreserveChunkLocalAsync(oldInput, chunk, chunkRoot, cancellationToken);
+        foreach (var chunk in oldFile.Chunks) await PreserveChunkLocalAsync(oldInput, oldFile, chunk, chunkRoot, cancellationToken);
     }
 
-    private static async Task PreserveChunkLocalAsync(FileStream oldInput, IncrementalChunkManifest chunk, string chunkRoot, CancellationToken cancellationToken)
+    /// <param name="oldInput">Null when an interrupted run had already deleted the file; it then had stored all its blocks.</param>
+    private static async Task PreserveChunkLocalAsync(FileStream? oldInput, IncrementalFileManifest oldFile, IncrementalChunkManifest chunk, string chunkRoot, CancellationToken cancellationToken)
     {
         var destination = Path.Combine(chunkRoot, chunk.Hash[..2], chunk.Hash + ".chunk");
         if (File.Exists(destination)) return;
+        if (oldInput is null) throw LostChunk(oldFile, chunk);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var partial = destination + ".partial";
         await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -472,23 +563,27 @@ public sealed class ReverseIncrementalRepositoryService(
         File.Move(partial, destination, overwrite: false);
     }
 
-    private async Task PreserveChangedOldChunksSmbAsync(FileStream oldInput, IncrementalFileManifest oldFile, IncrementalFileManifest newFile, string location, string metadataBase, string stagingRoot, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    private static InvalidDataException LostChunk(IncrementalFileManifest oldFile, IncrementalChunkManifest chunk) =>
+        new($"Chunk {chunk.Hash} der letzten vollständigen Version von '{oldFile.RelativePath}' fehlt im Repository.");
+
+    private async Task PreserveChangedOldChunksSmbAsync(FileStream? oldInput, IncrementalFileManifest oldFile, IncrementalFileManifest newFile, string location, string metadataBase, string stagingRoot, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
         var newBySequence = newFile.Chunks.ToDictionary(chunk => chunk.Sequence);
         foreach (var oldChunk in oldFile.Chunks.Where(chunk => !newBySequence.TryGetValue(chunk.Sequence, out var next) || !next.Hash.Equals(chunk.Hash, StringComparison.OrdinalIgnoreCase)))
-            await PreserveChunkSmbAsync(oldInput, oldChunk, location, metadataBase, stagingRoot, credential, cancellationToken);
+            await PreserveChunkSmbAsync(oldInput, oldFile, oldChunk, location, metadataBase, stagingRoot, credential, cancellationToken);
     }
 
     private async Task PreserveAllOldChunksSmbAsync(FileStream oldInput, IncrementalFileManifest oldFile, string location, string metadataBase, string stagingRoot, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
         foreach (var chunk in oldFile.Chunks)
-            await PreserveChunkSmbAsync(oldInput, chunk, location, metadataBase, stagingRoot, credential, cancellationToken);
+            await PreserveChunkSmbAsync(oldInput, oldFile, chunk, location, metadataBase, stagingRoot, credential, cancellationToken);
     }
 
-    private async Task PreserveChunkSmbAsync(FileStream oldInput, IncrementalChunkManifest chunk, string location, string metadataBase, string stagingRoot, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    private async Task PreserveChunkSmbAsync(FileStream? oldInput, IncrementalFileManifest oldFile, IncrementalChunkManifest chunk, string location, string metadataBase, string stagingRoot, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
         var relative = $"{metadataBase}/chunks/{chunk.Hash[..2]}/{chunk.Hash}.chunk";
         if (await smbClient.RelativeFileMatchesAsync(location, relative, chunk.Length, chunk.Hash, credential, cancellationToken)) return;
+        if (oldInput is null) throw LostChunk(oldFile, chunk);
         var local = Path.Combine(stagingRoot, "reverse-chunks", chunk.Hash + ".chunk");
         Directory.CreateDirectory(Path.GetDirectoryName(local)!);
         await using (var output = new FileStream(local, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -505,28 +600,28 @@ public sealed class ReverseIncrementalRepositoryService(
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            var snapshotId = store.NextId(data.BackupSnapshots.Select(item => item.Id));
-            data.BackupSnapshots.Add(new BackupSnapshot
+            // A run that ended between this and "Completed" is repeated under the same job, which has at most one version.
+            var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.TransferJobId == job.Id);
+            if (snapshot is null)
             {
-                Id = snapshotId,
-                TaskId = task.Id,
-                TransferJobId = job.Id,
-                Token = manifest.SnapshotToken,
-                Method = task.Method,
-                State = "Completed",
-                RootPath = result.Destination,
-                ManifestPath = result.RepositoryManifestPath,
-                FileCount = result.FileCount,
-                TotalBytes = result.TotalBytes,
-                StoredBytes = result.StoredBytes,
-                ReusedBytes = result.ReusedBytes,
-                CreateDate = now,
-                UpdateDate = now
-            });
+                snapshot = new BackupSnapshot { Id = store.NextId(data.BackupSnapshots.Select(item => item.Id)), TransferJobId = job.Id, CreateDate = now };
+                data.BackupSnapshots.Add(snapshot);
+            }
+            snapshot.TaskId = task.Id;
+            snapshot.Token = manifest.SnapshotToken;
+            snapshot.Method = task.Method;
+            snapshot.State = "Completed";
+            snapshot.RootPath = result.Destination;
+            snapshot.ManifestPath = result.RepositoryManifestPath;
+            snapshot.FileCount = result.FileCount;
+            snapshot.TotalBytes = result.TotalBytes;
+            snapshot.StoredBytes = result.StoredBytes;
+            snapshot.ReusedBytes = result.ReusedBytes;
+            snapshot.UpdateDate = now;
             var currentJob = data.TransferJobs.FirstOrDefault(item => item.Id == job.Id);
             if (currentJob is null) return;
             currentJob.Method = task.Method;
-            currentJob.SnapshotId = snapshotId;
+            currentJob.SnapshotId = snapshot.Id;
             currentJob.SourceBytes = result.TotalBytes;
             currentJob.StoredBytes = result.StoredBytes;
             currentJob.ReusedBytes = result.ReusedBytes;
@@ -636,15 +731,10 @@ public sealed class ReverseIncrementalRepositoryService(
         previous.RepositoryKey.Equals(current.RepositoryKey, StringComparison.Ordinal) &&
         previous.ChunkSizeBytes == current.ChunkSizeBytes;
 
-    private static async Task WriteJournalAsync(string path, IncrementalBackupManifest manifest, CancellationToken cancellationToken) =>
-        await IncrementalManifestJson.WriteAsync(path, manifest, cancellationToken);
-
-    private static async Task<bool> FileMatchesAsync(string path, string expectedHash, CancellationToken cancellationToken)
+    private static async Task<string> HashFileAsync(string path, CancellationToken cancellationToken)
     {
-        if (!File.Exists(path)) return false;
         await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var actual = await HashStreamAsync(input, cancellationToken);
-        return actual.Equals(expectedHash, StringComparison.OrdinalIgnoreCase);
+        return await HashStreamAsync(input, cancellationToken);
     }
 
     private static async Task<string> HashStreamAsync(Stream input, CancellationToken cancellationToken)

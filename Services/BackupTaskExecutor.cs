@@ -88,6 +88,9 @@ public sealed class BackupTaskExecutor(
                 return;
             }
 
+            // Everything below is "Full".
+            if (task.Method != BackupMethod.Full) throw BackupMethodPolicy.Unknown(task.Method);
+
             if (task.Method == BackupMethod.Full &&
                 sourceInstance.Role == InstanceRole.Secondary &&
                 targetInstance.Role == InstanceRole.Primary)
@@ -200,10 +203,12 @@ public sealed class BackupTaskExecutor(
             var incrementalCheckpoint = string.IsNullOrWhiteSpace(currentJob.TransferId)
                 ? string.Empty
                 : incrementalSources.TransferDirectory(currentJob.TransferId);
-            var checkpoint = BackupMethodPolicy.IsChunked(task.Method)
+            // An unknown method is what may have led here.
+            var chunked = Enum.IsDefined(task.Method) && BackupMethodPolicy.IsChunked(task.Method);
+            var checkpoint = chunked
                 ? incrementalCheckpoint
                 : File.Exists(partialPath) ? partialPath : cachePath;
-            var bytes = BackupMethodPolicy.IsChunked(task.Method)
+            var bytes = chunked
                 ? currentJob.BytesTransferred
                 : File.Exists(checkpoint) ? new FileInfo(checkpoint).Length : 0;
             MarkJob(job.Id, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
@@ -259,8 +264,10 @@ public sealed class BackupTaskExecutor(
             AppendStep(job.Id, "Gateway", "Queued", $"Nativer PBS-Auftrag #{commandId} wurde über die ausgehende Secondary-Verbindung bereitgestellt.", sourceInstance.Name, source.Location);
             var command = await commands.WaitForCompletionAsync(commandId, TimeSpan.FromMinutes(15), cancellationToken);
             if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary konnte den nativen PBS-Job nicht abschließen." : command.Error);
-            result = JsonSerializer.Deserialize<ProxmoxNativeBackupResult>(command.ResultJson)
-                ?? throw new InvalidDataException("Die Secondary lieferte kein PBS-Ergebnis.");
+            // The Secondary writes it in camel case; these options read it in either form.
+            result = JsonSerializer.Deserialize<ProxmoxNativeBackupResult>(command.ResultJson, IncrementalManifestJson.Options) is { Snapshots: not null } reported
+                ? reported
+                : throw new InvalidDataException("Die Secondary lieferte kein PBS-Ergebnis.");
         }
         else
         {
@@ -289,26 +296,25 @@ public sealed class BackupTaskExecutor(
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            var snapshotId = store.NextId(data.BackupSnapshots.Select(item => item.Id));
-            data.BackupSnapshots.Add(new BackupSnapshot
+            // A run that ended between this and "Completed" is repeated under the same job, which has at most one version.
+            var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.TransferJobId == job.Id);
+            if (snapshot is null)
             {
-                Id = snapshotId,
-                TaskId = task.Id,
-                TransferJobId = job.Id,
-                Token = Guid.NewGuid().ToString("N"),
-                Method = BackupMethod.ProxmoxNative,
-                State = "Completed",
-                RootPath = result.Destination,
-                ManifestPath = JsonSerializer.Serialize(result.Snapshots),
-                FileCount = result.Snapshots.Count,
-                TotalBytes = result.TotalBytes,
-                StoredBytes = result.TotalBytes,
-                CreateDate = now,
-                UpdateDate = now
-            });
+                snapshot = new BackupSnapshot { Id = store.NextId(data.BackupSnapshots.Select(item => item.Id)), TransferJobId = job.Id, Token = Guid.NewGuid().ToString("N"), CreateDate = now };
+                data.BackupSnapshots.Add(snapshot);
+            }
+            snapshot.TaskId = task.Id;
+            snapshot.Method = BackupMethod.ProxmoxNative;
+            snapshot.State = "Completed";
+            snapshot.RootPath = result.Destination;
+            snapshot.ManifestPath = JsonSerializer.Serialize(result.Snapshots);
+            snapshot.FileCount = result.Snapshots.Count;
+            snapshot.TotalBytes = result.TotalBytes;
+            snapshot.StoredBytes = result.TotalBytes;
+            snapshot.UpdateDate = now;
             var currentJob = data.TransferJobs.First(item => item.Id == job.Id);
             currentJob.Method = BackupMethod.ProxmoxNative;
-            currentJob.SnapshotId = snapshotId;
+            currentJob.SnapshotId = snapshot.Id;
             currentJob.SourceBytes = result.TotalBytes;
             currentJob.StoredBytes = result.TotalBytes;
             currentJob.UpdateDate = now;
@@ -368,6 +374,8 @@ public sealed class BackupTaskExecutor(
         }
 
         var manifest = preparation.Manifest;
+        // The scan checks this itself; a Secondary with an older version of MatBu does not.
+        if (selectedPaths.Count > 0 && manifest.Files.Count == 0) throw SourceSelection.NothingFound(selectedPaths);
         MarkJob(job.Id, "Running", manifest.StoredBytes, manifest.TotalBytes, preparation.WorkingDirectory, speed: 0);
         AppendStep(
             job.Id,
@@ -1019,8 +1027,7 @@ public sealed class BackupTaskExecutor(
         {
             try { await transfers.CancelTransferAsync(job.Id, current.TransferId, CancellationToken.None); }
             catch (Exception ex) { logger.LogWarning(ex, "Cancel cleanup of transfer artifacts failed for job {JobId}", job.Id); }
-            if (BackupMethodPolicy.IsChunked(task.Method))
-                TryDeleteDirectory(incrementalSources.TransferDirectory(current.TransferId));
+            TryDeleteDirectory(incrementalSources.TransferDirectory(current.TransferId));
         }
         TryDelete(cachePath);
         TryDelete(partialPath);

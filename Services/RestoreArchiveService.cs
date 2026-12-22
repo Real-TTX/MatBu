@@ -120,6 +120,8 @@ public sealed class RestoreArchiveService(
 
         if (BackupMethodPolicy.IsChunked(job.Method))
             return await EnsureIncrementalArchiveAvailableAsync(job, targetKind, cancellationToken);
+        if (job.Method != BackupMethod.Full)
+            throw new InvalidOperationException($"Versionen der Methode '{BackupMethodPolicy.Label(job.Method)}' kann MatBu nicht selbst öffnen.");
 
         var data = store.ReadOverview();
         var instance = data.Instances.FirstOrDefault(item => item.Id == job.TargetInstanceId);
