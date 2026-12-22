@@ -194,7 +194,20 @@ public sealed partial class SmbClientService
         return DeleteRemoteFileAsync(AppendDirectory(location, directory), fileName, credential, cancellationToken);
     }
 
+    /// <summary>Deletes a folder with the files in it; a folder inside it stays, and so does the folder itself then. A missing folder is fine.</summary>
+    public Task DeleteRelativeDirectoryAsync(string location, string relativeDirectory, (string Username, string Password)? credential, CancellationToken cancellationToken) =>
+        RunAsync(AppendDirectory(location, NormalizeRelativePath(relativeDirectory, allowEmpty: false)), credential, share =>
+        {
+            foreach (var (name, _) in share.List().Where(entry => !entry.IsDirectory)) share.Delete(share.PathOf(name));
+            share.DeleteDirectory();
+            return true;
+        }, cancellationToken);
+
     // ---- Reading ------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>The files and folders directly in a folder of the share; none when it does not exist.</summary>
+    public Task<IReadOnlyList<(string Name, bool IsDirectory)>> ListRelativeEntriesAsync(string location, string relativeDirectory, (string Username, string Password)? credential, CancellationToken cancellationToken) =>
+        RunAsync(AppendDirectory(location, relativeDirectory), credential, share => share.List(), cancellationToken);
 
     /// <summary>The size of a file on the share; 0 when it does not exist.</summary>
     public Task<long> GetRemoteFileSizeAsync(string location, string remoteName, (string Username, string Password)? credential, CancellationToken cancellationToken) =>
@@ -437,6 +450,34 @@ public sealed partial class SmbClientService
                 else if (status != NTStatus.STATUS_OBJECT_NAME_COLLISION) throw Failure($"Anlegen des Ordners '{current}'", status);
             }
         }
+
+        /// <summary>What lies directly in the folder of the location; nothing when it does not exist.</summary>
+        public IReadOnlyList<(string Name, bool IsDirectory)> List()
+        {
+            var status = OpenDirectory(AccessMask.GENERIC_READ | AccessMask.SYNCHRONIZE, 0, out var handle);
+            if (SmbStatus.IsNotFound(status)) return [];
+            if (status != NTStatus.STATUS_SUCCESS) throw Failure("Auflisten", status);
+            try
+            {
+                status = store.QueryDirectory(out var entries, handle, "*", FileInformationClass.FileDirectoryInformation);
+                if (status is not (NTStatus.STATUS_SUCCESS or NTStatus.STATUS_NO_MORE_FILES)) throw Failure("Auflisten", status);
+                return entries.OfType<FileDirectoryInformation>().Where(entry => entry.FileName is not ("." or ".."))
+                    .Select(entry => (entry.FileName, entry.FileAttributes.HasFlag(SmbFileAttributes.Directory))).ToList();
+            }
+            finally { store.CloseFile(handle); }
+        }
+
+        /// <summary>Deletes the folder of the location when it is empty.</summary>
+        public void DeleteDirectory()
+        {
+            var status = OpenDirectory(AccessMask.DELETE | AccessMask.SYNCHRONIZE, CreateOptions.FILE_DELETE_ON_CLOSE, out var handle);
+            if (status == NTStatus.STATUS_SUCCESS) store.CloseFile(handle);
+            else if (!SmbStatus.IsNotFound(status) && status != NTStatus.STATUS_DIRECTORY_NOT_EMPTY) throw Failure("Löschen des Ordners", status);
+        }
+
+        private NTStatus OpenDirectory(AccessMask access, CreateOptions options, out object handle) =>
+            store.CreateFile(out handle, out _, PathOf("").TrimEnd('\\'), access, SmbFileAttributes.Directory, ShareAccess.Read | ShareAccess.Write | ShareAccess.Delete, CreateDisposition.FILE_OPEN,
+                CreateOptions.FILE_DIRECTORY_FILE | CreateOptions.FILE_SYNCHRONOUS_IO_NONALERT | options, null);
 
         public void Delete(string path)
         {

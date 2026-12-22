@@ -181,6 +181,8 @@ public sealed class ReverseIncrementalRepositoryService(
             Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
             await BuildFileAsync(staged, file, oldFile, oldInput, job.TransferId, cancellationToken);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            // Windows does not replace a file that is open.
+            if (oldInput is not null) await oldInput.DisposeAsync();
             File.Move(staged, destination, overwrite: true);
             File.SetLastWriteTimeUtc(destination, file.LastWriteDate.UtcDateTime);
         }
@@ -196,6 +198,7 @@ public sealed class ReverseIncrementalRepositoryService(
             if (!oldHash.Equals(oldFile.ContentHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Die zu löschende Current-Datei '{oldFile.RelativePath}' wurde außerhalb von MatBu verändert.");
             await PreserveAllOldChunksLocalAsync(oldInput, oldFile, chunkRoot, cancellationToken);
+            await oldInput.DisposeAsync();
             File.Delete(path);
         }
 
