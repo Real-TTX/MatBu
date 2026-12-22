@@ -121,7 +121,7 @@ public sealed class RestoreArchiveService(
         if (BackupMethodPolicy.IsChunked(job.Method))
             return await EnsureIncrementalArchiveAvailableAsync(job, targetKind, cancellationToken);
 
-        var data = store.Read();
+        var data = store.ReadOverview();
         var instance = data.Instances.FirstOrDefault(item => item.Id == job.TargetInstanceId);
         var isSecondary = instance?.Role == InstanceRole.Secondary ||
             instance is null && !job.TargetInstanceName.Equals("Primary", StringComparison.OrdinalIgnoreCase);
@@ -174,7 +174,7 @@ public sealed class RestoreArchiveService(
         ObjectKind targetKind,
         CancellationToken cancellationToken)
     {
-        var data = store.Read();
+        var data = store.ReadOverview();
         var snapshot = data.BackupSnapshots.FirstOrDefault(item => item.Id == job.SnapshotId || item.TransferJobId == job.Id)
             ?? throw new InvalidOperationException("Die Snapshot-Metadaten dieses Reverse-Incremental-Jobs fehlen.");
         var instance = data.Instances.FirstOrDefault(item => item.Id == job.TargetInstanceId);
@@ -268,28 +268,8 @@ public sealed class RestoreArchiveService(
 
     private void RecordDownload(long jobId, string entryPath, long length, long userId)
     {
-        store.Update(data =>
-        {
-            if (!data.TransferJobs.Any(job => job.Id == jobId)) return;
-            var now = DateTimeOffset.UtcNow;
-            data.JobSteps.Add(new JobStep
-            {
-                Id = store.NextId(data.JobSteps.Select(step => step.Id)),
-                TransferJobId = jobId,
-                Sequence = data.JobSteps.Where(step => step.TransferJobId == jobId).Select(step => step.Sequence).DefaultIfEmpty().Max() + 1,
-                Stage = "Restore",
-                State = "Downloaded",
-                Message = $"Datei '{entryPath}' wurde aus dieser Backupversion wiederhergestellt.",
-                InstanceName = "Primary",
-                Location = entryPath,
-                BytesTransferred = length,
-                TotalBytes = length,
-                CreateDate = now,
-                CreateUserId = userId,
-                UpdateDate = now,
-                UpdateUserId = userId
-            });
-        });
+        if (store.FindJob(jobId) is null) return;
+        store.AppendStep(jobId, "Restore", "Downloaded", $"Datei '{entryPath}' wurde aus dieser Backupversion wiederhergestellt.", "Primary", entryPath, length, length, userId);
     }
 
     private string RestoreCachePath(long jobId) => Path.Combine(archiveService.CacheDirectory, "restore", $"job-{jobId}.tar");

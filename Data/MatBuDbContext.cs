@@ -1,6 +1,5 @@
 using MatBu.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace MatBu.Data;
 
@@ -53,8 +52,8 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
         modelBuilder.Entity<BackupTask>().Property(x => x.Method).HasConversion<string>();
         modelBuilder.Entity<BackupTask>().Property(x => x.Compression).HasConversion<string>();
         modelBuilder.Entity<BackupTask>().Property(x => x.ConsistencyMode).HasConversion<string>();
-        var transferJobMethod = modelBuilder.Entity<TransferJob>().Property(x => x.Method).HasConversion<string>();
-        transferJobMethod.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Throw);
+        // A failed run that is resumed takes over the method its job has by then, so this column must stay writable.
+        modelBuilder.Entity<TransferJob>().Property(x => x.Method).HasConversion<string>();
         modelBuilder.Entity<TransferJob>().Property(x => x.Compression).HasConversion<string>();
         modelBuilder.Entity<TransferJob>().Property(x => x.ConsistencyMode).HasConversion<string>();
         modelBuilder.Entity<BackupSnapshot>().Property(x => x.Method).HasConversion<string>();

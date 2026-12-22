@@ -2,7 +2,7 @@
 
 MatBu (Matthix + Backup) ist die Basis für einen robusten Backup- und Sync-Server mit Primary-/Secondary-Verbindungen über HTTPS.
 
-Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Gateway-Transfers, lokalen Zielkopien sowie vor einem Restore erneut geprüft wird. Beschädigte oder unvollständige Transfers werden verworfen und über den vorhandenen Checkpoint-/Retry-Pfad neu übertragen.
+Full-Archive erhalten eine SHA-256-Prüfsumme, die im Job gespeichert und bei Gateway-Transfers, lokalen Zielkopien sowie vor einem Restore erneut geprüft wird. Beschädigte oder unvollständige Transfers werden verworfen und über den vorhandenen Checkpoint-/Retry-Pfad neu übertragen. „Fertig“ heißt: Die Datei wurde am Ziel zurückgelesen und hat Größe und Prüfsumme der Quelle.
 
 ## Screenshots
 
@@ -109,8 +109,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Object-Typ `DockerVolume` als vorbereitete Backup-Quelle
 - isolierter Docker-Volume-Worker mit read-only Socket-Mount und TAR-Archivierung
 - SMB-Zielablage über einen im Worker gemounteten Share-Pfad mit Erreichbarkeitsprüfung
-- nativer SMB-Upload über `smbclient` mit temporärer Auth-Datei im Worker
-- 30-Sekunden-SMB-Timeouts und atomare `.partial`-Archivierung
+- Lesen und Schreiben auf SMB-Freigaben über SMBLibrary: jede Datei als `.partial`, nach dem Zurücklesen und SHA-256-Vergleich umbenannt; bricht die Verbindung ab, geht es am Stand der Freigabe weiter (`smbclient` dient nur noch dem Verbindungstest, der Ordnerauswahl und dem Archivieren von SMB-Quellen)
 - Dockerfile und Dev-/Release-Compose auf Port 9293
 - serverseitige Razor Pages für Dashboard, Jobs, Historie, Objects, Instanzen, Protokoll, Benutzer und Einstellungen
 - Akzentfarbe `#0b7f8a` aus der MatDesign-Registry
@@ -172,7 +171,7 @@ Als Benutzer wird die vollständige Token-ID wie `matbu@pve!backup`, als Passwor
 - **Reverse Incremental:** hält `current` als direkt lesbaren aktuellen Stand und versioniert ersetzte Chunks im Repository.
 - **Proxmox Native (PBS):** PVE schreibt VM-Disks blockbasiert und Container dateibasiert direkt in einen bereits in PVE konfigurierten PBS-Storage. MatBu orchestriert und protokolliert den Lauf, liegt aber nicht im Datenpfad.
 
-Alle blockbasierten Varianten verwenden 4, 8, 16 oder 32 MiB große Chunks, deduplizieren identische Inhalte und behalten Manifest, Parent, Baseline und Chain-Tiefe pro Snapshot. Bei Verbindungsabbruch bleiben geprüfte Chunks und Transfer-Checkpoints erhalten; der nächste Versuch setzt fehlende Daten fort.
+Alle blockbasierten Varianten verwenden 4, 8, 16 oder 32 MiB große Chunks, deduplizieren identische Inhalte und behalten Manifest, Parent, Baseline und Chain-Tiefe pro Snapshot. Bei Verbindungsabbruch bleiben geprüfte Chunks und Transfer-Checkpoints erhalten; der nächste Versuch setzt fehlende Daten fort. Unveränderte Dateien auf einem SMB-Ziel werden dort geprüft, ohne sie in den Cache zu kopieren; beim Schreiben liegt immer nur eine Datei im Cache.
 
 ### Native PBS-Konfiguration
 
@@ -202,9 +201,18 @@ Auf den Primary-Empfangspfaden verhindert ein Free-Space-Guard, dass der Cache-D
 
 Bei einem **LocalFolder-Ziel auf der Primary** schreibt der Empfang die eintreffenden Chunks **direkt in die Zieldatei**, ohne eine zweite vollständige Kopie im Transfer-Cache zu halten. Der Primary-Footprint entspricht damit 1× der Archivgröße (nur die Zieldatei) statt vormals ~2×; die Integrität wird durch erneutes Lesen und SHA-256-Prüfung der fertigen Zieldatei vor dem atomaren Umbenennen sichergestellt.
 
-Bei einem **SMB-Ziel auf der Primary** wird das Archiv jetzt ebenfalls **direkt auf die Freigabe gestreamt** — offset-adressiert über eine reine .NET-SMB-Implementierung (SMBLibrary), ohne lokale Zwischenkopie. Der Wiederaufnahme-Offset ist die Remote-Dateigröße; vor dem atomaren Umbenennen wird die fertige Remote-Datei zur SHA-256-Prüfung noch einmal gelesen. Damit braucht auch ein SMB-Backup keinen lokalen Cache-Platz mehr. Das SMB-Streaming lässt sich unter **Einstellungen → Transfer & Speicher** abschalten, um für SMB-Ziele den bisherigen (smbclient-basierten, lokal zwischenlagernden) Pfad zu erzwingen.
+Bei einem **SMB-Ziel auf der Primary** wird das Archiv jetzt ebenfalls **direkt auf die Freigabe gestreamt** — offset-adressiert über eine reine .NET-SMB-Implementierung (SMBLibrary), ohne lokale Zwischenkopie. Der Wiederaufnahme-Offset ist die Remote-Dateigröße; vor dem atomaren Umbenennen wird die fertige Remote-Datei zur SHA-256-Prüfung noch einmal gelesen. Damit braucht auch ein SMB-Backup keinen lokalen Cache-Platz mehr. Das SMB-Streaming lässt sich unter **Einstellungen → Transfer & Speicher** abschalten; dann sammelt die Primary das Archiv zuerst vollständig im Transfer-Cache.
 
 Große VM-Archive laufen so auf LocalFolder- **und** SMB-Zielen auch dann durch, wenn der Transfer-Cache-Datenträger kleiner als das Archiv ist.
+
+### Unterbrechungen
+
+- **Leitung oder Primary kurz weg:** Die Secondary wiederholt den betroffenen Block bis zu 10 Minuten lang. Kam er schon an, erkennt die Primary das am Offset; nichts wird doppelt geschrieben.
+- **Neustart von Secondary, Primary oder NAS:** Der Lauf geht am Stand des Ziels weiter. Die Secondary archiviert die Quelle neu und vergleicht den Anfang per SHA-256 mit dem, was schon am Ziel liegt. Nur wenn beides gleich ist, wird fortgesetzt; hat sich die Quelle geändert, beginnt der Transfer von vorn (steht im Protokoll als „Fortsetzen“). Liegen Quelle und Ziel an derselben Secondary, beginnt der Lauf nach deren Neustart immer von vorn; dabei geht nichts über die Leitung.
+- **Ein Lauf ohne Lebenszeichen** endet nach dem Idle-Timeout. Meldet sich die Secondary danach wieder, bricht sie das alte Kommando ab, statt neben dem neuen Versuch weiterzuarbeiten.
+- **Endprüfung großer Archive:** Sie läuft auf der Primary im Hintergrund, die Secondary fragt nach. Kein HTTP-Request bleibt dafür länger als 20 Sekunden offen, auch nicht hinter einem Reverse-Proxy.
+
+Ein Reverse-Proxy vor der Primary muss Anfragen bis 33 MiB durchlassen (Blockgröße 32 MiB), für den Katalog sehr großer Quellen entsprechend mehr.
 
 ### Transfer- & Speicher-Einstellungen (UI)
 
@@ -215,9 +223,10 @@ Die Feineinstellungen für Transfer, Backpressure und Speicherplatz-Schutz werde
 | Backpressure-Stopp (MiB) | 512 | Rückstand, ab dem der Archiv-Build pausiert wird |
 | Backpressure-Weiter (MiB) | 128 | Rückstand, bis zu dem gedrained wird, bevor der Build fortsetzt |
 | Sparse-Cache | an | aus deaktiviert das Hole-Punching des Transfer-Caches |
-| SMB-Streaming | an | aus erzwingt für SMB-Ziele den alten, lokal zwischenlagernden smbclient-Pfad statt des Direkt-Streams |
+| SMB-Streaming | an | aus sammelt das Archiv zuerst im Transfer-Cache der Primary, statt es direkt auf die Freigabe zu schreiben |
 | Mindest-Reserve (GiB) | 0 = automatisch (1/20 der Platte, 512 MiB–5 GiB) | Sicherheitsreserve für Free-Space-Guard und Archiv-Build |
 | Cache-Aufbewahrung (Std.) | 168 (7 Tage) | Aufbewahrung verwaister Transfer-Cache-Dateien |
+| Protokolle aufbewahren (Tage) | 180 | Alter, ab dem die Protokollschritte beendeter Läufe gelöscht werden; Läufe und Backupversionen bleiben |
 | Idle-Timeout (Sek.) | 120 | Idle-Timeout eines Secondary-Kommandos ohne Fortschritt |
 | Heartbeat-Intervall (Sek.) | 10 | Keepalive-Intervall während langer Build-/Schreibphasen |
 | Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt, bevor der Watchdog greift |

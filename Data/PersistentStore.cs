@@ -165,31 +165,61 @@ public sealed class PersistentStore
         DisableLegacySeedTasks(db);
     }
 
+    /// <summary>All tables. For a screen or a one-off question; code that runs often asks with <see cref="Query"/> or for a single row.</summary>
     public AppData Read()
     {
         lock (_gate)
         {
             using var db = new MatBuDbContext(_options);
+            var tables = new ReadOnlyTables(db);
             return new AppData
             {
-                Instances = db.Instances.AsNoTracking().ToList(),
-                Objects = db.Objects.AsNoTracking().ToList(),
-                Tasks = db.Tasks.AsNoTracking().ToList(),
-                JobLabels = db.JobLabels.AsNoTracking().ToList(),
-                BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList(),
-                Users = db.Users.AsNoTracking().ToList(),
-                UserSessions = db.UserSessions.AsNoTracking().ToList(),
-                SmbCredentials = db.SmbCredentials.AsNoTracking().ToList(),
-                TransferJobs = db.TransferJobs.AsNoTracking().ToList(),
-                JobSteps = db.JobSteps.AsNoTracking().ToList(),
-                SecondaryCommands = db.SecondaryCommands.AsNoTracking().ToList(),
-                BackupSnapshots = db.BackupSnapshots.AsNoTracking().ToList(),
-                BackupFiles = db.BackupFiles.AsNoTracking().ToList(),
-                BackupFileChunks = db.BackupFileChunks.AsNoTracking().ToList(),
-                BackupChunks = db.BackupChunks.AsNoTracking().ToList(),
-                TransferChunks = db.TransferChunks.AsNoTracking().ToList(),
-                NotificationDeliveries = db.NotificationDeliveries.AsNoTracking().ToList()
+                Instances = tables.Load<MatBuInstance>(),
+                Objects = tables.Load<BackupObject>(),
+                Tasks = tables.Load<BackupTask>(),
+                JobLabels = tables.Load<JobLabel>(),
+                BackupTaskLabels = tables.Load<BackupTaskLabel>(),
+                Users = tables.Load<AppUser>(),
+                UserSessions = tables.Load<UserSession>(),
+                SmbCredentials = tables.Load<SmbCredential>(),
+                TransferJobs = tables.Load<TransferJob>(),
+                JobSteps = tables.Load<JobStep>(),
+                SecondaryCommands = tables.Load<SecondaryCommand>(),
+                BackupSnapshots = tables.Load<BackupSnapshot>(),
+                BackupFiles = tables.Load<BackupFile>(),
+                BackupFileChunks = tables.Load<BackupFileChunk>(),
+                BackupChunks = tables.Load<BackupChunk>(),
+                TransferChunks = tables.Load<TransferChunk>(),
+                NotificationDeliveries = tables.Load<NotificationDelivery>()
             };
+        }
+    }
+
+    /// <summary>
+    /// Reads only the tables the question touches. The answer must be complete when it returns (a list, not a lazy sequence): the tables are
+    /// gone afterwards.
+    /// </summary>
+    public T Query<T>(Func<AppData, T> query) => WithDatabase(db => query(new AppData(new ReadOnlyTables(db))));
+
+    public TransferJob? FindJob(long id) => WithDatabase(db => db.TransferJobs.AsNoTracking().FirstOrDefault(job => job.Id == id));
+
+    public TransferJob? FindJobByTransferId(string transferId) => WithDatabase(db => db.TransferJobs.AsNoTracking()
+        .Where(job => EF.Functions.Collate(job.TransferId, "NOCASE") == transferId).OrderByDescending(job => job.Id).FirstOrDefault());
+
+    /// <summary>Whether someone asked to cancel the running job of this task.</summary>
+    public bool IsCancelRequested(long taskId) => WithDatabase(db => db.TransferJobs.Any(job => job.TaskId == taskId && job.State == "Running" && job.CancelRequested));
+
+    public SecondaryCommand? FindCommand(long id) => WithDatabase(db => db.SecondaryCommands.AsNoTracking().FirstOrDefault(command => command.Id == id));
+
+    /// <summary>The commands that wait for a Secondary or run on one.</summary>
+    public List<SecondaryCommand> OpenCommands() => WithDatabase(db => db.SecondaryCommands.AsNoTracking().Where(command => command.State == "Queued" || command.State == "Running").ToList());
+
+    private T WithDatabase<T>(Func<MatBuDbContext, T> read)
+    {
+        lock (_gate)
+        {
+            using var db = new MatBuDbContext(_options);
+            return read(db);
         }
     }
 
@@ -352,15 +382,19 @@ public sealed class PersistentStore
         return !string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(expected) && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(token), System.Text.Encoding.UTF8.GetBytes(expected));
     }
 
-    public bool IsRegisteredSecondaryTokenValid(string? token)
+    public bool IsRegisteredSecondaryTokenValid(string? token) => FindSecondary(token) is not null;
+
+    /// <summary>The enabled Secondary that signs in with this token, or null.</summary>
+    public MatBuInstance? FindSecondary(string? token)
     {
-        if (string.IsNullOrWhiteSpace(token)) return false;
-        foreach (var instance in ReadOverview().Instances.Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        var given = System.Text.Encoding.UTF8.GetBytes(token);
+        foreach (var instance in Query(data => data.Instances).Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
         {
-            var registered = GetInstanceToken(instance.Id);
-            if (!string.IsNullOrWhiteSpace(registered) && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(token), System.Text.Encoding.UTF8.GetBytes(registered))) return true;
+            var registered = UnprotectInstanceToken(instance);
+            if (!string.IsNullOrWhiteSpace(registered) && CryptographicOperations.FixedTimeEquals(given, System.Text.Encoding.UTF8.GetBytes(registered))) return instance;
         }
-        return false;
+        return null;
     }
 
     private string RegenerateMonitoringTokenLocked()
@@ -370,52 +404,90 @@ public sealed class PersistentStore
         return token;
     }
 
-    public void Update(Action<AppData> change)
+    /// <summary>
+    /// Changes tables in one transaction, one process at a time. Only the tables the change touches are loaded, and only rows that differ are
+    /// written; a single row that changes often goes through <see cref="UpdateJob"/> or <see cref="UpdateCommand"/>.
+    /// </summary>
+    public void Update(Action<AppData> change) => Write(db =>
+    {
+        var tables = new TrackedTables(db);
+        change(new AppData(tables));
+        tables.Apply();
+        return true;
+    });
+
+    /// <summary>Changes one job; false when it does not exist.</summary>
+    public bool UpdateJob(long id, Action<TransferJob> change) => UpdateRow(id, change);
+
+    /// <summary>Changes one command; false when it does not exist.</summary>
+    public bool UpdateCommand(long id, Action<SecondaryCommand> change) => UpdateRow(id, change);
+
+    public bool UpdateInstance(long id, Action<MatBuInstance> change) => UpdateRow(id, change);
+
+    public bool UpdateTask(long id, Action<BackupTask> change) => UpdateRow(id, change);
+
+    private bool UpdateRow<T>(long id, Action<T> change) where T : AuditedEntity => Write(db =>
+    {
+        var row = db.Set<T>().FirstOrDefault(item => item.Id == id);
+        if (row is null) return false;
+        change(row);
+        return true;
+    });
+
+    /// <summary>Adds one row under the next free id and returns that id.</summary>
+    public long Add<T>(Func<long, T> create) where T : AuditedEntity => Write(db =>
+    {
+        var id = NextId([db.Set<T>().Max(row => (long?)row.Id) ?? 0]);
+        db.Add(create(id));
+        return id;
+    });
+
+    /// <summary>Adds an entry to the protocol of a run.</summary>
+    public void AppendStep(long jobId, string stage, string state, string message, string instanceName, string location, long bytesTransferred = 0, long totalBytes = 0, long userId = 0) => Write(db =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        db.Add(new JobStep
+        {
+            Id = NextId([db.JobSteps.Max(step => (long?)step.Id) ?? 0]),
+            TransferJobId = jobId,
+            Sequence = (db.JobSteps.Where(step => step.TransferJobId == jobId).Max(step => (int?)step.Sequence) ?? 0) + 1,
+            Stage = stage,
+            State = state,
+            Message = message,
+            InstanceName = instanceName,
+            Location = location,
+            BytesTransferred = bytesTransferred,
+            TotalBytes = totalBytes,
+            CreateDate = now,
+            CreateUserId = userId,
+            UpdateDate = now,
+            UpdateUserId = userId
+        });
+        return true;
+    });
+
+    /// <summary>
+    /// Deletes protocol entries before <paramref name="stepsBefore"/> and finished Secondary commands before <paramref name="commandsBefore"/>.
+    /// The runs themselves stay: they are the history and the list of versions to restore.
+    /// </summary>
+    public (int Steps, int Commands) TrimHistory(DateTimeOffset stepsBefore, DateTimeOffset commandsBefore) => Write(db =>
+    {
+        // SQLite keeps the dates as text in UTC, so they compare like text.
+        static string Text(DateTimeOffset date) => date.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var steps = db.Database.ExecuteSql($"DELETE FROM JobStep WHERE CreateDate < {Text(stepsBefore)} AND TransferJobId NOT IN (SELECT Id FROM TransferJob WHERE State = 'Running')");
+        var commands = db.Database.ExecuteSql($"DELETE FROM SecondaryCommand WHERE UpdateDate < {Text(commandsBefore)} AND State NOT IN ('Queued', 'Running')");
+        return (steps, commands);
+    });
+
+    private T Write<T>(Func<MatBuDbContext, T> change)
     {
         lock (_gate)
         {
             using var processLock = AcquireProcessLock();
-            var data = Read();
-            if (data.Instances.Count == 0) data.Instances.Add(new MatBuInstance { Id = 1, Name = "Primary", Role = InstanceRole.Primary, Status = InstanceStatus.Online, CreateDate = DateTimeOffset.UtcNow, UpdateDate = DateTimeOffset.UtcNow });
-            change(data);
             using var db = new MatBuDbContext(_options);
-            using var transaction = db.Database.BeginTransaction();
-            db.BackupFileChunks.RemoveRange(db.BackupFileChunks);
-            db.BackupFiles.RemoveRange(db.BackupFiles);
-            db.TransferChunks.RemoveRange(db.TransferChunks);
-            db.BackupSnapshots.RemoveRange(db.BackupSnapshots);
-            db.BackupChunks.RemoveRange(db.BackupChunks);
-            db.Instances.RemoveRange(db.Instances);
-            db.Objects.RemoveRange(db.Objects);
-            db.Tasks.RemoveRange(db.Tasks);
-            db.BackupTaskLabels.RemoveRange(db.BackupTaskLabels);
-            db.JobLabels.RemoveRange(db.JobLabels);
-            db.Users.RemoveRange(db.Users);
-            db.UserSessions.RemoveRange(db.UserSessions);
-            db.SmbCredentials.RemoveRange(db.SmbCredentials);
-            db.JobSteps.RemoveRange(db.JobSteps);
-            db.TransferJobs.RemoveRange(db.TransferJobs);
-            db.SecondaryCommands.RemoveRange(db.SecondaryCommands);
-            db.NotificationDeliveries.RemoveRange(db.NotificationDeliveries);
-            db.Instances.AddRange(data.Instances);
-            db.Objects.AddRange(data.Objects);
-            db.Tasks.AddRange(data.Tasks);
-            db.JobLabels.AddRange(data.JobLabels);
-            db.BackupTaskLabels.AddRange(data.BackupTaskLabels);
-            db.Users.AddRange(data.Users);
-            db.UserSessions.AddRange(data.UserSessions);
-            db.SmbCredentials.AddRange(data.SmbCredentials.Select(x => new SmbCredential { Id = x.Id, ObjectId = x.ObjectId, Username = x.Username, ProtectedPassword = x.ProtectedPassword, CreateDate = x.CreateDate, CreateUserId = x.CreateUserId, UpdateDate = x.UpdateDate, UpdateUserId = x.UpdateUserId }));
-            db.TransferJobs.AddRange(data.TransferJobs);
-            db.JobSteps.AddRange(data.JobSteps);
-            db.SecondaryCommands.AddRange(data.SecondaryCommands);
-            db.BackupSnapshots.AddRange(data.BackupSnapshots);
-            db.BackupFiles.AddRange(data.BackupFiles);
-            db.BackupFileChunks.AddRange(data.BackupFileChunks);
-            db.BackupChunks.AddRange(data.BackupChunks);
-            db.TransferChunks.AddRange(data.TransferChunks);
-            db.NotificationDeliveries.AddRange(data.NotificationDeliveries);
+            var result = change(db);
             db.SaveChanges();
-            transaction.Commit();
+            return result;
         }
     }
 
@@ -503,15 +575,20 @@ public sealed class PersistentStore
 
     public string? GetInstanceToken(long instanceId)
     {
-        var instance = ReadOverview().Instances.FirstOrDefault(x => x.Id == instanceId);
-        if (instance is null || string.IsNullOrWhiteSpace(instance.ProtectedToken)) return null;
+        var instance = WithDatabase(db => db.Instances.AsNoTracking().FirstOrDefault(x => x.Id == instanceId));
+        return instance is null ? null : UnprotectInstanceToken(instance);
+    }
+
+    private string? UnprotectInstanceToken(MatBuInstance instance)
+    {
+        if (string.IsNullOrWhiteSpace(instance.ProtectedToken)) return null;
         try { return _instanceTokenProtector.Unprotect(instance.ProtectedToken); }
         catch (CryptographicException) { return null; }
     }
 
     public (string Username, string Password)? GetSmbCredential(long objectId)
     {
-        var credential = Read().SmbCredentials.FirstOrDefault(x => x.ObjectId == objectId);
+        var credential = WithDatabase(db => db.SmbCredentials.AsNoTracking().FirstOrDefault(x => x.ObjectId == objectId));
         if (credential is null) return null;
         try { return (credential.Username, _credentialProtector.Unprotect(credential.ProtectedPassword)); }
         catch (CryptographicException) { return null; }

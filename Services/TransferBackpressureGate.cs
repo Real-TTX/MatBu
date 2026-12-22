@@ -48,6 +48,8 @@ public sealed class TransferBackpressureGate(long highWatermark, long lowWaterma
     /// <summary>Block the producing thread until the backlog is acceptable.</summary>
     public void WaitForCapacity(long producedBytes, CancellationToken cancellationToken)
     {
+        // Also without a backlog: this is where an archive build notices that its transfer has ended.
+        cancellationToken.ThrowIfCancellationRequested();
         while (MustWait(producedBytes))
         {
             cancellationToken.ThrowIfCancellationRequested();

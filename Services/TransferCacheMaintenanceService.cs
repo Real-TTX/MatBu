@@ -1,19 +1,28 @@
+using MatBu.Data;
+
 namespace MatBu.Services;
 
 public sealed record TransferCacheCleanupResult(int DeletedFiles, long ReclaimedBytes);
 
 public sealed class TransferCacheMaintenanceService(
     ArchiveService archiveService,
+    PersistentStore store,
     ILogger<TransferCacheMaintenanceService> logger,
     TransferSettingsStore? transferSettings = null) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan CommandRetention = TimeSpan.FromDays(7);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         Cleanup();
+        TrimHistory();
         using var timer = new PeriodicTimer(Interval);
-        while (await timer.WaitForNextTickAsync(stoppingToken)) Cleanup();
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            Cleanup();
+            TrimHistory();
+        }
     }
 
     private void Cleanup()
@@ -31,6 +40,22 @@ public sealed class TransferCacheMaintenanceService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Expired transfer cache cleanup failed");
+        }
+    }
+
+    /// <summary>Protocol entries and finished commands only serve looking back; without a limit they make every backup write to a growing database.</summary>
+    private void TrimHistory()
+    {
+        try
+        {
+            var settings = transferSettings?.Read() ?? TransferSettings.FromEnvironmentDefaults();
+            var now = DateTimeOffset.UtcNow;
+            var (steps, removedCommands) = store.TrimHistory(now.AddDays(-settings.HistoryRetentionDays), now - CommandRetention);
+            if (steps + removedCommands > 0) logger.LogInformation("Removed {Steps} old protocol entries and {Commands} finished Secondary commands", steps, removedCommands);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Old protocol entries could not be removed");
         }
     }
 

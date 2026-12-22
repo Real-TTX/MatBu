@@ -1,6 +1,7 @@
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Api;
 
@@ -11,6 +12,10 @@ namespace MatBu.Api;
 /// </summary>
 public static class GatewayApi
 {
+    // Kestrel refuses bodies over 30 MB by default. Blocks are up to 32 MiB; the catalogue lists every file and block of a source.
+    private static readonly RequestSizeLimitAttribute BlockLimit = new(64L * 1024 * 1024);
+    private static readonly RequestSizeLimitAttribute CatalogueLimit = new(1024L * 1024 * 1024);
+
     public static void MapGatewayApi(this WebApplication app)
     {
         app.MapPost("/api/gateway/object-test", async (GatewayObjectTestRequest request, ObjectConnectivityTester tester, CancellationToken cancellationToken) =>
@@ -47,7 +52,7 @@ public static class GatewayApi
             var final = bool.TryParse(context.Request.Headers["X-MatBu-Transfer-Final"], out var isFinal) && isFinal;
             var result = await transfers.ReceiveUploadAsync(transferId, target, offset, final, context.Request.Body, cancellationToken);
             return Results.Ok(result);
-        });
+        }).WithMetadata(BlockLimit);
         app.MapPost("/api/secondary/poll", (HttpContext context, SecondaryCommandService commands) =>
         {
             var command = commands.LeaseNext(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "");
@@ -86,7 +91,14 @@ public static class GatewayApi
             if (!long.TryParse(context.Request.Headers["X-MatBu-Transfer-Offset"], out var offset) || !long.TryParse(context.Request.Headers["X-MatBu-Transfer-Job-Id"], out var jobId) || !long.TryParse(context.Request.Headers["X-MatBu-Transfer-Total"], out var total)) return Results.BadRequest(new { message = "Transfer-Metadaten fehlen." });
             var final = bool.TryParse(context.Request.Headers["X-MatBu-Transfer-Final"], out var isFinal) && isFinal;
             var sha256 = context.Request.Headers["X-MatBu-Transfer-Sha256"].FirstOrDefault() ?? "";
-            return Results.Ok(await transfers.ReceiveSourceChunkAsync(transferId, offset, final, jobId, total, sha256, context.Request.Body, cancellationToken));
+            var mayPend = bool.TryParse(context.Request.Headers["X-MatBu-Transfer-Async"], out var async) && async;
+            try { return Results.Ok(await transfers.ReceiveSourceChunkAsync(transferId, offset, final, jobId, total, sha256, context.Request.Body, cancellationToken, mayPend)); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException and not BadHttpRequestException) { return Results.Ok(new GatewayUploadResult(false, offset, false, ex.Message)); }
+        }).WithMetadata(BlockLimit);
+        app.MapPost("/api/secondary/transfers/{transferId}/source-resume", async (string transferId, GatewayResumeRequest request, GatewayTransferService transfers, CancellationToken cancellationToken) =>
+        {
+            try { return Results.Ok(await transfers.CheckResumeAsync(transferId, request, cancellationToken)); }
+            catch (IOException ex) { return Results.Ok(new GatewayUploadResult(false, request.Offset, false, ex.Message)); }
         });
         app.MapPost("/api/secondary/transfers/{transferId}/incremental-manifest", async (
             string transferId,
@@ -98,11 +110,13 @@ public static class GatewayApi
         {
             if (!string.Equals(transferId, manifest.TransferId, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest(new { message = "Transfer-ID des Incremental-Manifests stimmt nicht überein." });
-            var data = store.Read();
-            var job = data.TransferJobs.FirstOrDefault(item => item.TransferId.Equals(transferId, StringComparison.OrdinalIgnoreCase));
-            var task = job is null ? null : data.Tasks.FirstOrDefault(item => item.Id == job.TaskId && item.Token == manifest.TaskToken);
-            var target = task is null ? null : data.Objects.FirstOrDefault(item => item.Id == task.TargetId);
-            var targetInstance = target is null ? null : data.Instances.FirstOrDefault(item => item.Id == target.InstanceId);
+            var job = store.FindJobByTransferId(transferId);
+            var (task, target, targetInstance) = store.Query(data =>
+            {
+                var task = job is null ? null : data.Tasks.FirstOrDefault(item => item.Id == job.TaskId && item.Token == manifest.TaskToken);
+                var target = task is null ? null : data.Objects.FirstOrDefault(item => item.Id == task.TargetId);
+                return (task, target, target is null ? null : data.Instances.FirstOrDefault(item => item.Id == target.InstanceId));
+            });
             if (job is null || task is null || target is null || targetInstance is null)
                 return Results.BadRequest(new { message = "Der Incremental-Transfer gehört zu keinem aktiven Job." });
 
@@ -127,7 +141,7 @@ public static class GatewayApi
                 manifest.StoredBytes,
                 manifest.ReusedBytes,
                 $"Manifest angenommen; {missing.Count:N0} geänderte Chunks fehlen."));
-        });
+        }).WithMetadata(CatalogueLimit);
         app.MapGet("/api/secondary/transfers/{transferId}/incremental-manifest", async (
             string transferId,
             IncrementalSourceService incrementalSources,
@@ -146,7 +160,7 @@ public static class GatewayApi
         {
             var length = await incrementalSources.ReceiveChunkAsync(transferId, hash, context.Request.Body, cancellationToken);
             return Results.Ok(new { hash, length });
-        });
+        }).WithMetadata(BlockLimit);
         app.MapGet("/api/secondary/transfers/{transferId}/incremental-chunks/{hash}", (
             string transferId,
             string hash,

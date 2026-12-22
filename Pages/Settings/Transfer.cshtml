@@ -46,8 +46,13 @@
                         <input class="mat-input mat-mono" asp-for="Input.CacheRetentionHours" type="number" min="1" max="8760" inputmode="numeric" />
                         <span class="mat-error" asp-validation-for="Input.CacheRetentionHours"></span>
                     </div>
+                    <div class="mat-field @Ui.Invalid(ViewData, "Input.HistoryRetentionDays")">
+                        <label class="mat-label" asp-for="Input.HistoryRetentionDays">Protokolle aufbewahren (Tage)</label>
+                        <input class="mat-input mat-mono" asp-for="Input.HistoryRetentionDays" type="number" min="7" max="3650" inputmode="numeric" />
+                        <span class="mat-error" asp-validation-for="Input.HistoryRetentionDays"></span>
+                    </div>
                 </div>
-                <p class="mat-hint">Transfers brechen kontrolliert ab, bevor der Datenträger vollläuft. Alte Transfer-Cache-Dateien werden nach der Aufbewahrungszeit gelöscht.</p>
+                <p class="mat-hint">Transfers brechen kontrolliert ab, bevor der Datenträger vollläuft. Alte Transfer-Cache-Dateien und die Protokollschritte alter Läufe werden nach der Aufbewahrungszeit gelöscht; die Läufe und Backupversionen selbst bleiben.</p>
             </div>
         </section>
 
@@ -78,7 +83,7 @@
         <section class="mat-card mat-col-12 mat-col-lg-6">
             <div class="mat-card__head"><icon name="network" /><h2 class="mat-card__title">SMB-Streaming</h2><span class="mat-tag mat-ms-auto">Ziel</span></div>
             <div class="mat-card__body">
-                <label class="mat-check"><input asp-for="Input.SmbStreamingEnabled" /><span class="mat-check__text"><strong>Direkt auf die Freigabe schreiben</strong><small class="mat-muted">Große Archive gehen per SMBLibrary direkt (offset-adressiert) auf die SMB-Freigabe, ohne sie vorher vollständig lokal zwischenzuspeichern. Ausgeschaltet nutzt MatBu den alten Weg über den smbclient-Cache.</small></span></label>
+                <label class="mat-check"><input asp-for="Input.SmbStreamingEnabled" /><span class="mat-check__text"><strong>Direkt auf die Freigabe schreiben</strong><small class="mat-muted">Große Archive gehen Block für Block direkt auf die SMB-Freigabe, ohne sie vorher vollständig lokal zwischenzuspeichern. Ausgeschaltet sammelt die Primary das Archiv zuerst im Transfer-Cache; der muss dann so groß sein wie das Archiv.</small></span></label>
             </div>
         </section>
     </div>

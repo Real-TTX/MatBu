@@ -346,9 +346,13 @@ public sealed class ReverseIncrementalRepositoryService(
             oldFiles.TryGetValue(file.RelativePath, out var oldFile);
             var remoteCurrent = $"{currentBase}/{file.RelativePath}";
             var oldLocal = Path.Combine(stagingRoot, "old", file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+            var staged = Path.Combine(stagingRoot, "new", file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             FileStream? oldInput = null;
             try
             {
+                // Unchanged, or already published by an interrupted run: checked on the share, without a copy in the cache.
+                if ((oldFile is null || oldFile.ContentHash.Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase)) &&
+                    await smbClient.RelativeFileMatchesAsync(target.Location, remoteCurrent, file.Length, file.ContentHash, credential, cancellationToken)) continue;
                 if (oldFile is not null)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
@@ -361,20 +365,19 @@ public sealed class ReverseIncrementalRepositoryService(
                 }
                 else if (await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
-                    await smbClient.DownloadRelativeFileAsync(target.Location, remoteCurrent, oldLocal, credential, cancellationToken);
-                    if (await FileMatchesAsync(oldLocal, file.ContentHash, cancellationToken)) continue;
                     throw new InvalidDataException($"Das SMB-Plain-Current-Ziel enthält eine nicht katalogisierte Datei: {file.RelativePath}");
                 }
 
-                var staged = Path.Combine(stagingRoot, "new", file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
                 await BuildFileAsync(staged, file, oldFile, oldInput, job.TransferId, cancellationToken);
-                await smbClient.UploadRelativeFileAsync(target.Location, staged, remoteCurrent, credential, cancellationToken);
+                await smbClient.UploadRelativeFileAsync(target.Location, staged, remoteCurrent, credential, cancellationToken, file.ContentHash);
             }
             finally
             {
                 if (oldInput is not null) await oldInput.DisposeAsync();
+                // The cache holds one file at a time, not the whole backup.
+                TryDelete(oldLocal);
+                TryDelete(staged);
             }
         }
 
@@ -391,6 +394,7 @@ public sealed class ReverseIncrementalRepositoryService(
             await using (var input = new FileStream(oldLocal, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess))
                 await PreserveAllOldChunksSmbAsync(input, oldFile, target.Location, metadataBase, stagingRoot, credential, cancellationToken);
             await smbClient.DeleteRelativeFileAsync(target.Location, remoteCurrent, credential, cancellationToken);
+            TryDelete(oldLocal);
         }
 
         var localManifest = Path.Combine(stagingRoot, manifest.SnapshotToken + ".json");
@@ -484,7 +488,7 @@ public sealed class ReverseIncrementalRepositoryService(
     private async Task PreserveChunkSmbAsync(FileStream oldInput, IncrementalChunkManifest chunk, string location, string metadataBase, string stagingRoot, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
         var relative = $"{metadataBase}/chunks/{chunk.Hash[..2]}/{chunk.Hash}.chunk";
-        if (await smbClient.RelativeFileExistsAsync(location, relative, credential, cancellationToken)) return;
+        if (await smbClient.RelativeFileMatchesAsync(location, relative, chunk.Length, chunk.Hash, credential, cancellationToken)) return;
         var local = Path.Combine(stagingRoot, "reverse-chunks", chunk.Hash + ".chunk");
         Directory.CreateDirectory(Path.GetDirectoryName(local)!);
         await using (var output = new FileStream(local, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -492,7 +496,7 @@ public sealed class ReverseIncrementalRepositoryService(
             oldInput.Position = chunk.Offset;
             await CopyExactAndVerifyAsync(oldInput, output, chunk.Length, chunk.Hash, cancellationToken);
         }
-        await smbClient.UploadRelativeFileAsync(location, local, relative, credential, cancellationToken, skipIfExists: true);
+        await smbClient.UploadRelativeFileAsync(location, local, relative, credential, cancellationToken, chunk.Hash);
         TryDelete(local);
     }
 

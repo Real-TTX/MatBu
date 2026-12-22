@@ -12,6 +12,7 @@ public static class JobPhase
     public const string ConsistencyPause = "Anwendung wird pausiert (Konsistenz)";
     public const string Reading = "Lesen & Komprimieren";
     public const string ReadPausedSlowTransfer = "Lesen pausiert – Übertragung langsam";
+    public const string Resuming = "Fortsetzung wird geprüft";
     public const string Transferring = "Überträgt";
     public const string WaitingForTarget = "Wartet auf Ziel";
     public const string Writing = "Schreibt Ziel";

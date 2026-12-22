@@ -22,36 +22,36 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
 {
     public long Queue(long instanceId, SecondaryCommandKind kind, string transferId, object payload)
     {
-        long id = 0;
-        store.Update(data =>
+        // After a restart of the Primary the Secondary may still work on the command of the interrupted run. It would keep the new one waiting
+        // until that times out; ended here, it stops at its next progress report and the new command continues at the checkpoint.
+        foreach (var previous in store.OpenCommands().Where(x => x.Kind == kind && x.TransferId == transferId))
+            store.UpdateCommand(previous.Id, command =>
+            {
+                if (command.State is not ("Queued" or "Running")) return;
+                command.State = "Cancelled";
+                command.CancelRequested = true;
+                command.UpdateDate = DateTimeOffset.UtcNow;
+            });
+
+        var protectedPayload = store.ProtectSecondaryCommandPayload(JsonSerializer.Serialize(payload));
+        return store.Add(id =>
         {
-            id = store.NextId(data.SecondaryCommands.Select(x => x.Id));
             var now = DateTimeOffset.UtcNow;
-            data.SecondaryCommands.Add(new SecondaryCommand
+            return new SecondaryCommand
             {
                 Id = id,
                 InstanceId = instanceId,
                 Kind = kind,
                 TransferId = transferId,
-                PayloadJson = store.ProtectSecondaryCommandPayload(JsonSerializer.Serialize(payload)),
+                PayloadJson = protectedPayload,
                 State = "Queued",
                 CreateDate = now,
                 UpdateDate = now
-            });
+            };
         });
-        return id;
     }
 
-    public MatBuInstance? FindInstance(string token)
-    {
-        if (string.IsNullOrWhiteSpace(token)) return null;
-        var data = store.Read();
-        foreach (var instance in data.Instances.Where(x => x.Role == InstanceRole.Secondary && x.Enabled))
-        {
-            if (string.Equals(store.GetInstanceToken(instance.Id), token, StringComparison.Ordinal)) return instance;
-        }
-        return null;
-    }
+    public MatBuInstance? FindInstance(string token) => store.FindSecondary(token);
 
     public SecondaryCommandEnvelope? LeaseNext(string token)
     {
@@ -59,38 +59,40 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         if (instance is null) return null;
 
         var now = DateTimeOffset.UtcNow;
-        var snapshot = store.Read();
-        var hasStaleCommand = snapshot.SecondaryCommands.Any(x => x.State == "Running" && x.UpdateDate < now.AddSeconds(-30));
-        var hasQueuedCommand = snapshot.SecondaryCommands.Any(x => x.InstanceId == instance.Id && x.State == "Queued");
-        var heartbeatDue = instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(15);
-        if (!hasStaleCommand && !hasQueuedCommand && !heartbeatDue) return null;
+        if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(15))
+            store.UpdateInstance(instance.Id, current => MarkContact(current, now));
 
-        SecondaryCommand? leased = null;
-        store.Update(data =>
+        var staleBefore = now.AddSeconds(-30);
+        foreach (var open in store.OpenCommands().OrderBy(x => x.Id))
         {
-            var currentInstance = data.Instances.FirstOrDefault(x => x.Id == instance.Id);
-            if (currentInstance is null) return;
-            MarkContact(currentInstance, now);
-
-            var staleBefore = now.AddSeconds(-30);
-            // Do not resurrect a cancel-requested command via the stale-requeue sweep.
-            foreach (var stale in data.SecondaryCommands.Where(x => x.State == "Running" && !x.CancelRequested && x.UpdateDate < staleBefore)) stale.State = "Queued";
-            // A queued command that was cancelled before it ever started is finalized without running.
-            foreach (var cancelledQueued in data.SecondaryCommands.Where(x => x.InstanceId == instance.Id && x.State == "Queued" && x.CancelRequested))
+            // The Secondary that ran it stopped reporting. A command that is to be cancelled is not brought back this way.
+            if (open.State == "Running" && open.UpdateDate < staleBefore && !open.CancelRequested)
             {
-                cancelledQueued.State = "Cancelled";
-                cancelledQueued.UpdateDate = now;
+                store.UpdateCommand(open.Id, command =>
+                {
+                    if (command.State != "Running" || command.CancelRequested || command.UpdateDate >= staleBefore) return;
+                    command.State = "Queued";
+                    open.State = "Queued";
+                });
             }
-            leased = data.SecondaryCommands.Where(x => x.InstanceId == instance.Id && x.State == "Queued" && !x.CancelRequested).OrderBy(x => x.Id).FirstOrDefault();
-            if (leased is null) return;
-            var current = data.SecondaryCommands.First(x => x.Id == leased.Id);
-            current.State = "Running";
-            current.UpdateDate = now;
-        });
-        return leased is null ? null : new SecondaryCommandEnvelope(leased.Id, leased.Kind, leased.TransferId, store.UnprotectSecondaryCommandPayload(leased.PayloadJson));
+            if (open.InstanceId != instance.Id || open.State != "Queued") continue;
+
+            SecondaryCommandEnvelope? leased = null;
+            store.UpdateCommand(open.Id, command =>
+            {
+                if (command.State != "Queued") return;
+                command.UpdateDate = now;
+                // Cancelled before it ever started: finished without running.
+                if (command.CancelRequested) { command.State = "Cancelled"; return; }
+                command.State = "Running";
+                leased = new SecondaryCommandEnvelope(command.Id, command.Kind, command.TransferId, store.UnprotectSecondaryCommandPayload(command.PayloadJson));
+            });
+            if (leased is not null) return leased;
+        }
+        return null;
     }
 
-    public SecondaryCommand? Get(long id) => store.Read().SecondaryCommands.FirstOrDefault(x => x.Id == id);
+    public SecondaryCommand? Get(long id) => store.FindCommand(id);
 
     public Task<SecondaryCommand> WaitForCompletionAsync(long commandId, CancellationToken cancellationToken) =>
         WaitForCompletionAsync(commandId, CurrentInactivityTimeout(), cancellationToken);
@@ -122,7 +124,10 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
                 if (command.State == "Cancelled")
                     throw new OperationCanceledException($"Secondary-Kommando {commandId} wurde abgebrochen.");
                 if (DateTimeOffset.UtcNow - command.UpdateDate > inactivityTimeout)
-                    throw new TimeoutException($"Secondary-Kommando {commandId} hat seit {inactivityTimeout.TotalSeconds:0} Sekunden keinen Fortschritt gemeldet.");
+                {
+                    var reason = $"Secondary-Kommando {commandId} hat seit {inactivityTimeout.TotalSeconds:0} Sekunden keinen Fortschritt gemeldet.";
+                    if (GiveUp(commandId, command.UpdateDate, reason)) throw new TimeoutException(reason);
+                }
             }
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
         }
@@ -136,67 +141,79 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
             : TimeSpan.FromMinutes(2);
     }
 
+    /// <summary>
+    /// Ends a command nobody waits for any more, so a Secondary that comes back stops working on it instead of running next to the retry.
+    /// False when the command reported after all.
+    /// </summary>
+    private bool GiveUp(long commandId, DateTimeOffset lastProgress, string reason)
+    {
+        var ended = false;
+        store.UpdateCommand(commandId, command =>
+        {
+            if (command.State is not ("Queued" or "Running") || command.UpdateDate != lastProgress) return;
+            command.State = "Failed";
+            command.CancelRequested = true;
+            command.Error = reason;
+            ended = true;
+        });
+        return ended;
+    }
+
     public bool IsCancelRequested(long id) => Get(id)?.CancelRequested == true;
 
     public bool Complete(string token, long commandId, bool success, string resultJson, string error)
     {
         if (FindInstance(token) is null) return false;
-        var changed = false;
-        store.Update(data =>
+        return store.UpdateCommand(commandId, command =>
         {
-            var command = data.SecondaryCommands.FirstOrDefault(x => x.Id == commandId);
-            if (command is null) return;
-            // Keep an already-cancelled command terminal, and map a failure caused by a cancel to "Cancelled"
-            // rather than "Failed" so it is not treated as an error downstream.
-            if (command.State == "Cancelled") { changed = true; return; }
+            // Cancelled or given up: what the Secondary reports afterwards changes nothing.
+            if (command.State is "Cancelled" or "Failed" or "Completed") return;
             command.State = success ? "Completed" : (command.CancelRequested ? "Cancelled" : "Failed");
             command.ResultJson = resultJson ?? "";
             command.Error = error ?? "";
             command.UpdateDate = DateTimeOffset.UtcNow;
-            changed = true;
         });
-        return changed;
     }
 
     public bool UpdateProgress(string token, long commandId, SecondaryCommandProgress progress)
     {
         var instance = FindInstance(token);
         if (instance is null) return false;
-        var changed = false;
-        store.Update(data =>
+        var now = DateTimeOffset.UtcNow;
+        // While a Secondary runs a long command it reports progress instead of polling for the next one: that is contact too, or the
+        // dashboard would show it without connection 30 seconds into every long transfer. At most every 10 seconds, like a heartbeat.
+        if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(10))
+            store.UpdateInstance(instance.Id, current => MarkContact(current, now));
+
+        var transferId = "";
+        var found = store.UpdateCommand(commandId, command =>
         {
-            var command = data.SecondaryCommands.FirstOrDefault(x => x.Id == commandId);
-            if (command is null) return;
-            // While a Secondary runs a long command it reports progress instead of polling for the next one: that is contact too, or the
-            // dashboard would show it without connection 30 seconds into every long transfer. At most every 10 seconds, like a heartbeat.
-            var now = DateTimeOffset.UtcNow;
-            var currentInstance = data.Instances.FirstOrDefault(x => x.Id == instance.Id);
-            if (currentInstance is not null && (currentInstance.LastSeenDate is null || now - currentInstance.LastSeenDate.Value >= TimeSpan.FromSeconds(10)))
-                MarkContact(currentInstance, now);
+            transferId = command.TransferId;
             command.BytesTransferred = progress.BytesTransferred;
             command.TotalBytes = progress.TotalBytes;
             command.SpeedBytesPerSecond = progress.SpeedBytesPerSecond;
-            command.UpdateDate = DateTimeOffset.UtcNow;
-            var job = data.TransferJobs.FirstOrDefault(item => item.TransferId == command.TransferId && item.State == "Running");
-            if (job is not null)
-            {
-                job.BytesRead = Math.Max(job.BytesRead, progress.BytesRead);
-                job.BytesTransferred = Math.Max(job.BytesTransferred, progress.BytesTransferred);
-                job.BytesWritten = Math.Max(job.BytesWritten, progress.BytesWritten);
-                if (progress.TotalBytes > 0) job.TotalBytes = progress.TotalBytes;
-                job.ReadSpeedBytesPerSecond = progress.ReadSpeedBytesPerSecond;
-                job.SpeedBytesPerSecond = progress.SpeedBytesPerSecond;
-                if (progress.WriteSpeedBytesPerSecond > 0 || progress.BytesWritten > 0)
-                    job.WriteSpeedBytesPerSecond = progress.WriteSpeedBytesPerSecond;
-                if (!string.IsNullOrEmpty(progress.Phase)) job.Phase = progress.Phase;
-                if (progress.EstimatedSourceBytes > 0) job.EstimatedSourceBytes = progress.EstimatedSourceBytes;
-                if (progress.EstimatedStoredBytes > 0) job.EstimatedStoredBytes = progress.EstimatedStoredBytes;
-                job.CheckpointPath = progress.Checkpoint ?? job.CheckpointPath;
-                job.UpdateDate = DateTimeOffset.UtcNow;
-            }
-            changed = true;
+            command.UpdateDate = now;
         });
-        return changed;
+        if (!found) return false;
+        if (store.FindJobByTransferId(transferId) is not { State: "Running" } running) return true;
+        store.UpdateJob(running.Id, job =>
+        {
+            if (job.State != "Running") return;
+            job.BytesRead = Math.Max(job.BytesRead, progress.BytesRead);
+            job.BytesTransferred = Math.Max(job.BytesTransferred, progress.BytesTransferred);
+            job.BytesWritten = Math.Max(job.BytesWritten, progress.BytesWritten);
+            if (progress.TotalBytes > 0) job.TotalBytes = progress.TotalBytes;
+            job.ReadSpeedBytesPerSecond = progress.ReadSpeedBytesPerSecond;
+            job.SpeedBytesPerSecond = progress.SpeedBytesPerSecond;
+            if (progress.WriteSpeedBytesPerSecond > 0 || progress.BytesWritten > 0)
+                job.WriteSpeedBytesPerSecond = progress.WriteSpeedBytesPerSecond;
+            if (!string.IsNullOrEmpty(progress.Phase)) job.Phase = progress.Phase;
+            if (progress.EstimatedSourceBytes > 0) job.EstimatedSourceBytes = progress.EstimatedSourceBytes;
+            if (progress.EstimatedStoredBytes > 0) job.EstimatedStoredBytes = progress.EstimatedStoredBytes;
+            job.CheckpointPath = progress.Checkpoint ?? job.CheckpointPath;
+            job.UpdateDate = now;
+        });
+        return true;
     }
 
     /// <summary>The Secondary is in contact with the Primary (a poll for commands, or progress of the command it runs).</summary>

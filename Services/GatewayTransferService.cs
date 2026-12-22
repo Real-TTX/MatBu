@@ -7,7 +7,9 @@ namespace MatBu.Services;
 
 public sealed record GatewaySourceRequest(string TransferId, ObjectKind Kind, string Location, string? SmbUsername, string? SmbPassword, long Offset = 0, BackupCompression Compression = BackupCompression.None, IReadOnlyList<string>? IncludedPaths = null);
 public sealed record GatewayTargetRequest(long TaskId, ObjectKind Kind, string Location, string? SmbUsername, string? SmbPassword, BackupCompression Compression = BackupCompression.None, string Sha256 = "");
-public sealed record GatewayUploadResult(bool Success, long Offset, bool Completed, string Message);
+/// <summary>What the Primary says to a block. <c>Pending</c>: a long check still runs, ask again with the same request.</summary>
+public sealed record GatewayUploadResult(bool Success, long Offset, bool Completed, string Message, bool Pending = false);
+public sealed record GatewayResumeRequest(long Offset, string Sha256);
 public sealed record GatewayArchiveMetrics(long SourceBytes, long StoredBytes, string Sha256 = "");
 public sealed record GatewayStreamStatus(long AvailableBytes, bool Completed, long TotalBytes, string Sha256, bool Failed = false, string Error = "");
 public sealed record GatewayStreamingWriteResult(string Destination, long WrittenBytes);
@@ -24,6 +26,11 @@ public sealed class GatewayTransferService(
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _transferLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PipelineRateState> _pipelineRates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, TransferBackpressureGate> _backpressure = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<Task<GatewayUploadResult>>> _checks = new(StringComparer.OrdinalIgnoreCase);
+
+    // Shorter than the idle timeout of the usual reverse proxies (60 seconds).
+    private static readonly TimeSpan CheckAnswerTime = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan CheckResultLifetime = TimeSpan.FromMinutes(2);
 
     private const long SparseReleaseThreshold = 32L * MiB;
 
@@ -56,6 +63,12 @@ public sealed class GatewayTransferService(
     /// cache file. Used to throttle the producing archive build so the cache cannot outgrow the transfer.
     /// </summary>
     public void ReportConsumed(string transferId, long consumedOffset) => Gate(transferId).ReportConsumed(consumedOffset);
+
+    /// <summary>
+    /// Forget the drained offset of an earlier run of this transfer. The archive is built from its first byte again; with the old offset the
+    /// producer would not be held back until it got there, and the cache could grow by that much.
+    /// </summary>
+    public void ResetBackpressure(string transferId) => _backpressure.TryRemove(transferId, out _);
 
     /// <summary>True while the producer is currently held back because the transfer cannot keep up.</summary>
     public bool IsThrottled(string transferId) => _backpressure.TryGetValue(transferId, out var gate) && gate.IsPaused;
@@ -190,7 +203,7 @@ public sealed class GatewayTransferService(
         var path = File.Exists(final) ? final : partial;
         var available = File.Exists(path) ? new FileInfo(path).Length : 0;
         var completed = File.Exists(final);
-        var job = store.Read().TransferJobs.FirstOrDefault(item => item.TransferId.Equals(transferId, StringComparison.OrdinalIgnoreCase));
+        var job = store.FindJobByTransferId(transferId);
         var total = completed ? available : Math.Max(0, job?.TotalBytes ?? 0);
         var failed = job?.State is "Fehler" or "Failed";
         return new GatewayStreamStatus(available, completed, total, completed ? job?.ArchiveSha256 ?? "" : "", failed, failed ? job?.Error ?? "Streaming source failed." : "");
@@ -212,7 +225,9 @@ public sealed class GatewayTransferService(
         GatewayTargetRequest target,
         string sourcePath,
         bool final,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long expectedLength = 0,
+        string expectedSha256 = "")
     {
         EnsureTransferId(transferId);
         var fileName = $"task-{target.TaskId}-{transferId}{ArchiveExtension(target.Compression)}";
@@ -223,7 +238,7 @@ public sealed class GatewayTransferService(
             var partial = destination + ".partial";
             await CopyAvailableTailAsync(sourcePath, partial, cancellationToken);
             var written = new FileInfo(partial).Length;
-            if (final) File.Move(partial, destination, overwrite: true);
+            if (final) await PublishLocalFileAsync(partial, destination, expectedLength, expectedSha256, cancellationToken);
             return new GatewayStreamingWriteResult(destination, written);
         }
         if (target.Kind == ObjectKind.Smb)
@@ -232,7 +247,7 @@ public sealed class GatewayTransferService(
                 ? null
                 : (target.SmbUsername!, target.SmbPassword!);
             var written = await smbClient.SyncPartialFileAsync(target.Location, sourcePath, fileName, credential, cancellationToken);
-            if (final) await smbClient.FinalizePartialFileAsync(target.Location, fileName, credential, cancellationToken);
+            if (final) await smbClient.FinalizePartialFileAsync(target.Location, fileName, expectedLength, expectedSha256, credential, cancellationToken);
             return new GatewayStreamingWriteResult($"{target.Location.TrimEnd('\\', '/')}/{fileName}", written);
         }
         throw new InvalidOperationException($"Streaming target type {target.Kind} is not supported.");
@@ -299,7 +314,7 @@ public sealed class GatewayTransferService(
         EnsureTransferId(transferId);
         // LocalFolder streaming-primary keeps no cache file; the resume offset comes from the live receive
         // state, or from the finalized target. A restart (no in-memory hash chain) must restart from 0.
-        var job = store.Read().TransferJobs.FirstOrDefault(j => j.TransferId.Equals(transferId, StringComparison.OrdinalIgnoreCase));
+        var job = store.FindJobByTransferId(transferId);
         if (job is not null && ResolveStreamingPrimaryTarget(job.Id) is { } directTarget)
         {
             if (directTarget.Object.Kind == ObjectKind.LocalFolder)
@@ -348,9 +363,93 @@ public sealed class GatewayTransferService(
         return new GatewayArchiveMetrics(0, File.Exists(archivePath) ? new FileInfo(archivePath).Length : 0);
     }
 
-    public async Task<GatewayUploadResult> ReceiveSourceChunkAsync(string transferId, long offset, bool final, long jobId, long totalBytes, string expectedSha256, Stream body, CancellationToken cancellationToken)
+    /// <summary>
+    /// Takes one block of a source. The last request (<paramref name="final"/>) reads the whole target back, which takes hours for a large
+    /// archive; with <paramref name="mayPend"/> the answer then is "pending" after a while and the same request asks for the result later.
+    /// </summary>
+    public Task<GatewayUploadResult> ReceiveSourceChunkAsync(string transferId, long offset, bool final, long jobId, long totalBytes, string expectedSha256, Stream body, CancellationToken cancellationToken, bool mayPend = false)
     {
         EnsureTransferId(transferId);
+        if (!final || !mayPend) return ReceiveSourceChunkCoreAsync(transferId, offset, final, jobId, totalBytes, expectedSha256, body, cancellationToken);
+        return AnswerInTimeAsync(
+            $"{transferId}|final|{offset}|{totalBytes}|{expectedSha256}",
+            offset,
+            () => ReceiveSourceChunkCoreAsync(transferId, offset, final, jobId, totalBytes, expectedSha256, Stream.Null, CancellationToken.None),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether a transfer may continue at <paramref name="offset"/>: the Secondary archived its source again, and the first bytes of that
+    /// archive must have the same SHA-256 as what already arrived here. If not (a file changed in the meantime), everything received is
+    /// dropped and the transfer starts from 0, instead of noticing only at the end that the two halves do not belong together.
+    /// </summary>
+    public Task<GatewayUploadResult> CheckResumeAsync(string transferId, GatewayResumeRequest request, CancellationToken cancellationToken)
+    {
+        EnsureTransferId(transferId);
+        return AnswerInTimeAsync($"{transferId}|resume|{request.Offset}|{request.Sha256}", request.Offset, () => CheckResumeCoreAsync(transferId, request, CancellationToken.None), cancellationToken);
+    }
+
+    private async Task<GatewayUploadResult> CheckResumeCoreAsync(string transferId, GatewayResumeRequest request, CancellationToken cancellationToken)
+    {
+        var gate = _transferLocks.GetOrAdd($"source-{transferId}", _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var job = store.FindJobByTransferId(transferId);
+            var target = job is null ? null : ResolveStreamingPrimaryTarget(job.Id);
+            string? received;
+            if (target?.Object.Kind == ObjectKind.Smb && smbClient.IsStreamingEnabled)
+            {
+                received = await smbClient.ComputeRemoteSha256Async(target.Object.Location, target.FileName + ".partial", request.Offset, target.Credential, cancellationToken)
+                    ?? await smbClient.ComputeRemoteSha256Async(target.Object.Location, target.FileName, request.Offset, target.Credential, cancellationToken);
+            }
+            else
+            {
+                var destination = target?.Object.Kind == ObjectKind.LocalFolder ? target.Destination : SourceArchivePath(transferId);
+                received = await ArchiveIntegrity.ComputePrefixSha256Async(destination + ".partial", request.Offset, cancellationToken)
+                    ?? await ArchiveIntegrity.ComputePrefixSha256Async(destination, request.Offset, cancellationToken);
+            }
+            if (received is not null && received.Equals(request.Sha256, StringComparison.OrdinalIgnoreCase))
+                return new GatewayUploadResult(true, request.Offset, false, "Der Transfer wird am Checkpoint fortgesetzt.");
+
+            await ResetStreamingTargetAsync(target, cancellationToken);
+            foreach (var path in new[] { SourceArchivePath(transferId) + ".partial", SourceArchivePath(transferId) })
+                if (File.Exists(path)) File.Delete(path);
+            logger.LogInformation("Transfer {TransferId} cannot continue at {Offset}: the source changed; it starts from 0", transferId, request.Offset);
+            if (job is not null)
+            {
+                store.UpdateJob(job.Id, current => { current.BytesTransferred = 0; current.BytesWritten = 0; });
+                store.AppendStep(job.Id, "Fortsetzen", "Info", $"Die Quelle hat sich seit der Unterbrechung geändert; die {request.Offset:N0} bereits übertragenen Bytes passen nicht mehr dazu. Der Transfer beginnt von vorn.", "Primary", target?.Destination ?? "");
+            }
+            return new GatewayUploadResult(false, 0, false, "Die Quelle hat sich seit der Unterbrechung geändert.");
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>
+    /// Runs a check that may take longer than an HTTP request lives: it keeps running on its own, and the same request asked again finds it. A
+    /// result nobody fetches is forgotten after a while, so a later attempt never gets an old answer.
+    /// </summary>
+    private async Task<GatewayUploadResult> AnswerInTimeAsync(string key, long offset, Func<Task<GatewayUploadResult>> check, CancellationToken cancellationToken)
+    {
+        var entry = _checks.GetOrAdd(key, _ => new Lazy<Task<GatewayUploadResult>>(() => Task.Run(check)));
+        var running = entry.Value;
+        if (!running.IsCompleted && await Task.WhenAny(running, Task.Delay(CheckAnswerTime, cancellationToken)) != running)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = running.ContinueWith(async _ =>
+            {
+                await Task.Delay(CheckResultLifetime);
+                _checks.TryRemove(new KeyValuePair<string, Lazy<Task<GatewayUploadResult>>>(key, entry));
+            }, TaskScheduler.Default);
+            return new GatewayUploadResult(true, offset, false, "Die Prüfung läuft noch.", Pending: true);
+        }
+        _checks.TryRemove(new KeyValuePair<string, Lazy<Task<GatewayUploadResult>>>(key, entry));
+        return await running;
+    }
+
+    private async Task<GatewayUploadResult> ReceiveSourceChunkCoreAsync(string transferId, long offset, bool final, long jobId, long totalBytes, string expectedSha256, Stream body, CancellationToken cancellationToken)
+    {
         var gate = _transferLocks.GetOrAdd($"source-{transferId}", _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try
@@ -379,19 +478,9 @@ public sealed class GatewayTransferService(
                 if (completedLength != totalBytes || !ArchiveIntegrity.IsSha256(expectedSha256))
                     return new GatewayUploadResult(false, completedLength, false, "Finale Source-Metadaten sind ungueltig.");
                 await ArchiveIntegrity.VerifySha256Async(completedArchive, expectedSha256, cancellationToken);
-                var completedWritten = target is null ? 0 : await SyncStreamingTargetAsync(target, completedArchive, final: true, cancellationToken);
+                var completedWritten = target is null ? 0 : await SyncStreamingTargetAsync(target, completedArchive, final: true, cancellationToken, totalBytes, expectedSha256);
                 UpdatePipelineJob(jobId, transferId, completedLength, completedWritten, totalBytes, completedArchive);
-                if (jobId > 0)
-                {
-                    store.Update(data =>
-                    {
-                        var job = data.TransferJobs.FirstOrDefault(item => item.Id == jobId);
-                        if (job is null) return;
-                        job.ArchiveSha256 = expectedSha256.ToLowerInvariant();
-                        if (target is not null) job.ResolvedDestination = target.Destination;
-                        job.UpdateDate = DateTimeOffset.UtcNow;
-                    });
-                }
+                MarkStreamingTargetFinal(jobId, expectedSha256, target?.Destination);
                 return new GatewayUploadResult(true, completedLength, true, "Source-Transfer war bereits abgeschlossen und wurde bestaetigt.");
             }
             var current = File.Exists(partial) ? new FileInfo(partial).Length : 0;
@@ -429,22 +518,10 @@ public sealed class GatewayTransferService(
             File.Move(partial, archive, overwrite: true);
             if (target is not null)
             {
-                written = await SyncStreamingTargetAsync(target, archive, final: true, cancellationToken);
+                written = await SyncStreamingTargetAsync(target, archive, final: true, cancellationToken, totalBytes, expectedSha256);
                 UpdatePipelineJob(jobId, transferId, current, written, totalBytes, archive);
             }
-            if (jobId > 0)
-            {
-                store.Update(data =>
-                {
-                    var job = data.TransferJobs.FirstOrDefault(x => x.Id == jobId);
-                    if (job is not null)
-                    {
-                        job.ArchiveSha256 = expectedSha256.ToLowerInvariant();
-                        if (target is not null) job.ResolvedDestination = target.Destination;
-                        job.UpdateDate = DateTimeOffset.UtcNow;
-                    }
-                });
-            }
+            MarkStreamingTargetFinal(jobId, expectedSha256, target?.Destination);
             return new GatewayUploadResult(true, current, true, "Source-Transfer abgeschlossen.");
         }
         finally { gate.Release(); }
@@ -596,27 +673,20 @@ public sealed class GatewayTransferService(
             await smbClient.DeleteRemoteFileAsync(location, name + ".partial", credential, cancellationToken);
             return new GatewayUploadResult(false, 0, false, "Finale Ziel-Metadaten sind ungueltig.");
         }
-        try { await smbClient.VerifyRemoteSha256Async(location, name + ".partial", expectedSha256, credential, cancellationToken); }
-        catch (InvalidDataException ex)
-        {
-            await smbClient.DeleteRemoteFileAsync(location, name + ".partial", credential, cancellationToken);
-            return new GatewayUploadResult(false, 0, false, ex.Message);
-        }
-        await smbClient.FinalizeStreamingRenameAsync(location, name, credential, cancellationToken);
+        try { await smbClient.FinalizePartialFileAsync(location, name, totalBytes, expectedSha256, credential, cancellationToken); }
+        catch (InvalidDataException ex) { return new GatewayUploadResult(false, 0, false, ex.Message); }
         UpdatePipelineJob(jobId, transferId, partialSize, partialSize, totalBytes, target.Destination);
         MarkStreamingTargetFinal(jobId, expectedSha256, target.Destination);
         return new GatewayUploadResult(true, partialSize, true, "Ziel-Transfer abgeschlossen.");
     }
 
-    private void MarkStreamingTargetFinal(long jobId, string expectedSha256, string destination)
+    private void MarkStreamingTargetFinal(long jobId, string expectedSha256, string? destination)
     {
         if (jobId <= 0) return;
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(x => x.Id == jobId);
-            if (job is null) return;
             job.ArchiveSha256 = expectedSha256.ToLowerInvariant();
-            job.ResolvedDestination = destination;
+            if (destination is not null) job.ResolvedDestination = destination;
             job.UpdateDate = DateTimeOffset.UtcNow;
         });
     }
@@ -704,7 +774,7 @@ public sealed class GatewayTransferService(
         if (target.Kind == ObjectKind.Smb)
         {
             (string Username, string Password)? credential = string.IsNullOrWhiteSpace(target.SmbUsername) || target.SmbPassword is null ? null : (target.SmbUsername!, target.SmbPassword!);
-            await smbClient.UploadFileAsync(target.Location, archivePath, fileName, credential, cancellationToken);
+            await smbClient.UploadFileAsync(target.Location, archivePath, fileName, credential, cancellationToken, target.Sha256);
             return $"{target.Location.TrimEnd('\\', '/')}/{fileName}";
         }
 
@@ -713,12 +783,14 @@ public sealed class GatewayTransferService(
 
     private StreamingPrimaryTarget? ResolveStreamingPrimaryTarget(long jobId)
     {
-        var data = store.Read();
-        var job = data.TransferJobs.FirstOrDefault(item => item.Id == jobId);
+        var job = store.FindJob(jobId);
         if (job is null || job.Method != BackupMethod.Full) return null;
-        var target = data.Objects.FirstOrDefault(item => item.Id == job.TargetObjectId);
+        var (target, instance) = store.Query(data =>
+        {
+            var item = data.Objects.FirstOrDefault(item => item.Id == job.TargetObjectId);
+            return (item, item is null ? null : data.Instances.FirstOrDefault(candidate => candidate.Id == item.InstanceId));
+        });
         if (target is null || target.Kind is not (ObjectKind.LocalFolder or ObjectKind.Smb)) return null;
-        var instance = data.Instances.FirstOrDefault(item => item.Id == target.InstanceId);
         if (instance?.Role != InstanceRole.Primary) return null;
 
         var fileName = $"task-{job.TaskId}-{job.Id}{ArchiveExtension(job.Compression)}";
@@ -732,7 +804,9 @@ public sealed class GatewayTransferService(
         StreamingPrimaryTarget target,
         string sourcePath,
         bool final,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long expectedLength = 0,
+        string expectedSha256 = "")
     {
         if (target.Object.Kind == ObjectKind.LocalFolder)
         {
@@ -740,12 +814,12 @@ public sealed class GatewayTransferService(
             var partial = target.Destination + ".partial";
             await CopyAvailableTailAsync(sourcePath, partial, cancellationToken);
             var written = new FileInfo(partial).Length;
-            if (final) File.Move(partial, target.Destination, overwrite: true);
+            if (final) await PublishLocalFileAsync(partial, target.Destination, expectedLength, expectedSha256, cancellationToken);
             return written;
         }
 
         var uploaded = await smbClient.SyncPartialFileAsync(target.Object.Location, sourcePath, target.FileName, target.Credential, cancellationToken);
-        if (final) await smbClient.FinalizePartialFileAsync(target.Object.Location, target.FileName, target.Credential, cancellationToken);
+        if (final) await smbClient.FinalizePartialFileAsync(target.Object.Location, target.FileName, expectedLength, expectedSha256, target.Credential, cancellationToken);
         return uploaded;
     }
 
@@ -765,18 +839,9 @@ public sealed class GatewayTransferService(
                 if (File.Exists(target.Destination)) File.Delete(target.Destination);
                 return;
             }
-            if (smbClient.IsStreamingEnabled)
-            {
-                // Direct route uses SMBLibrary end to end (no smbclient CLI): drop both the .partial and a
-                // finalized destination from a prior failed attempt so a rebuilt source cannot be
-                // re-acknowledged under a new SHA (same clean-slate rule as LocalFolder).
-                await smbClient.DeleteRemoteFileAsync(target.Object.Location, target.FileName + ".partial", target.Credential, cancellationToken);
-                await smbClient.DeleteRemoteFileAsync(target.Object.Location, target.FileName, target.Credential, cancellationToken);
-            }
-            else
-            {
-                await smbClient.DeleteUploadPartialAsync(target.Object.Location, target.FileName, target.Credential, cancellationToken);
-            }
+            // Both the ".partial" and a finished file of an earlier attempt, by the same rule as for a local folder.
+            await smbClient.DeleteUploadPartialAsync(target.Object.Location, target.FileName, target.Credential, cancellationToken);
+            await smbClient.DeleteRemoteFileAsync(target.Object.Location, target.FileName, target.Credential, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -790,10 +855,10 @@ public sealed class GatewayTransferService(
         var rate = _pipelineRates.GetOrAdd(transferId, _ => new PipelineRateState());
         var transferSpeed = rate.Transfer.Sample(transferred);
         var writeSpeed = rate.Write.Sample(written);
-        store.Update(data =>
+        // Every block is on the target before this; the row is only what the UI shows, so once a second is enough.
+        if (total <= 0 && !rate.IsDue()) return;
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(item => item.Id == jobId);
-            if (job is null) return;
             // Never resurrect a job that is already terminal or has a pending cancel: a late in-flight source
             // chunk must not flip an "Abgebrochen"/"Fehler"/"Completed" job back to "Running".
             if (job.CancelRequested || job.State is "Abgebrochen" or "Fehler" or "Failed" or "Completed") return;
@@ -807,6 +872,23 @@ public sealed class GatewayTransferService(
             job.CheckpointPath = checkpoint;
             job.UpdateDate = DateTimeOffset.UtcNow;
         });
+    }
+
+    /// <summary>Gives a finished local file its name once size and SHA-256 are right; anything else is deleted and reported.</summary>
+    private static async Task PublishLocalFileAsync(string partial, string destination, long expectedLength, string expectedSha256, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var length = new FileInfo(partial).Length;
+            if (length != expectedLength) throw new InvalidDataException($"Integritätsprüfung fehlgeschlagen: {length} statt {expectedLength} Bytes am Ziel.");
+            await ArchiveIntegrity.VerifySha256Async(partial, expectedSha256, cancellationToken);
+        }
+        catch (InvalidDataException)
+        {
+            File.Delete(partial);
+            throw;
+        }
+        File.Move(partial, destination, overwrite: true);
     }
 
     private static async Task CopyAvailableTailAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
@@ -838,6 +920,15 @@ public sealed class GatewayTransferService(
     {
         public SpeedWindow Transfer { get; } = new();
         public SpeedWindow Write { get; } = new();
+        private long _storedAt;
+
+        public bool IsDue()
+        {
+            var now = Environment.TickCount64;
+            if (now - Interlocked.Read(ref _storedAt) < 1000) return false;
+            Interlocked.Exchange(ref _storedAt, now);
+            return true;
+        }
     }
 
     private static void EnsureTransferId(string transferId)

@@ -34,8 +34,11 @@ public sealed class IncrementalSourceService(
         string transferId,
         int chunkSizeMiB,
         CancellationToken cancellationToken,
-        IReadOnlyList<string>? includedPaths = null)
+        IReadOnlyList<string>? includedPaths = null,
+        Action<long>? bytesRead = null)
     {
+        long scanned = 0;
+        void Report(int count) => bytesRead?.Invoke(scanned += count);
         var chunkSize = ValidateChunkSize(chunkSizeMiB) * 1024 * 1024;
         var workingDirectory = TransferDirectory(transferId);
         var manifestPath = ManifestPath(transferId);
@@ -62,13 +65,13 @@ public sealed class IncrementalSourceService(
 
         if (source.Kind == ObjectKind.LocalFolder)
         {
-            await ScanLocalFolderAsync(source.Location, manifest, transferId, SourceSelection.Normalize(includedPaths ?? []), cancellationToken);
+            await ScanLocalFolderAsync(source.Location, manifest, transferId, SourceSelection.Normalize(includedPaths ?? []), Report, cancellationToken);
         }
         else if (source.Kind is ObjectKind.Smb or ObjectKind.DockerVolume or ObjectKind.Proxmox)
         {
             var archive = Path.Combine(workingDirectory, "source.tar");
-            await archiveService.CreateCompressedAsync(source, credential, archive, BackupCompression.None, null, cancellationToken, includedPaths);
-            try { await ScanTarAsync(archive, manifest, transferId, SourceSelection.Normalize(includedPaths ?? []), cancellationToken); }
+            await archiveService.CreateCompressedAsync(source, credential, archive, BackupCompression.None, bytesRead is null ? null : progress => bytesRead(progress.SourceBytes), cancellationToken, includedPaths);
+            try { await ScanTarAsync(archive, manifest, transferId, SourceSelection.Normalize(includedPaths ?? []), Report, cancellationToken); }
             finally { TryDelete(archive); }
         }
         else
@@ -147,16 +150,18 @@ public sealed class IncrementalSourceService(
         var final = ChunkPath(transferId, hash);
         if (IsValidChunkFile(final, hash)) return new FileInfo(final).Length;
         Directory.CreateDirectory(Path.GetDirectoryName(final)!);
-        var partial = final + ".partial";
-        await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-            await body.CopyToAsync(output, cancellationToken);
-        var actual = await HashFileAsync(partial, cancellationToken);
-        if (!actual.Equals(hash, StringComparison.OrdinalIgnoreCase))
+        // A name of its own: after a timeout the Secondary sends the chunk again while the first request may still be open.
+        var partial = $"{final}.{Guid.NewGuid():N}.partial";
+        try
         {
-            TryDelete(partial);
-            throw new InvalidDataException($"Chunk-Prüfsumme stimmt nicht. Erwartet {hash}, empfangen {actual}.");
+            await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                await body.CopyToAsync(output, cancellationToken);
+            var actual = await HashFileAsync(partial, cancellationToken);
+            if (!actual.Equals(hash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Chunk-Prüfsumme stimmt nicht. Erwartet {hash}, empfangen {actual}.");
+            File.Move(partial, final, overwrite: true);
         }
-        File.Move(partial, final, overwrite: true);
+        finally { TryDelete(partial); }
         return new FileInfo(final).Length;
     }
 
@@ -173,7 +178,7 @@ public sealed class IncrementalSourceService(
         }
     }
 
-    private async Task ScanLocalFolderAsync(string rootPath, IncrementalBackupManifest manifest, string transferId, IReadOnlyList<string> selection, CancellationToken cancellationToken)
+    private async Task ScanLocalFolderAsync(string rootPath, IncrementalBackupManifest manifest, string transferId, IReadOnlyList<string> selection, Action<int> report, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(rootPath)) throw new DirectoryNotFoundException($"Quellordner wurde nicht gefunden: {rootPath}");
         var root = Path.GetFullPath(rootPath);
@@ -194,11 +199,11 @@ public sealed class IncrementalSourceService(
             if (normalized.StartsWith(".matbu/", StringComparison.OrdinalIgnoreCase) || normalized.Equals(".matbu", StringComparison.OrdinalIgnoreCase)) continue;
             var info = new FileInfo(path);
             await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            manifest.Files.Add(await ScanFileAsync(normalized, info.LastWriteTimeUtc, input, manifest.ChunkSizeBytes, transferId, cancellationToken));
+            manifest.Files.Add(await ScanFileAsync(normalized, info.LastWriteTimeUtc, input, manifest.ChunkSizeBytes, transferId, report, cancellationToken));
         }
     }
 
-    private async Task ScanTarAsync(string archivePath, IncrementalBackupManifest manifest, string transferId, IReadOnlyList<string> selection, CancellationToken cancellationToken)
+    private async Task ScanTarAsync(string archivePath, IncrementalBackupManifest manifest, string transferId, IReadOnlyList<string> selection, Action<int> report, CancellationToken cancellationToken)
     {
         await using var input = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         using var reader = new TarReader(input, leaveOpen: false);
@@ -211,7 +216,7 @@ public sealed class IncrementalSourceService(
             if (!RestoreArchiveService.TryNormalizeEntryPath(entry.Name, out var normalized)) continue;
             if (!SourceSelection.Includes(normalized, selection)) continue;
             if (!seen.Add(normalized)) throw new InvalidDataException($"Die Quelle enthält den Dateipfad '{normalized}' mehrfach.");
-            manifest.Files.Add(await ScanFileAsync(normalized, entry.ModificationTime, entry.DataStream, manifest.ChunkSizeBytes, transferId, cancellationToken));
+            manifest.Files.Add(await ScanFileAsync(normalized, entry.ModificationTime, entry.DataStream, manifest.ChunkSizeBytes, transferId, report, cancellationToken));
         }
     }
 
@@ -221,6 +226,7 @@ public sealed class IncrementalSourceService(
         Stream input,
         int chunkSize,
         string transferId,
+        Action<int> report,
         CancellationToken cancellationToken)
     {
         var file = new IncrementalFileManifest { RelativePath = relativePath, LastWriteDate = lastWriteDate };
@@ -247,6 +253,7 @@ public sealed class IncrementalSourceService(
                 }
                 file.Chunks.Add(new IncrementalChunkManifest { Sequence = sequence++, Offset = offset, Length = read, Hash = hash, Changed = true });
                 offset += read;
+                report(read);
             }
             file.Length = offset;
             file.ContentHash = Convert.ToHexString(fileHash.GetHashAndReset()).ToLowerInvariant();

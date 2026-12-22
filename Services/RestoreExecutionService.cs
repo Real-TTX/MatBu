@@ -317,27 +317,7 @@ public sealed class RestoreExecutionService(
         long totalBytes = 0,
         long userId = 0)
     {
-        store.Update(data =>
-        {
-            var now = DateTimeOffset.UtcNow;
-            data.JobSteps.Add(new JobStep
-            {
-                Id = store.NextId(data.JobSteps.Select(item => item.Id)),
-                TransferJobId = jobId,
-                Sequence = data.JobSteps.Where(item => item.TransferJobId == jobId).Select(item => item.Sequence).DefaultIfEmpty().Max() + 1,
-                Stage = stage,
-                State = state,
-                Message = message,
-                InstanceName = instanceName,
-                Location = location,
-                BytesTransferred = bytesTransferred,
-                TotalBytes = totalBytes,
-                CreateDate = now,
-                CreateUserId = userId,
-                UpdateDate = now,
-                UpdateUserId = userId
-            });
-        });
+        store.AppendStep(jobId, stage, state, message, instanceName, location, bytesTransferred, totalBytes, userId);
     }
 
     private static void ValidateSourceAndTarget(TransferJob sourceJob, BackupObject target)

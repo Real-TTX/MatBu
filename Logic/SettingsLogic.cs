@@ -74,6 +74,7 @@ public static class SettingsLogic
         if (input.BacklogHighMiB <= input.BacklogLowMiB) throw new BizException("Der hohe Backlog-Schwellwert muss größer als der niedrige sein.", "Input.BacklogHighMiB");
         if (input.MinFreeSpaceGiB < 0) throw new BizException("Die Mindest-Freispeicher-Reserve darf nicht negativ sein.", "Input.MinFreeSpaceGiB");
         if (input.CacheRetentionHours is < 1 or > 8760) throw new BizException("Die Cache-Aufbewahrung muss zwischen 1 und 8760 Stunden liegen.", "Input.CacheRetentionHours");
+        if (input.HistoryRetentionDays is < 7 or > 3650) throw new BizException("Die Aufbewahrung der Protokolle muss zwischen 7 und 3650 Tagen liegen.", "Input.HistoryRetentionDays");
         if (input.SecondaryIdleTimeoutSeconds is < 5 or > 3600) throw new BizException("Der Idle-Timeout muss zwischen 5 und 3600 Sekunden liegen.", "Input.SecondaryIdleTimeoutSeconds");
         if (input.SecondaryHeartbeatSeconds is < 2 or > 60) throw new BizException("Das Heartbeat-Intervall muss zwischen 2 und 60 Sekunden liegen.", "Input.SecondaryHeartbeatSeconds");
         if (input.SecondaryBuildStallSeconds is < 120 or > 21600) throw new BizException("Das Build-Stall-Fenster muss zwischen 120 und 21600 Sekunden liegen.", "Input.SecondaryBuildStallSeconds");

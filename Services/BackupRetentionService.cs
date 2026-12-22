@@ -36,7 +36,7 @@ public sealed partial class BackupRetentionService(
         MatBuInstance targetInstance,
         CancellationToken cancellationToken)
     {
-        var data = store.Read();
+        var data = store.ReadOverview();
         var routeJobs = data.TransferJobs
             .Where(job => IsVersionForRoute(job, task, target, targetInstance) && !job.RetentionExpired)
             .OrderByDescending(job => job.CreateDate)

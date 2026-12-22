@@ -31,7 +31,7 @@ public sealed class DockerVolumeBackupWorker(
         {
             try
             {
-                var tasks = store.Read().Tasks.Where(task => task.State == "Geplant").ToList();
+                var tasks = store.Query(data => data.Tasks.Where(task => task.State == "Geplant").ToList());
                 foreach (var task in tasks)
                 {
                     // Bridge the persisted cancel flag (set by the API process on the shared volume) to prompt
@@ -42,9 +42,7 @@ public sealed class DockerVolumeBackupWorker(
                     {
                         try
                         {
-                            var running = store.Read().TransferJobs
-                                .FirstOrDefault(j => j.TaskId == task.Id && j.State == "Running" && j.CancelRequested);
-                            if (running is not null) jobCts.Cancel();
+                            if (store.IsCancelRequested(task.Id)) jobCts.Cancel();
                         }
                         catch { /* watcher is best-effort */ }
                     }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));

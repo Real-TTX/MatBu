@@ -26,7 +26,7 @@ public sealed class BackupTaskExecutor(
 {
     public async Task ExecuteAsync(BackupTask task, CancellationToken cancellationToken)
     {
-        var data = store.Read();
+        var data = store.ReadOverview();
         var source = data.Objects.FirstOrDefault(item => item.Id == task.SourceId);
         var target = data.Objects.FirstOrDefault(item => item.Id == task.TargetId);
         var sourceInstance = source is null ? null : data.Instances.FirstOrDefault(instance => instance.Id == source.InstanceId);
@@ -629,9 +629,8 @@ public sealed class BackupTaskExecutor(
         CancellationToken cancellationToken)
     {
         var transferId = EnsureTransferId(job);
-        // A retry reuses the same job/transferId and rebuilds a byte-different source; drop any stale target
-        // checkpoint up front so a failure during rebuild can never leave a partial for a later splice.
-        await transfers.ResetStreamingTargetAsync(job.Id, cancellationToken);
+        // A retry reuses the same job and transfer. What already arrived stays: the Secondary archives the source again and continues behind it
+        // only if the beginning of the new archive is identical (GatewayTransferService.CheckResumeAsync), else the target starts from 0.
         var credential = store.GetSmbCredential(source.Id);
         var request = new GatewaySourceRequest(
             transferId,
@@ -677,9 +676,8 @@ public sealed class BackupTaskExecutor(
 
     private void CompleteStreamedJob(long jobId, long read, long transferred, string destination, string sha256)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.First(item => item.Id == jobId);
             job.State = "Completed";
             job.Phase = JobPhase.Completed;
             job.BytesRead = read;
@@ -821,7 +819,7 @@ public sealed class BackupTaskExecutor(
         if (target.Kind == ObjectKind.Smb)
         {
             var fileName = $"task-{task.Id}-{job.Id}{ArchiveExtension(task.Compression)}";
-            await smbClient.UploadFileAsync(target.Location, archivePath, fileName, store.GetSmbCredential(target.Id), cancellationToken);
+            await smbClient.UploadFileAsync(target.Location, archivePath, fileName, store.GetSmbCredential(target.Id), cancellationToken, archiveSha256);
             var destination = $"{target.Location.TrimEnd('\\', '/')}/{fileName}";
             MarkJob(job.Id, "Running", totalBytes, totalBytes, destination, speed: 0);
             return destination;
@@ -950,7 +948,7 @@ public sealed class BackupTaskExecutor(
         job.TargetInstanceName = targetInstance.Name;
     }
 
-    private TransferJob ReadJob(long id) => store.Read().TransferJobs.First(job => job.Id == id);
+    private TransferJob ReadJob(long id) => store.FindJob(id) ?? throw new InvalidOperationException($"Job #{id} wurde gelöscht.");
     private string EnsureTransferId(TransferJob job) => ReadJob(job.Id).TransferId;
 
     private async Task<ArchiveCreationResult> CreateLocalSourceArchiveAsync(
@@ -1002,10 +1000,8 @@ public sealed class BackupTaskExecutor(
 
     private void MarkTask(long taskId, string state)
     {
-        store.Update(data =>
+        store.UpdateTask(taskId, task =>
         {
-            var task = data.Tasks.FirstOrDefault(current => current.Id == taskId);
-            if (task is null) return;
             task.State = state;
             task.UpdateDate = DateTimeOffset.UtcNow;
             if (state is "Gesichert" or "Fehler" or "Abgebrochen")
@@ -1029,10 +1025,8 @@ public sealed class BackupTaskExecutor(
         TryDelete(cachePath);
         TryDelete(partialPath);
         MarkJob(job.Id, "Abgebrochen", current.BytesTransferred, current.TotalBytes, cachePath, speed: 0);
-        store.Update(data =>
+        store.UpdateJob(job.Id, stored =>
         {
-            var stored = data.TransferJobs.FirstOrDefault(item => item.Id == job.Id);
-            if (stored is null) return;
             stored.Phase = JobPhase.Cancelled;
             stored.CancelRequested = false;
             stored.UpdateDate = DateTimeOffset.UtcNow;
@@ -1081,10 +1075,8 @@ public sealed class BackupTaskExecutor(
         long? speed = null,
         string? resolvedDestination = null)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(current => current.Id == jobId);
-            if (job is null) return;
             job.State = state;
             job.Phase = state switch
             {
@@ -1105,10 +1097,8 @@ public sealed class BackupTaskExecutor(
 
     private void MarkWriteProgress(long jobId, long written, long total, string checkpoint, long speed)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(current => current.Id == jobId);
-            if (job is null) return;
             job.State = "Running";
             job.Phase = JobPhase.Writing;
             job.BytesTransferred = written;
@@ -1123,10 +1113,8 @@ public sealed class BackupTaskExecutor(
 
     private void MarkPhase(long jobId, string phase)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(current => current.Id == jobId);
-            if (job is null) return;
             job.Phase = phase;
             job.UpdateDate = DateTimeOffset.UtcNow;
         });
@@ -1134,10 +1122,8 @@ public sealed class BackupTaskExecutor(
 
     private void MarkArchiveProgress(long jobId, ArchiveProgress progress, string checkpoint)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(current => current.Id == jobId);
-            if (job is null) return;
             job.State = "Running";
             if (job.Phase != JobPhase.ReadPausedSlowTransfer) job.Phase = JobPhase.Reading;
             job.BytesTransferred = progress.SourceBytes;
@@ -1156,10 +1142,8 @@ public sealed class BackupTaskExecutor(
 
     private void MarkArchiveMetrics(long jobId, long sourceBytes, long storedBytes)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(current => current.Id == jobId);
-            if (job is null) return;
             job.SourceBytes = sourceBytes;
             job.StoredBytes = storedBytes;
             job.EstimatedStoredBytes = storedBytes;
@@ -1169,10 +1153,8 @@ public sealed class BackupTaskExecutor(
 
     private void MarkArchiveIntegrity(long jobId, string sha256)
     {
-        store.Update(data =>
+        store.UpdateJob(jobId, job =>
         {
-            var job = data.TransferJobs.FirstOrDefault(current => current.Id == jobId);
-            if (job is null) return;
             job.ArchiveSha256 = sha256.ToLowerInvariant();
             job.UpdateDate = DateTimeOffset.UtcNow;
         });
@@ -1188,28 +1170,8 @@ public sealed class BackupTaskExecutor(
         string instanceName,
         string location,
         long bytesTransferred = 0,
-        long totalBytes = 0)
-    {
-        store.Update(data =>
-        {
-            var now = DateTimeOffset.UtcNow;
-            data.JobSteps.Add(new JobStep
-            {
-                Id = store.NextId(data.JobSteps.Select(step => step.Id)),
-                TransferJobId = jobId,
-                Sequence = data.JobSteps.Where(step => step.TransferJobId == jobId).Select(step => step.Sequence).DefaultIfEmpty().Max() + 1,
-                Stage = stage,
-                State = state,
-                Message = message,
-                InstanceName = instanceName,
-                Location = location,
-                BytesTransferred = bytesTransferred,
-                TotalBytes = totalBytes,
-                CreateDate = now,
-                UpdateDate = now
-            });
-        });
-    }
+        long totalBytes = 0) =>
+        store.AppendStep(jobId, stage, state, message, instanceName, location, bytesTransferred, totalBytes);
 
     private async Task ApplyRetentionSafelyAsync(
         BackupTask task,

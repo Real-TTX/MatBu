@@ -28,15 +28,15 @@ public sealed class NotificationDispatcher(
         if (channels.Count == 0 || (!settings.NotifyOnSuccess && !settings.NotifyOnFailure)) return;
 
         RegisterDeliveries(settings, channels);
-        var due = store.Read().NotificationDeliveries
+        var due = store.Query(data => data.NotificationDeliveries
             .Where(item => item.State != "Sent" && item.Attempt < 3 && (item.NextAttemptDate is null || item.NextAttemptDate <= DateTimeOffset.UtcNow))
             .OrderBy(item => item.Id)
             .Take(10)
-            .ToList();
+            .ToList());
 
         foreach (var delivery in due)
         {
-            var job = store.Read().TransferJobs.FirstOrDefault(item => item.Id == delivery.TransferJobId);
+            var job = store.FindJob(delivery.TransferJobId);
             if (job is null) { UpdateDelivery(delivery.Id, new(false, "Job wurde nicht gefunden.")); continue; }
             var result = delivery.Channel == "Webhook"
                 ? await notificationService.SendJobWebhookAsync(settings, job, cancellationToken)
@@ -47,7 +47,7 @@ public sealed class NotificationDispatcher(
 
     private void RegisterDeliveries(NotificationSettings settings, IReadOnlyCollection<string> channels)
     {
-        var snapshot = store.Read();
+        var snapshot = store.Query(data => (data.TransferJobs, data.NotificationDeliveries));
         var missing = snapshot.TransferJobs
             .Where(job => job.UpdateDate >= settings.ActivationDate &&
                 (job.State == "Completed" && settings.NotifyOnSuccess || job.State == "Fehler" && settings.NotifyOnFailure))

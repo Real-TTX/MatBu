@@ -270,23 +270,61 @@ public sealed class UserSession : AuditedEntity
     public string? SessionId { get; set; }
 }
 
+/// <summary>
+/// The tables as lists. From the store each table is loaded when it is first asked for; without a store (tests, the JSON import) the lists
+/// start empty.
+/// </summary>
 public sealed class AppData
 {
-    public List<MatBuInstance> Instances { get; set; } = [];
-    public List<BackupObject> Objects { get; set; } = [];
-    public List<BackupTask> Tasks { get; set; } = [];
-    public List<JobLabel> JobLabels { get; set; } = [];
-    public List<BackupTaskLabel> BackupTaskLabels { get; set; } = [];
-    public List<AppUser> Users { get; set; } = [];
-    public List<UserSession> UserSessions { get; set; } = [];
-    public List<SmbCredential> SmbCredentials { get; set; } = [];
-    public List<TransferJob> TransferJobs { get; set; } = [];
-    public List<JobStep> JobSteps { get; set; } = [];
-    public List<SecondaryCommand> SecondaryCommands { get; set; } = [];
-    public List<BackupSnapshot> BackupSnapshots { get; set; } = [];
-    public List<BackupFile> BackupFiles { get; set; } = [];
-    public List<BackupFileChunk> BackupFileChunks { get; set; } = [];
-    public List<BackupChunk> BackupChunks { get; set; } = [];
-    public List<TransferChunk> TransferChunks { get; set; } = [];
-    public List<NotificationDelivery> NotificationDeliveries { get; set; } = [];
+    private readonly Data.IAppTables? _tables;
+    private List<MatBuInstance>? _instances;
+    private List<BackupObject>? _objects;
+    private List<BackupTask>? _tasks;
+    private List<JobLabel>? _jobLabels;
+    private List<BackupTaskLabel>? _backupTaskLabels;
+    private List<AppUser>? _users;
+    private List<UserSession>? _userSessions;
+    private List<SmbCredential>? _smbCredentials;
+    private List<TransferJob>? _transferJobs;
+    private List<JobStep>? _jobSteps;
+    private List<SecondaryCommand>? _secondaryCommands;
+    private List<BackupSnapshot>? _backupSnapshots;
+    private List<BackupFile>? _backupFiles;
+    private List<BackupFileChunk>? _backupFileChunks;
+    private List<BackupChunk>? _backupChunks;
+    private List<TransferChunk>? _transferChunks;
+    private List<NotificationDelivery>? _notificationDeliveries;
+
+    public AppData() { }
+    internal AppData(Data.IAppTables tables) => _tables = tables;
+
+    public List<MatBuInstance> Instances { get => Get(ref _instances); set => Set(ref _instances, value); }
+    public List<BackupObject> Objects { get => Get(ref _objects); set => Set(ref _objects, value); }
+    public List<BackupTask> Tasks { get => Get(ref _tasks); set => Set(ref _tasks, value); }
+    public List<JobLabel> JobLabels { get => Get(ref _jobLabels); set => Set(ref _jobLabels, value); }
+    public List<BackupTaskLabel> BackupTaskLabels { get => Get(ref _backupTaskLabels); set => Set(ref _backupTaskLabels, value); }
+    public List<AppUser> Users { get => Get(ref _users); set => Set(ref _users, value); }
+    public List<UserSession> UserSessions { get => Get(ref _userSessions); set => Set(ref _userSessions, value); }
+    public List<SmbCredential> SmbCredentials { get => Get(ref _smbCredentials); set => Set(ref _smbCredentials, value); }
+    public List<TransferJob> TransferJobs { get => Get(ref _transferJobs); set => Set(ref _transferJobs, value); }
+    public List<JobStep> JobSteps { get => Get(ref _jobSteps); set => Set(ref _jobSteps, value); }
+    public List<SecondaryCommand> SecondaryCommands { get => Get(ref _secondaryCommands); set => Set(ref _secondaryCommands, value); }
+    public List<BackupSnapshot> BackupSnapshots { get => Get(ref _backupSnapshots); set => Set(ref _backupSnapshots, value); }
+    public List<BackupFile> BackupFiles { get => Get(ref _backupFiles); set => Set(ref _backupFiles, value); }
+    public List<BackupFileChunk> BackupFileChunks { get => Get(ref _backupFileChunks); set => Set(ref _backupFileChunks, value); }
+    public List<BackupChunk> BackupChunks { get => Get(ref _backupChunks); set => Set(ref _backupChunks, value); }
+    public List<TransferChunk> TransferChunks { get => Get(ref _transferChunks); set => Set(ref _transferChunks, value); }
+    public List<NotificationDelivery> NotificationDeliveries { get => Get(ref _notificationDeliveries); set => Set(ref _notificationDeliveries, value); }
+
+    private List<T> Get<T>(ref List<T>? list) where T : class => list ??= _tables?.Load<T>() ?? [];
+
+    private void Set<T>(ref List<T>? list, List<T> value) where T : class
+    {
+        if (_tables is null) { list = value; return; }
+        // The store compares the list it handed out, so a new list replaces its content.
+        var rows = value.ToList();
+        var loaded = Get(ref list);
+        loaded.Clear();
+        loaded.AddRange(rows);
+    }
 }

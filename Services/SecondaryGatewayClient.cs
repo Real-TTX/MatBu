@@ -49,16 +49,12 @@ public sealed class SecondaryGatewayClient(
 
     private void UpdateInstance(long instanceId, InstanceStatus status, string message)
     {
-        store.Update(data =>
+        store.UpdateInstance(instanceId, instance =>
         {
-            var instance = data.Instances.FirstOrDefault(x => x.Id == instanceId);
-            if (instance is not null)
-            {
-                instance.Status = status;
-                instance.LastSeenDate = DateTimeOffset.UtcNow;
-                instance.LastMessage = message;
-                instance.UpdateDate = DateTimeOffset.UtcNow;
-            }
+            instance.Status = status;
+            instance.LastSeenDate = DateTimeOffset.UtcNow;
+            instance.LastMessage = message;
+            instance.UpdateDate = DateTimeOffset.UtcNow;
         });
     }
 }

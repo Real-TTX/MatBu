@@ -14,6 +14,7 @@ public sealed class TransferSettings
     public long BacklogLowMiB { get; set; } = 128;
     public double MinFreeSpaceGiB { get; set; }            // 0 = automatic (drive/20, clamped 512 MiB..5 GiB)
     public int CacheRetentionHours { get; set; } = 168;
+    public int HistoryRetentionDays { get; set; } = 180;   // protocol entries of the runs; the runs themselves stay
     public int SecondaryIdleTimeoutSeconds { get; set; } = 120;
     public int SecondaryHeartbeatSeconds { get; set; } = 10;
     public int SecondaryBuildStallSeconds { get; set; } = 1800;
@@ -26,6 +27,7 @@ public sealed class TransferSettings
         BacklogHighMiB = Math.Max(Math.Max(8, BacklogLowMiB) + 8, BacklogHighMiB),
         MinFreeSpaceGiB = Math.Max(0, MinFreeSpaceGiB),
         CacheRetentionHours = Math.Clamp(CacheRetentionHours, 1, 8760),
+        HistoryRetentionDays = Math.Clamp(HistoryRetentionDays, 7, 3650),
         SecondaryIdleTimeoutSeconds = Math.Clamp(SecondaryIdleTimeoutSeconds, 5, 3600),
         SecondaryHeartbeatSeconds = Math.Clamp(SecondaryHeartbeatSeconds, 2, 60),
         SecondaryBuildStallSeconds = Math.Clamp(SecondaryBuildStallSeconds, 120, 21600),

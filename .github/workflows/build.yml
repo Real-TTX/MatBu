@@ -47,7 +47,21 @@ jobs:
             echo "build=${GITHUB_RUN_NUMBER}"
           } >> "$GITHUB_OUTPUT"
 
+      # A real Samba server for SmbFileTests (skipped without MATBU_TEST_SMB).
+      - name: Start a share for the SMB tests
+        shell: bash
+        run: |
+          docker run -d --name samba -p 127.0.0.1:445:445 alpine:3.22 sh -c '
+            apk add --no-cache samba && adduser -D -H probe && printf "Start12345\nStart12345\n" | smbpasswd -a -s probe &&
+            mkdir /share && chown probe /share &&
+            printf "[global]\nserver role = standalone server\nmap to guest = never\n[backup]\npath = /share\nread only = no\nvalid users = probe\n" > /etc/samba/smb.conf &&
+            exec smbd --foreground --no-process-group --debug-stdout'
+          for i in $(seq 1 60); do docker exec samba smbclient -L 127.0.0.1 -U 'probe%Start12345' >/dev/null 2>&1 && exit 0; sleep 1; done
+          docker logs samba; exit 1
+
       - name: Test
+        env:
+          MATBU_TEST_SMB: '\\127.0.0.1\backup|probe|Start12345'
         run: dotnet test tests/MatBu.Tests/MatBu.Tests.csproj -c Release
 
       - name: Resolve version string
