@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using MatBu.Data;
 using MatBu.Models;
@@ -20,6 +21,10 @@ public sealed record SecondaryCommandProgress(
 
 public sealed class SecondaryCommandService(PersistentStore store, TransferSettingsStore? transferSettings = null)
 {
+    private const int MaxSilentLeases = 5;
+    // How often a command was handed out since its last report. Only in memory: after a restart of the Primary the jobs queue their commands anew.
+    private readonly ConcurrentDictionary<long, int> _silentLeases = new();
+
     public long Queue(long instanceId, SecondaryCommandKind kind, string transferId, object payload)
     {
         // After a restart of the Primary the Secondary may still work on the command of the interrupted run. It would keep the new one waiting
@@ -71,9 +76,18 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
                 store.UpdateCommand(open.Id, command =>
                 {
                     if (command.State != "Running" || command.CancelRequested || command.UpdateDate >= staleBefore) return;
+                    // Each time it is handed out it looks alive again, so no timeout would ever end it.
+                    if (_silentLeases.GetValueOrDefault(command.Id) >= MaxSilentLeases)
+                    {
+                        command.Error = $"Die Secondary hat den Befehl '{command.Kind}' fünfmal übernommen und sich nie dazu gemeldet. Bitte ihr Protokoll und ihre MatBu-Version prüfen.";
+                        command.State = open.State = "Failed";
+                        command.UpdateDate = now;
+                        return;
+                    }
                     command.State = "Queued";
                     open.State = "Queued";
                 });
+                if (open.State == "Failed") _silentLeases.TryRemove(open.Id, out _);
             }
             if (open.InstanceId != instance.Id || open.State != "Queued") continue;
 
@@ -87,7 +101,9 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
                 command.State = "Running";
                 leased = new SecondaryCommandEnvelope(command.Id, command.Kind, command.TransferId, store.UnprotectSecondaryCommandPayload(command.PayloadJson));
             });
-            if (leased is not null) return leased;
+            if (leased is null) continue;
+            _silentLeases.AddOrUpdate(open.Id, 1, (_, count) => count + 1);
+            return leased;
         }
         return null;
     }
@@ -164,6 +180,7 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
     public bool Complete(string token, long commandId, bool success, string resultJson, string error)
     {
         if (FindInstance(token) is null) return false;
+        _silentLeases.TryRemove(commandId, out _);
         return store.UpdateCommand(commandId, command =>
         {
             // Cancelled or given up: what the Secondary reports afterwards changes nothing.
@@ -185,6 +202,7 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         if (instance.LastSeenDate is null || now - instance.LastSeenDate.Value >= TimeSpan.FromSeconds(10))
             store.UpdateInstance(instance.Id, current => MarkContact(current, now));
 
+        _silentLeases.TryRemove(commandId, out _);
         var transferId = "";
         var found = store.UpdateCommand(commandId, command =>
         {

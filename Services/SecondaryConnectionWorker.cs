@@ -86,7 +86,19 @@ public sealed class SecondaryConnectionWorker(
         using var response = await client.SendAsync(request, cancellationToken);
         if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return null;
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<SecondaryCommandEnvelope>(JsonOptions, cancellationToken);
+        if (await response.Content.ReadFromJsonAsync<PolledCommand>(JsonOptions, cancellationToken) is not { } command) return null;
+        if (command.KnownKind is { } kind) return new SecondaryCommandEnvelope(command.Id, kind, command.TransferId, command.PayloadJson);
+
+        // Answered, or the Primary would hand it out again and again while its job waits.
+        logger.LogWarning("Command {CommandId} of the Primary is of an unknown kind: {Kind}", command.Id, command.Kind);
+        await CompleteAsync(client, command.Id, false, "", $"Diese Secondary kennt den Befehl '{command.Kind}' nicht. Bitte MatBu auf der Secondary auf den Stand der Primary bringen.", cancellationToken);
+        return null;
+    }
+
+    /// <summary>A command as it arrives: a newer Primary may send a kind this version does not have, and that must not end the reading.</summary>
+    private sealed record PolledCommand(long Id, JsonElement Kind, string TransferId, string PayloadJson)
+    {
+        public SecondaryCommandKind? KnownKind => Enum.TryParse<SecondaryCommandKind>(Kind.ToString(), ignoreCase: true, out var kind) && Enum.IsDefined(kind) ? kind : null;
     }
 
     private async Task HandleAsync(HttpClient client, SecondaryCommandEnvelope command, CancellationToken appCancellation)

@@ -1,0 +1,117 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using MatBu.Data;
+using MatBu.Models;
+using MatBu.Services;
+using MatBu.Tests.Engine;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MatBu.Tests;
+
+/// <summary>Commands that never get anywhere end: one the Secondary does not know, and one it takes again and again without a word.</summary>
+public sealed class SecondaryCommandTests : IDisposable
+{
+    private const string Token = "secondary-test-token";
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "matbu-commands-" + Guid.NewGuid().ToString("N"));
+
+    [Theory]
+    [InlineData("\"WriteDeduplicated\"")]
+    [InlineData("4711")]
+    public async Task A_command_of_a_newer_primary_is_answered_as_failed(string kind)
+    {
+        var primary = new NewerPrimary(kind);
+        var variables = new Dictionary<string, string?> { ["MATBU_INSTANCE_ROLE"] = "Secondary", ["MATBU_PRIMARY_ENDPOINT"] = "http://primary.test", ["MATBU_INSTANCE_TOKEN"] = Token };
+        using var secondary = MatBuHost.Create(_root, variables, primary);
+        var worker = secondary.GetRequiredService<SecondaryConnectionWorker>();
+        Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", "Secondary");
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            var completion = await primary.Completion.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+            Assert.False(completion.Success);
+            Assert.Contains("kennt den Befehl", completion.Error);
+            Assert.Contains(kind.Trim('"'), completion.Error);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            Environment.SetEnvironmentVariable("MATBU_INSTANCE_ROLE", null);
+        }
+    }
+
+    [Fact]
+    public void A_command_taken_five_times_without_a_report_has_failed()
+    {
+        using var primary = Primary(out var store, out var commands);
+        var id = commands.Queue(2, SecondaryCommandKind.ObjectTest, "transfer", new { });
+
+        for (var lease = 1; lease <= 5; lease++)
+        {
+            Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+            Assert.Null(commands.LeaseNext(Token));
+            Silence(store, id);
+        }
+
+        Assert.Null(commands.LeaseNext(Token));
+        var command = commands.Get(id)!;
+        Assert.Equal("Failed", command.State);
+        Assert.Contains("fünfmal", command.Error);
+    }
+
+    [Fact]
+    public void A_report_starts_the_count_again()
+    {
+        using var primary = Primary(out var store, out var commands);
+        var id = commands.Queue(2, SecondaryCommandKind.ObjectTest, "transfer", new { });
+
+        for (var lease = 1; lease <= 12; lease++)
+        {
+            Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+            if (lease % 4 == 0) commands.UpdateProgress(Token, id, new SecondaryCommandProgress(1, 2, 0, null));
+            Silence(store, id);
+        }
+
+        Assert.Equal("Running", commands.Get(id)!.State);
+    }
+
+    private static void Silence(PersistentStore store, long id) => store.UpdateCommand(id, command => command.UpdateDate = DateTimeOffset.UtcNow.AddSeconds(-31));
+
+    private ServiceProvider Primary(out PersistentStore store, out SecondaryCommandService commands)
+    {
+        var services = MatBuHost.Create(_root);
+        var data = store = services.GetRequiredService<PersistentStore>();
+        store.Update(current =>
+        {
+            current.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
+            data.SetInstanceToken(current, 2, Token);
+        });
+        commands = services.GetRequiredService<SecondaryCommandService>();
+        return services;
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    /// <summary>Hands out one command until it is answered.</summary>
+    private sealed class NewerPrimary(string kind) : HttpMessageHandler
+    {
+        public TaskCompletionSource<SecondaryCommandCompletion> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/secondary/poll")
+                return Completion.Task.IsCompleted
+                    ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($$"""{"id":5,"kind":{{kind}},"transferId":"t","payloadJson":"{}"}""", Encoding.UTF8, "application/json") };
+            Assert.Equal("/api/secondary/commands/5/complete", request.RequestUri.AbsolutePath);
+            Completion.TrySetResult(JsonSerializer.Deserialize<SecondaryCommandCompletion>(await request.Content!.ReadAsStringAsync(cancellationToken), new JsonSerializerOptions(JsonSerializerDefaults.Web))!);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+}
