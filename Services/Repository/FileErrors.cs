@@ -41,7 +41,10 @@ public static class EntryWarnings
     /// <summary>The entry is only a name.</summary>
     public static string WithoutContent(string reason) => $"{reason} – {Lost}";
 
-    /// <summary>A file whose content this version does not have; it must not be restored as an empty one.</summary>
-    public static bool IsWithoutContent(ManifestEntry entry) =>
-        entry is { Type: EntryType.File, HasContent: false } && (entry.Size > 0 || entry.Warning?.EndsWith(Lost, StringComparison.Ordinal) == true);
+    /// <summary>A file or folder whose content this version does not have; it must not be restored as an empty one. See <see cref="SnapshotDocument.UnreadFolders"/> as well.</summary>
+    public static bool IsWithoutContent(ManifestEntry entry)
+    {
+        var isLost = entry.Warning?.EndsWith(Lost, StringComparison.Ordinal) == true;
+        return entry.Type == EntryType.Folder ? isLost : entry is { Type: EntryType.File, HasContent: false } && (entry.Size > 0 || isLost);
+    }
 }

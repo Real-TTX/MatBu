@@ -161,6 +161,10 @@ public sealed record SnapshotDocument
     public SnapshotSourceInfo Source { get; init; } = new();
     public SnapshotTaskInfo Task { get; init; } = new();
     public SnapshotStats Stats { get; init; } = new();
+    /// <summary>
+    /// Folders whose content is not in this version because it could not be read, and whose entry in the manifest does not say so: it was written before that turned out.
+    /// </summary>
+    public IReadOnlyList<string>? UnreadFolders { get; init; }
     public IReadOnlyList<ManifestRef> Manifest { get; init; } = [];
     public ProxmoxSnapshotInfo? Proxmox { get; init; }
 }

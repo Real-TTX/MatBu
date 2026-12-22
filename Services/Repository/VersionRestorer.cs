@@ -46,6 +46,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
         private readonly Lock _gate = new();
         private readonly List<string> _errors = [];
         private readonly HashSet<Task> _running = [];
+        private readonly HashSet<string> _unreadFolders = [.. snapshot.UnreadFolders ?? []];
         // Files a hard link must not be made to: what lies at the target under their name is not the content of this version.
         private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
         // Where the first copy of a file lies whose own name is not restored: its other names become links to that copy.
@@ -169,7 +170,10 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
             switch (entry.Type)
             {
                 case EntryType.Folder:
-                    if (await TryAsync(entry, () => target.WriteFolderAsync(entry, cancellationToken))) _folders++;
+                    if (!await TryAsync(entry, () => target.WriteFolderAsync(entry, cancellationToken))) break;
+                    _folders++;
+                    if (EntryWarnings.IsWithoutContent(entry)) Fail(entry.Path, entry.Warning!);
+                    else if (_unreadFolders.Contains(entry.Path)) Fail(entry.Path, EntryWarnings.WithoutContent("Der Ordner konnte nicht gelesen werden"));
                     break;
                 case EntryType.File:
                     await StartAsync(entry);

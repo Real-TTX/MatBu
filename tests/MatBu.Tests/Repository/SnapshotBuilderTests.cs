@@ -368,6 +368,35 @@ public class SnapshotBuilderTests
         Assert.Equal("„secret“: Zugriff verweigert – Inhalt fehlt in dieser Version", Assert.Single(result.Warnings));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFolderNobodyCouldEverReadIsNeverTakenForAnEmptyOne(bool isLate)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        MemorySource Create(string? unreadable = null)
+        {
+            var source = new MemorySource().Add("a/secret/x", Text("x")).Add("b", Text("b"));
+            if (unreadable is not null) source[unreadable] = isLate ? source[unreadable] with { LateError = "Zugriff verweigert" } : source[unreadable] with { Error = "Zugriff verweigert" };
+            return source;
+        }
+        async Task<string[]> MissingAsync(SnapshotBuildResult version) =>
+            [.. (await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(Path.Combine(fixture.Restored, version.Snapshot.Id)))).Errors.Select(VersionRestorerTests.PathOf)];
+
+        // The later versions only pass on what the first one knew.
+        for (var run = 0; run < 2; run++)
+        {
+            var version = await fixture.BackupAsync(Create("a/secret"));
+            Assert.Equal("„a/secret“: Zugriff verweigert – Inhalt fehlt in dieser Version", Assert.Single(version.Warnings));
+            Assert.Equal(["a/secret"], await MissingAsync(version));
+        }
+        var kept = await fixture.BackupAsync(Create("a"));
+        Assert.Equal("„a“: Zugriff verweigert – Stand der letzten Version", Assert.Single(kept.Warnings));
+        Assert.Equal(["a/secret"], await MissingAsync(kept));
+
+        Assert.Empty(await MissingAsync(await fixture.BackupAsync(Create())));
+    }
+
     [Fact]
     public async Task AnUnreadableFileKeepsItsLastContent()
     {

@@ -13,6 +13,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private const int CheckpointPieces = 16;
     // If the repository lost that much, reading again costs less than keeping the list of it.
     private const int MissingBlocksLimit = 100_000;
+    private const int UnreadFoldersLimit = 10_000;
     private static readonly TimeSpan ReportInterval = TimeSpan.FromMilliseconds(500);
 
     private readonly ISnapshotSource _source;
@@ -30,7 +31,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private readonly ArrayBufferWriter<byte> _lines = new(64 * 1024);
     private readonly Dictionary<string, CheckpointFile> _openFiles = [];
     private readonly HashSet<string> _keptFolders = [];
-    private readonly List<string> _warnings = [];
+    private readonly List<string> _warnings = [], _unreadFolders = [];
     private KnownVersion? _parent, _interrupted;
     private BuildCheckpoint? _checkpoint;
     private ManifestEntry? _last;
@@ -125,6 +126,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             StoredBytes = Earlier(checkpoint => checkpoint.StoredBytes) + _blocks.StoredBytes,
             Warnings = _warningCount
         },
+        UnreadFolders = _unreadFolders.Count == 0 ? null : _unreadFolders,
         Manifest = _manifest.Finished
     };
 
@@ -236,7 +238,11 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             var isFile = known.Entry.Type is EntryType.File or EntryType.HardLink;
             if (isFile) _parentFiles++;
             if (order == 0) return known;
-            if (IsKept(known.Entry.Folder)) await WriteAsync(await RescueAsync(known));
+            if (IsKept(known.Entry.Folder))
+            {
+                await WriteAsync(await RescueAsync(known));
+                if (IsUnreadInParent(known.Entry.Path)) AddUnread(known.Entry.Path);
+            }
             // What is no longer selected is not missing.
             else if (isFile && SourceSelection.Includes(known.Entry.Path, _source.Info.Selection)) _goneFiles++;
         }
@@ -285,9 +291,18 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
 
     private async Task KeepFolderAsync(string path, string error)
     {
-        var isKnown = await FindInParentAsync(path) is { Type: EntryType.Folder };
+        var isKnown = await FindInParentAsync(path) is { Type: EntryType.Folder } folder && !IsUnread(folder);
         _keptFolders.Add(path);
+        if (!isKnown) AddUnread(path);
         Warn(path, isKnown ? EntryWarnings.Kept(error) : EntryWarnings.WithoutContent(error));
+    }
+
+    private bool IsUnreadInParent(string path) => Parent?.UnreadFolders?.Contains(path) == true;
+    private bool IsUnread(ManifestEntry folderOfParent) => EntryWarnings.IsWithoutContent(folderOfParent) || IsUnreadInParent(folderOfParent.Path);
+
+    private void AddUnread(string path)
+    {
+        if (_unreadFolders.Count < UnreadFoldersLimit) _unreadFolders.Add(path);
     }
 
     private async Task<ManifestEntry> ProcessUnreadableAsync(ManifestEntry entry, string error, KnownEntry? previous, KnownEntry? interrupted)
@@ -295,7 +310,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         if (previous?.Entry is { Type: EntryType.Folder } folder)
         {
             _keptFolders.Add(folder.Path);
-            return folder with { Warning = EntryWarnings.Kept(error) };
+            return folder with { Warning = IsUnread(folder) ? EntryWarnings.WithoutContent(error) : EntryWarnings.Kept(error) };
         }
         // What the interrupted run could still read is newer than the last version.
         foreach (var known in new[] { interrupted, previous })
