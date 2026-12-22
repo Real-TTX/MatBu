@@ -102,7 +102,7 @@ public sealed class DockerVolumeBackupWorker(
         }
     }
 
-    private void RecoverInterruptedJobs()
+    internal void RecoverInterruptedJobs()
     {
         store.Update(data =>
         {
@@ -152,7 +152,8 @@ public sealed class DockerVolumeBackupWorker(
                 if (task is not null)
                 {
                     task.State = "Geplant";
-                    task.NextRetryDate = null;
+                    // It goes on with this run and is no new start.
+                    task.NextRetryDate = now;
                     task.UpdateDate = now;
                 }
 

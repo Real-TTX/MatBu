@@ -163,7 +163,7 @@ public static class BackupTaskLogic
         var instanceNames = data.Instances.ToDictionary(instance => instance.Id, instance => instance.Name);
         var labels = data.JobLabels.ToDictionary(label => label.Id);
         var latestVersions = data.TransferJobs
-            .Where(job => shownIds.Contains(job.TaskId) && IsRestorableVersion(job))
+            .Where(job => shownIds.Contains(job.TaskId) && TransferJobLogic.IsRestorable(job))
             .GroupBy(job => job.TaskId)
             .ToDictionary(group => group.Key, group => group.MaxBy(job => job.CreateDate)!.Id);
 
@@ -686,14 +686,6 @@ public static class BackupTaskLogic
 
     private static List<long> LabelIdsOf(AppData data, long taskId) =>
         data.BackupTaskLabels.Where(item => item.BackupTaskId == taskId).Select(item => item.JobLabelId).ToList();
-
-    /// <summary>A completed backup run whose version still exists and can be opened in the explorer.</summary>
-    private static bool IsRestorableVersion(TransferJob job) =>
-        job.TaskId > 0 &&
-        !job.RetentionExpired &&
-        job.State == "Completed" &&
-        job.SourceObjectKind != "BackupVersion" &&
-        !string.IsNullOrWhiteSpace(job.ResolvedDestination);
 
     /// <summary>The hook commands run inside containers: only administrators see them.</summary>
     private static BackupTask Redact(Biz biz, BackupTask task)

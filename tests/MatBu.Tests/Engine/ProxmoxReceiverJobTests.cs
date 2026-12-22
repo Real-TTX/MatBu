@@ -1,9 +1,12 @@
 using System.Text;
+using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.ProxmoxReceiver;
 using MatBu.Services.Repository;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MatBu.Tests.Engine;
 
@@ -109,6 +112,10 @@ public sealed class ProxmoxReceiverJobTests
         Assert.Contains("Container 102", failed.Error);
         Assert.Contains("job errors", failed.Error);
         Assert.Single(rig.Store.Query(data => data.BackupSnapshots.ToList()));
+        // What has been saved can be restored all the same.
+        Assert.True(TransferJobLogic.IsRestorable(failed));
+        Assert.False(TransferJobLogic.IsBackupVersion(failed));
+        AssertSame(proxmox.Disks[101], await DownloadAsync(rig, failed, "drive-scsi0.img.fidx"));
 
         proxmox.Exits.Remove(102);
         var job = await rig.RunSuccessfullyAsync();
@@ -117,6 +124,112 @@ public sealed class ProxmoxReceiverJobTests
         Assert.Equal(["pve/pve-buero/ct/102", "pve/pve-buero/vm/101"], rig.Store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == job.Id).Select(item => item.ManifestPath).Order(StringComparer.Ordinal).ToList()));
         Assert.True(TransferJobLogic.IsBackupVersion(job));
     }
+
+    [Fact]
+    public async Task The_next_start_saves_every_guest_again_after_a_run_that_was_given_up()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        rig.Store.Update(data => data.Tasks.First().MaxRetryAttempts = 1);
+        proxmox.Exits[102] = "job errors";
+        var failed = await rig.RunAsync();
+        Assert.Equal("Fehler", TaskOf(rig).State);
+
+        // The next night one guest has changed and the other one works again.
+        proxmox.Disks[101][0] ^= 1;
+        proxmox.Exits.Remove(102);
+        var job = await rig.RunSuccessfullyAsync();
+        Assert.NotEqual(failed.Id, job.Id);
+        Assert.Equal([101, 102, 101, 102], proxmox.Started);
+        AssertSame(proxmox.Disks[101], await DownloadAsync(rig, job, "vm-101/drive-scsi0.img.fidx"));
+    }
+
+    [Fact]
+    public async Task A_guest_that_fails_every_night_holds_up_neither_the_others_nor_the_schedule()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        var scheduler = new BackupScheduler(rig.Store, NullLogger<BackupScheduler>.Instance, rig.OnPrimary<GeneralSettingsStore>());
+        proxmox.Exits[102] = "job errors";
+        var nights = new List<long> { (await rig.RunAsync()).Id };
+
+        // An attempt that is due goes on with the same run.
+        Due(task => task.NextRetryDate = DateTimeOffset.UtcNow.AddSeconds(-1));
+        nights.Add((await rig.RunAsync()).Id);
+        Assert.Equal([101, 102, 102], proxmox.Started);
+        Assert.Equal(nights[0], nights[1]);
+
+        // The next night comes before the attempts are used up: it is a start of its own, with every guest and with a failure of its own to report.
+        Due(task => task.NextRunDate = DateTimeOffset.UtcNow.AddSeconds(-1));
+        Assert.True(TaskOf(rig).NextRunDate > DateTimeOffset.UtcNow);
+        nights.Add((await rig.RunAsync()).Id);
+        Assert.Equal([101, 102, 102, 101, 102], proxmox.Started);
+        Assert.NotEqual(nights[0], nights[2]);
+        Assert.Equal(["Fehler", "Fehler"], rig.Store.ReadOverview().TransferJobs.Select(job => job.State));
+
+        void Due(Action<BackupTask> change)
+        {
+            Assert.Equal(BackupScheduler.RetryWaitingState, TaskOf(rig).State);
+            rig.Store.UpdateTask(rig.Task.Id, change);
+            scheduler.ScheduleDueTasks();
+            Assert.Equal("Geplant", TaskOf(rig).State);
+        }
+    }
+
+    [Fact]
+    public async Task After_a_restart_of_MatBu_the_run_goes_on_with_the_guests_that_are_missing()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        proxmox.Exits[102] = "job errors";
+        var interrupted = await rig.RunAsync();
+        rig.Store.UpdateJob(interrupted.Id, job => job.State = "Running");
+        rig.Store.UpdateTask(rig.Task.Id, task => (task.State, task.NextRetryDate) = ("Läuft", null));
+        ActivatorUtilities.CreateInstance<DockerVolumeBackupWorker>(rig.OnPrimary<IServiceProvider>()).RecoverInterruptedJobs();
+        Assert.Equal("Geplant", TaskOf(rig).State);
+
+        proxmox.Exits.Remove(102);
+        Assert.Equal(interrupted.Id, (await rig.RunSuccessfullyAsync()).Id);
+        Assert.Equal([101, 102, 102], proxmox.Started);
+    }
+
+    [Fact]
+    public async Task The_attempts_run_out_when_one_guest_keeps_failing()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        proxmox.Disks[101] = Random(101, 70_000_000);
+        proxmox.Exits[102] = "job errors";
+        rig.Store.Update(data => data.Tasks.First().MaxRetryAttempts = 2);
+        await rig.RunAsync();
+        Assert.Equal(BackupScheduler.RetryWaitingState, TaskOf(rig).State);
+        // Stores nothing: this was the last one.
+        await rig.RunAsync();
+        Assert.Equal("Fehler", TaskOf(rig).State);
+        Assert.Equal([101, 102, 102], proxmox.Started);
+    }
+
+    [Fact]
+    public async Task A_guest_whose_version_is_no_longer_at_the_target_is_saved_again()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        proxmox.Exits[102] = "job errors";
+        await rig.RunAsync();
+        await using (var session = await rig.OnPrimary<RepositoryAccess>().OpenAsync(rig.Store.Query(data => data.Objects.First(item => item.Id == 2)), new SessionRequest { Purpose = SessionPurpose.Manage }, CancellationToken.None))
+            await session.DeleteSnapshotsAsync([.. (await session.ListSnapshotsAsync(null, CancellationToken.None)).Select(version => version.Id)], CancellationToken.None);
+
+        proxmox.Exits.Remove(102);
+        await rig.RunSuccessfullyAsync();
+        Assert.Equal([101, 102, 101, 102], proxmox.Started);
+    }
+
+    private static BackupTask TaskOf(SecondaryRig rig) => rig.Store.Query(data => data.Tasks.First());
 
     [Theory]
     [InlineData(1)]

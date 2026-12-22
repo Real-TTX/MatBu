@@ -157,6 +157,37 @@ public sealed class DeduplicatedJobTests
         await RestoreAndCompareAsync(rig.Store, restores, first, 2, rig.SecondaryData + "-restore2", expected);
     }
 
+    /// <summary>The test plays the Secondary: its line breaks in every attempt.</summary>
+    [Theory]
+    [InlineData(100L * 1024 * 1024, true)]
+    [InlineData(1024L * 1024, false)]
+    public async Task A_long_first_backup_of_a_Secondary_does_not_run_out_of_attempts_as_long_as_it_gets_further(long storedPerAttempt, bool goesOn)
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        rig.Store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true, Capabilities = MatBuCapabilities.All });
+            rig.Store.SetInstanceToken(data, 2, "secondary-test-token");
+            data.Objects.First(item => item.Id == 1).InstanceId = 2;
+            data.Tasks.First().MaxRetryAttempts = 2;
+        });
+        var commands = rig.Get<SecondaryCommandService>();
+        for (var attempt = 1; attempt <= 4; attempt++)
+        {
+            var run = rig.RunAsync();
+            SecondaryCommandEnvelope? command;
+            while ((command = commands.LeaseNext("secondary-test-token", "", MatBuCapabilities.All)) is null) await Task.Delay(20);
+            Assert.True(commands.UpdateProgress("secondary-test-token", command.Id, new SecondaryCommandProgress(storedPerAttempt, 0, 0, "groß.bin", storedPerAttempt, storedPerAttempt)));
+            commands.Complete("secondary-test-token", command.Id, false, "", "Die Leitung ist weg.");
+            Assert.Equal("Fehler", (await run).State);
+            var isLast = !goesOn && attempt == 2;
+            Assert.Equal(isLast ? "Fehler" : BackupScheduler.RetryWaitingState, rig.Store.Query(data => data.Tasks.First().State));
+            if (isLast) return;
+        }
+        Assert.True(goesOn);
+    }
+
     [Fact]
     public async Task A_target_that_is_not_mounted_is_an_error_and_never_a_new_repository()
     {

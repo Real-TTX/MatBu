@@ -176,7 +176,7 @@ public static class RestoreLogic
         {
             if (IsInRepository(version))
             {
-                if (!TransferJobLogic.IsBackupVersion(version)) throw new InvalidOperationException("Nur eine erfolgreich abgeschlossene Backupversion kann wiederhergestellt werden.");
+                if (!TransferJobLogic.IsRestorable(version)) throw new InvalidOperationException("Nur eine erfolgreich abgeschlossene Backupversion kann wiederhergestellt werden.");
                 var selection = isWholeVersion ? [] : paths.Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.Ordinal).ToList();
                 return new RestoreStart(biz.Service<RepositoryRestoreService>().Start(version, targetObject, selection, RestoreExecutionService.NormalizeRestoreFolderName(folderName, version), biz.UserId), null);
             }
@@ -240,11 +240,11 @@ public static class RestoreLogic
     {
         if (versionId > 0)
         {
-            return data.TransferJobs.FirstOrDefault(item => item.Id == versionId && TransferJobLogic.IsBackupVersion(item));
+            return data.TransferJobs.FirstOrDefault(item => item.Id == versionId && TransferJobLogic.IsRestorable(item));
         }
 
         return taskId is > 0
-            ? data.TransferJobs.Where(item => item.TaskId == taskId && TransferJobLogic.IsBackupVersion(item)).MaxBy(item => item.CreateDate)
+            ? data.TransferJobs.Where(item => item.TaskId == taskId && TransferJobLogic.IsRestorable(item)).MaxBy(item => item.CreateDate)
             : null;
     }
 
@@ -263,7 +263,7 @@ public static class RestoreLogic
     /// <summary>The versions of the job of <paramref name="version"/>, newest first (by the job's token, which survives a renumbering).</summary>
     private static IEnumerable<TransferJob> VersionsOf(AppData data, TransferJob version)
     {
-        var versions = data.TransferJobs.Where(TransferJobLogic.IsBackupVersion);
+        var versions = data.TransferJobs.Where(TransferJobLogic.IsRestorable);
         versions = !string.IsNullOrWhiteSpace(version.TaskToken)
             ? versions.Where(item => item.TaskToken == version.TaskToken)
             : versions.Where(item => item.TaskId == version.TaskId && item.TaskName.Equals(version.TaskName, StringComparison.OrdinalIgnoreCase));

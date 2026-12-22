@@ -227,7 +227,8 @@ public sealed partial class BackupTaskExecutor(
                 : File.Exists(checkpoint) ? new FileInfo(checkpoint).Length : 0;
             MarkJob(job.Id, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
             AppendStep(job.Id, "Fehler", "Failed", ex.Message, "Primary", checkpoint, bytes, currentJob.TotalBytes);
-            if (task.Method == BackupMethod.Deduplicated && currentJob.StoredBytes >= ProgressThatCounts)
+            // Not for Proxmox: a guest that failed starts from the beginning anyway, and those that are through are left out.
+            if (task.Method == BackupMethod.Deduplicated && source.Kind != ObjectKind.Proxmox && currentJob.BytesWritten >= ProgressThatCounts)
             {
                 store.UpdateJob(job.Id, item => item.Attempt = 1);
                 currentJob.Attempt = 1;
@@ -913,7 +914,9 @@ public sealed partial class BackupTaskExecutor(
                 .Where(job => job.TaskId == task.Id)
                 .OrderByDescending(job => job.Id)
                 .FirstOrDefault();
-            if (previous?.State == "Fehler" && !string.IsNullOrWhiteSpace(previous.TransferId))
+            var isFurtherAttempt = false;
+            if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned) (isFurtherAttempt, planned.NextRetryDate) = (planned.NextRetryDate is not null, null);
+            if (previous?.State == "Fehler" && !string.IsNullOrWhiteSpace(previous.TransferId) && (isFurtherAttempt || !BackupScheduler.StartsAnew(task, source.Kind)))
             {
                 id = previous.Id;
                 resumed = true;

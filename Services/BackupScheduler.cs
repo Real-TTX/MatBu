@@ -1,4 +1,5 @@
 using MatBu.Data;
+using MatBu.Models;
 
 namespace MatBu.Services;
 
@@ -40,22 +41,28 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
         });
     }
 
-    private void ScheduleDueTasks()
+    internal void ScheduleDueTasks()
     {
         var now = DateTimeOffset.UtcNow;
         store.Update(data =>
         {
-            foreach (var task in data.Tasks.Where(task => task.NextRetryDate <= now))
+            // The date stays until the run begins: it tells a further attempt from a new start (BackupTaskExecutor.StartOrResumeJob).
+            foreach (var task in data.Tasks.Where(task => task.State == RetryWaitingState && task.NextRetryDate <= now))
             {
                 task.State = "Geplant";
-                task.NextRetryDate = null;
                 task.UpdateDate = now;
                 logger.LogInformation("Task {TaskId} ({TaskName}) retry is due and was queued", task.Id, task.Name);
             }
 
             foreach (var task in data.Tasks.Where(task => task.Enabled && task.NextRunDate <= now))
             {
-                if (task.State == RetryWaitingState)
+                if (StartsAnew(task, data.Objects.FirstOrDefault(item => item.Id == task.SourceId)?.Kind))
+                {
+                    // A further attempt of the last start is still at it: this one follows as soon as it is through.
+                    if (task.State == "Läuft" && data.TransferJobs.Where(job => job.TaskId == task.Id).MaxBy(job => job.Id) is { Attempt: > 1 }) continue;
+                    if (task.NextRetryDate is not null) (task.State, task.NextRetryDate) = ("Bereit", null);
+                }
+                else if (task.State == RetryWaitingState)
                 {
                     task.NextRunDate = BackupSchedule.GetNextOccurrenceUtc(task.Schedule, now, generalSettings.ResolveTimeZone());
                     continue;
@@ -72,4 +79,10 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
             }
         });
     }
+
+    /// <summary>
+    /// Proxmox straight into a repository: a further attempt leaves out the guests that this start has already saved. So every start is a run of its own, or
+    /// those guests would never be saved again. The other jobs just go on with a run that failed.
+    /// </summary>
+    internal static bool StartsAnew(BackupTask task, ObjectKind? source) => task.Method == BackupMethod.Deduplicated && source == ObjectKind.Proxmox;
 }

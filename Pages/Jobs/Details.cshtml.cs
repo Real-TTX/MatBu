@@ -32,7 +32,7 @@ public class DetailsModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        TransferJobLogic.IsBackupVersion(Job) && Job.Method != BackupMethod.ProxmoxNative
+        TransferJobLogic.IsRestorable(Job) && Job.Method != BackupMethod.ProxmoxNative
             ? new ActionItem("Dateien durchsuchen", "folder") { Url = Url.Page("/Restore/Explorer", new { id = Job.Id, taskId = Job.TaskId }) }
             : null,
         ActionItem.Back(Url.Page("/Jobs")!, "Zur Historie"),
