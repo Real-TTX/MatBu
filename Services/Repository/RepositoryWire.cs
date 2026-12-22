@@ -327,20 +327,23 @@ public sealed record RepositoryConnectionOptions
     public TimeSpan AnswerWithin { get; init; } = TimeSpan.FromSeconds(20);
     /// <summary>How long the Primary holds a poll of a Secondary when there is nothing to do.</summary>
     public TimeSpan PollWait { get; init; } = TimeSpan.FromSeconds(25);
-    /// <summary>A request in which no byte moves for so long is given up and repeated.</summary>
-    public TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(120);
+    /// <summary>
+    /// A request in which no byte moves for so long is given up and repeated. The longest silence of a healthy one: the last bytes have left the system but not a
+    /// slow line yet, and then the other side takes its time to answer (<see cref="AnswerWithin"/>, <see cref="PollWait"/>).
+    /// </summary>
+    public TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(45);
     /// <summary>How long a request is repeated while the other side cannot be reached.</summary>
     public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(30);
     public TimeSpan FirstRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
-    public TimeSpan LongestRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan LongestRetryDelay { get; init; } = TimeSpan.FromSeconds(15);
     /// <summary>A session nobody used for so long is closed.</summary>
     public TimeSpan SessionIdle { get; init; } = TimeSpan.FromMinutes(30);
     public TimeSpan AnswerLifetime { get; init; } = TimeSpan.FromMinutes(5);
     public TimeSpan LargeAnswerLifetime { get; init; } = TimeSpan.FromSeconds(60);
     /// <summary>How often a Secondary reports a call it is still working on.</summary>
-    public TimeSpan AliveInterval { get; init; } = TimeSpan.FromSeconds(20);
+    public TimeSpan AliveInterval { get; init; } = TimeSpan.FromSeconds(15);
     /// <summary>A call without an answer or a sign of life for so long is handed out again.</summary>
-    public TimeSpan CallSilence { get; init; } = TimeSpan.FromSeconds(120);
+    public TimeSpan CallSilence { get; init; } = TimeSpan.FromSeconds(60);
     /// <summary>How often a call is handed out again before its session counts as lost.</summary>
     public int Redeliveries { get; init; } = 3;
     /// <summary>A Secondary that started anew has lost its sessions; so long after the last sign of the earlier one they are given up.</summary>

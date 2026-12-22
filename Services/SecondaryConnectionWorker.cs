@@ -54,9 +54,16 @@ public sealed partial class SecondaryConnectionWorker(
     internal TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(5);
     private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
     private readonly string? _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN");
-    // How long a request to the Primary may take, and how long it is repeated while the Primary is not reachable (a restart, a broken line).
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(2);
+    /// <summary>How long a small request may take in all; tests shorten it.</summary>
+    internal TimeSpan RequestLimit { get; set; } = MatBuLine.SmallRequest;
+    /// <summary>How long a block may stand still on its way, and how long the Primary may take to store it; tests shorten it.</summary>
+    internal TimeSpan BlockSilence { get; set; } = TimeSpan.FromSeconds(60);
+    // The Primary reads what it already has before it answers.
+    private static readonly TimeSpan CheckLimit = TimeSpan.FromMinutes(2);
+    // How long a request is repeated while the Primary is not reachable (a restart, a broken line).
     private static readonly TimeSpan RetryPatience = TimeSpan.FromMinutes(10);
+    // The work is done then, and the Primary waits for a site that is out of contact as long as this.
+    private static readonly TimeSpan CompletionPatience = new RepositoryConnectionOptions().Patience;
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(1);
     private readonly ConcurrentDictionary<long, (long SentAt, string Phase)> _lastProgress = new();
     // Per-command cancellation, so a 409 stop directive on the /progress back-channel can abort the in-flight command.
@@ -78,6 +85,8 @@ public sealed partial class SecondaryConnectionWorker(
 
         logger.LogInformation("Secondary outbound connection worker started; connecting to {PrimaryEndpoint}", _primaryEndpoint);
         var client = httpClientFactory.CreateClient("PrimaryConnection");
+        // Every request has a limit of its own; a block takes as long as the line needs for it.
+        client.Timeout = Timeout.InfiniteTimeSpan;
         // Null while the Primary answers. Only a change is worth a line: it is asked every second, and it may be away for days.
         string? problem = "not asked yet";
         while (!stoppingToken.IsCancellationRequested)
@@ -103,19 +112,30 @@ public sealed partial class SecondaryConnectionWorker(
 
     private async Task<SecondaryCommandEnvelope?> PollAsync(HttpClient client, CancellationToken cancellationToken)
     {
-        using var request = CreateRequest(HttpMethod.Post, "/api/secondary/poll");
-        request.Headers.TryAddWithoutValidation(MatBuCapabilities.VersionHeader, MatBuVersion.Current);
-        request.Headers.TryAddWithoutValidation(MatBuCapabilities.CapabilitiesHeader, MatBuCapabilities.All);
-        using var response = await client.SendAsync(request, cancellationToken);
-        if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return null;
-        response.EnsureSuccessStatusCode();
-        if (await response.Content.ReadFromJsonAsync<PolledCommand>(JsonOptions, cancellationToken) is not { } command) return null;
+        if (await AskAsync() is not { } command) return null;
         if (command.KnownKind is { } kind) return new SecondaryCommandEnvelope(command.Id, kind, command.TransferId, command.PayloadJson);
 
         // Answered, or the Primary would hand it out again and again while its job waits.
         logger.LogWarning("Command {CommandId} of the Primary is of an unknown kind: {Kind}", command.Id, command.Kind);
         await CompleteAsync(client, command.Id, false, "", $"Diese Secondary kennt den Befehl '{command.Kind}' nicht. Bitte MatBu auf der Secondary auf den Stand der Primary bringen.", cancellationToken);
         return null;
+
+        async Task<PolledCommand?> AskAsync()
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(RequestLimit);
+            try
+            {
+                using var request = CreateRequest(HttpMethod.Post, "/api/secondary/poll");
+                request.Headers.TryAddWithoutValidation(MatBuCapabilities.VersionHeader, MatBuVersion.Current);
+                request.Headers.TryAddWithoutValidation(MatBuCapabilities.CapabilitiesHeader, MatBuCapabilities.All);
+                using var response = await client.SendAsync(request, limit.Token);
+                if (response.StatusCode == HttpStatusCode.NoContent) return null;
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadFromJsonAsync<PolledCommand>(JsonOptions, limit.Token);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested) { throw new IOException("It has not answered in time.", ex); }
+        }
     }
 
     /// <summary>A command as it arrives: a newer Primary may send a kind this version does not have, and that must not end the reading.</summary>
@@ -699,12 +719,12 @@ public sealed partial class SecondaryConnectionWorker(
     {
         while (true)
         {
-            using var response = await SendAsync(client, () =>
+            using var response = await SendAsync(client, _ =>
             {
                 var request = CreateRequest(HttpMethod.Post, $"/api/secondary/transfers/{transferId}/source-resume");
                 request.Content = JsonContent.Create(new GatewayResumeRequest(offset, sha256));
                 return request;
-            }, cancellationToken);
+            }, cancellationToken, CheckLimit);
             // A Primary from before this check: the checksum at the end decides, as it always did there.
             if (response.StatusCode == HttpStatusCode.NotFound) return;
             response.EnsureSuccessStatusCode();
@@ -742,7 +762,7 @@ public sealed partial class SecondaryConnectionWorker(
         CancellationToken cancellationToken)
     {
         // Sent again after an error, the block meets a checkpoint that already moved on; the Primary answers with that and nothing is doubled.
-        using var response = await SendAsync(client, () =>
+        using var response = await SendAsync(client, guard =>
         {
             var request = CreateRequest(HttpMethod.Put, $"/api/secondary/transfers/{command.TransferId}/source");
             request.Headers.Add("X-MatBu-Transfer-Offset", offset.ToString(CultureInfo.InvariantCulture));
@@ -751,9 +771,9 @@ public sealed partial class SecondaryConnectionWorker(
             request.Headers.Add("X-MatBu-Transfer-Total", total.ToString(CultureInfo.InvariantCulture));
             request.Headers.Add("X-MatBu-Transfer-Sha256", sha256);
             if (final) request.Headers.Add("X-MatBu-Transfer-Async", "true");
-            request.Content = new ByteArrayContent(buffer);
+            request.Content = BlockContent(new MemoryStream(buffer), _ => guard.Moved());
             return request;
-        }, cancellationToken);
+        }, cancellationToken, BlockSilence);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<GatewayUploadResult>(cancellationToken)
             ?? throw new IOException("Primary antwortete ohne Source-Status.");
@@ -790,7 +810,7 @@ public sealed partial class SecondaryConnectionWorker(
         IncrementalBackupManifest manifest,
         CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(client, () =>
+        using var response = await SendAsync(client, _ =>
         {
             var request = CreateRequest(HttpMethod.Post, $"/api/secondary/transfers/{transferId}/incremental-manifest");
             request.Content = JsonContent.Create(manifest, options: JsonOptions);
@@ -815,13 +835,19 @@ public sealed partial class SecondaryConnectionWorker(
         foreach (var hash in hashes)
         {
             var path = incrementalSources.ChunkPath(command.TransferId, hash);
-            using var response = await SendAsync(client, () =>
+            // A block of 32 MiB takes minutes on a slow line; what of it is through is reported meanwhile.
+            long sent = 0;
+            using var response = await RunWithHeartbeatAsync(client, command.Id, transferred, total, 0, JobPhase.Transferring, ct => SendAsync(client, guard =>
             {
+                Interlocked.Exchange(ref sent, 0);
                 var request = CreateRequest(HttpMethod.Put, $"/api/secondary/transfers/{command.TransferId}/incremental-chunks/{hash}");
-                request.Content = new StreamContent(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan));
-                request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                request.Content = BlockContent(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan), count =>
+                {
+                    guard.Moved();
+                    Interlocked.Add(ref sent, count);
+                });
                 return request;
-            }, cancellationToken);
+            }, ct, BlockSilence), cancellationToken, () => Interlocked.Read(ref sent), isTransfer: true);
             response.EnsureSuccessStatusCode();
             transferred += new FileInfo(path).Length;
             var speed = (long)(transferred / Math.Max(0.001, started.Elapsed.TotalSeconds));
@@ -834,13 +860,8 @@ public sealed partial class SecondaryConnectionWorker(
         SecondaryCommandEnvelope command,
         CancellationToken cancellationToken)
     {
-        IncrementalBackupManifest manifest;
-        using (var manifestResponse = await SendAsync(client, () => CreateRequest(HttpMethod.Get, $"/api/secondary/transfers/{command.TransferId}/incremental-manifest"), cancellationToken))
-        {
-            manifestResponse.EnsureSuccessStatusCode();
-            manifest = await manifestResponse.Content.ReadFromJsonAsync<IncrementalBackupManifest>(JsonOptions, cancellationToken)
-                ?? throw new InvalidDataException("Das Incremental-Manifest der Primary ist leer.");
-        }
+        var manifest = await ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/incremental-manifest", _ => { },
+            async (body, ct) => await JsonSerializer.DeserializeAsync<IncrementalBackupManifest>(body, JsonOptions, ct) ?? throw new InvalidDataException("Das Incremental-Manifest der Primary ist leer."), cancellationToken);
         var missing = incrementalSources.FindMissingChangedHashes(manifest, command.TransferId);
         var expectedByHash = manifest.Files.SelectMany(file => file.Chunks).Where(chunk => chunk.Changed)
             .GroupBy(chunk => chunk.Hash, StringComparer.OrdinalIgnoreCase)
@@ -850,14 +871,13 @@ public sealed partial class SecondaryConnectionWorker(
         var started = Stopwatch.StartNew();
         foreach (var hash in missing)
         {
-            transferred += await RetryAsync(async ct =>
-            {
-                using var request = CreateRequest(HttpMethod.Get, $"/api/secondary/transfers/{command.TransferId}/incremental-chunks/{hash}");
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-                EnsureAvailable(response);
-                await using var input = await response.Content.ReadAsStreamAsync(ct);
-                return await incrementalSources.ReceiveChunkAsync(command.TransferId, hash, input, ct);
-            }, RequestTimeout, RetryPatience, cancellationToken);
+            long received = 0;
+            transferred += await RunWithHeartbeatAsync(client, command.Id, transferred, total, 0, JobPhase.Transferring,
+                ct => ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/incremental-chunks/{hash}", count => Interlocked.Add(ref received, count), (body, stop) =>
+                {
+                    Interlocked.Exchange(ref received, 0);
+                    return incrementalSources.ReceiveChunkAsync(command.TransferId, hash, body, stop);
+                }, ct), cancellationToken, () => Interlocked.Read(ref received), isTransfer: true);
             var speed = (long)(transferred / Math.Max(0.001, started.Elapsed.TotalSeconds));
             await ProgressAsync(client, command.Id, transferred, total, speed, cancellationToken);
         }
@@ -900,13 +920,12 @@ public sealed partial class SecondaryConnectionWorker(
             {
                 // A block comes completely or not at all; a broken one is requested again at the same offset.
                 var from = offset;
-                var block = await RetryAsync(async ct =>
+                var block = await ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/stream?offset={from}&maxBytes={ChunkSize}", _ => { }, async (body, ct) =>
                 {
-                    using var request = CreateRequest(HttpMethod.Get, $"/api/secondary/transfers/{command.TransferId}/stream?offset={from}&maxBytes={ChunkSize}");
-                    using var response = await client.SendAsync(request, ct);
-                    EnsureAvailable(response);
-                    return await response.Content.ReadAsByteArrayAsync(ct);
-                }, RequestTimeout, RetryPatience, cancellationToken);
+                    using var received = new MemoryStream();
+                    await body.CopyToAsync(received, ct);
+                    return received.ToArray();
+                }, cancellationToken);
                 await using (var output = new FileStream(partial, offset > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan))
                     await output.WriteAsync(block, cancellationToken);
                 offset = new FileInfo(partial).Length;
@@ -953,7 +972,7 @@ public sealed partial class SecondaryConnectionWorker(
 
     private async Task<GatewayStreamStatus> GetStreamStatusAsync(HttpClient client, string transferId, CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(client, () => CreateRequest(HttpMethod.Get, $"/api/secondary/transfers/{transferId}/stream-status"), cancellationToken);
+        using var response = await SendAsync(client, _ => CreateRequest(HttpMethod.Get, $"/api/secondary/transfers/{transferId}/stream-status"), cancellationToken);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<GatewayStreamStatus>(JsonOptions, cancellationToken)
             ?? throw new IOException("Primary antwortete ohne Streaming-Status.");
@@ -989,15 +1008,15 @@ public sealed partial class SecondaryConnectionWorker(
         var offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
         if (expectedTotalBytes > 0 && offset > expectedTotalBytes) { File.Delete(partial); offset = 0; }
         var started = Stopwatch.StartNew();
-        // One long response for the whole archive; a broken line continues at the last byte that is on disk. The patience starts again with
-        // every byte received, and a read that hangs longer than a request may take counts as a broken line.
+        // One long response for the whole archive; a broken line continues at the last byte that is on disk. The patience starts again with every byte received.
         while (true)
         {
             var before = offset;
             try
             {
-                await RetryAsync(async ct =>
+                await RetryAsync(async guard =>
                 {
+                    var ct = guard.Token;
                     offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
                     using var request = CreateRequest(HttpMethod.Get, $"/api/secondary/transfers/{command.TransferId}/target?taskId={taskId}&offset={offset}");
                     using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -1008,19 +1027,16 @@ public sealed partial class SecondaryConnectionWorker(
                     var buffer = new byte[1024 * 1024];
                     while (true)
                     {
-                        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        stalled.CancelAfter(RequestTimeout);
-                        int read;
-                        try { read = await input.ReadAsync(buffer, stalled.Token); }
-                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new IOException("Die Verbindung zur Primary liefert keine Daten mehr."); }
+                        var read = await input.ReadAsync(buffer, ct);
                         if (read == 0) break;
                         await output.WriteAsync(buffer.AsMemory(0, read), ct);
                         offset += read;
                         var speed = (long)(offset / Math.Max(0.001, started.Elapsed.TotalSeconds));
-                        await ProgressAsync(client, command.Id, offset, total, speed, ct);
+                        await ProgressAsync(client, command.Id, offset, total, speed, cancellationToken);
+                        guard.Moved();
                     }
                     return total > 0 && offset < total ? throw new IOException("Die Verbindung zur Primary endete vor dem letzten Byte.") : true;
-                }, Timeout.InfiniteTimeSpan, RetryPatience, cancellationToken);
+                }, BlockSilence, RetryPatience, cancellationToken);
                 break;
             }
             catch (Exception ex) when (IsRetriable(ex) && offset > before) { logger.LogWarning("Transfer {TransferId} continues at {Offset}: {Message}", command.TransferId, offset, ex.Message); }
@@ -1045,7 +1061,7 @@ public sealed partial class SecondaryConnectionWorker(
 
     private async Task<long> GetOffsetAsync(HttpClient client, string path, CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(client, () => CreateRequest(HttpMethod.Get, path), cancellationToken);
+        using var response = await SendAsync(client, _ => CreateRequest(HttpMethod.Get, path), cancellationToken, CheckLimit);
         response.EnsureSuccessStatusCode();
         var status = await response.Content.ReadFromJsonAsync<TransferOffsetResponse>(cancellationToken);
         return status?.Offset ?? 0;
@@ -1064,28 +1080,51 @@ public sealed partial class SecondaryConnectionWorker(
     /// Sends a request that may run twice, again and again while the Primary is not reachable. An interrupted line thus costs the time it is
     /// down and not the whole transfer. The caller decides about any other answer.
     /// </summary>
-    private Task<HttpResponseMessage> SendAsync(HttpClient client, Func<HttpRequestMessage> create, CancellationToken cancellationToken, TimeSpan? timeout = null, TimeSpan? patience = null) =>
-        RetryAsync(async ct =>
+    /// <param name="silence">How long nothing may move. A request that does not tell its guard about bytes has this as the limit for all of it.</param>
+    private Task<HttpResponseMessage> SendAsync(HttpClient client, Func<StallGuard, HttpRequestMessage> create, CancellationToken cancellationToken, TimeSpan? silence = null, TimeSpan? patience = null) =>
+        RetryAsync(async guard =>
         {
-            using var request = create();
-            var response = await client.SendAsync(request, ct);
+            using var request = create(guard);
+            var response = await client.SendAsync(request, guard.Token);
             if (!IsUnavailable(response.StatusCode)) return response;
             using (response) throw Unavailable(response);
-        }, timeout ?? RequestTimeout, patience ?? RetryPatience, cancellationToken);
+        }, silence ?? RequestLimit, patience ?? RetryPatience, cancellationToken);
 
-    private async Task<T> RetryAsync<T>(Func<CancellationToken, Task<T>> attempt, TimeSpan timeout, TimeSpan patience, CancellationToken cancellationToken)
+    /// <summary>Fetches something large and has <paramref name="read"/> read it, again from its beginning when the line breaks.</summary>
+    private Task<T> ReceiveAsync<T>(HttpClient client, string path, Action<int> moved, Func<Stream, CancellationToken, Task<T>> read, CancellationToken cancellationToken) =>
+        RetryAsync(async guard =>
+        {
+            using var request = CreateRequest(HttpMethod.Get, path);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, guard.Token);
+            EnsureAvailable(response);
+            await using var body = new WatchedStream(await response.Content.ReadAsStreamAsync(guard.Token), count =>
+            {
+                guard.Moved();
+                moved(count);
+            });
+            return await read(body, guard.Token);
+        }, BlockSilence, RetryPatience, cancellationToken);
+
+    private static StreamContent BlockContent(Stream body, Action<int> moved)
+    {
+        // In small pieces, so that a slow line shows progress all the time.
+        var content = new StreamContent(new WatchedStream(body, moved), 16 * 1024);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        return content;
+    }
+
+    private async Task<T> RetryAsync<T>(Func<StallGuard, Task<T>> attempt, TimeSpan silence, TimeSpan patience, CancellationToken cancellationToken)
     {
         var started = Stopwatch.StartNew();
         for (var count = 1; ; count++)
         {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(timeout);
+            using var guard = new StallGuard(silence, cancellationToken);
             Exception error;
-            try { return await attempt(limit.Token); }
+            try { return await attempt(guard); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (OperationCanceledException ex) { error = new IOException($"Die Primary hat nicht innerhalb von {timeout.TotalSeconds:0} Sekunden geantwortet.", ex); }
+            catch (OperationCanceledException ex) { error = new IOException($"Seit {silence.TotalSeconds:0} Sekunden kommt von der Primary nichts mehr.", ex); }
             catch (Exception ex) when (IsRetriable(ex)) { error = ex; }
-            var delay = TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, count - 1)));
+            var delay = TimeSpan.FromSeconds(Math.Min(15, Math.Pow(2, count - 1)));
             if (started.Elapsed + delay > patience) throw new IOException($"Die Verbindung zur Primary ist unterbrochen: {error.Message}", error);
             logger.LogWarning("Request to the Primary failed ({Message}); attempt {Attempt} follows in {Delay}", error.Message, count + 1, delay);
             await Task.Delay(delay, cancellationToken);
@@ -1177,7 +1216,8 @@ public sealed partial class SecondaryConnectionWorker(
         string phase,
         Func<CancellationToken, Task<T>> operation,
         CancellationToken cancellationToken,
-        Func<long>? activity = null)
+        Func<long>? activity = null,
+        bool isTransfer = false)
     {
         using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var pump = Task.Run(async () =>
@@ -1193,8 +1233,8 @@ public sealed partial class SecondaryConnectionWorker(
                     var current = activity?.Invoke() ?? 0;
                     if (activity is null || current != moved) (moved, movedAt) = (current, Stopwatch.GetTimestamp());
                     if (Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow) continue;
-                    var read = Math.Max(sourceBytes, current);
-                    try { await ProgressAsync(client, commandId, bytes, total, 0, pumpCts.Token, read, 0, 0, 0, phase, sourceBytes, total); }
+                    var (sent, read) = isTransfer ? (bytes + current, sourceBytes) : (bytes, Math.Max(sourceBytes, current));
+                    try { await ProgressAsync(client, commandId, sent, total, 0, pumpCts.Token, read, 0, 0, 0, phase, sourceBytes, total); }
                     catch { /* heartbeat is best-effort */ }
                 }
             }
@@ -1214,12 +1254,12 @@ public sealed partial class SecondaryConnectionWorker(
     private async Task CompleteAsync(HttpClient client, long commandId, bool success, string result, string error, CancellationToken cancellationToken)
     {
         // The work is done at this point; it would be repeated completely if this one message got lost.
-        using var response = await SendAsync(client, () =>
+        using var response = await SendAsync(client, _ =>
         {
             var request = CreateRequest(HttpMethod.Post, $"/api/secondary/commands/{commandId}/complete");
             request.Content = JsonContent.Create(new SecondaryCommandCompletion(success, result, error));
             return request;
-        }, cancellationToken, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5));
+        }, cancellationToken, patience: CompletionPatience);
         response.EnsureSuccessStatusCode();
     }
 

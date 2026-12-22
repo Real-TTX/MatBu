@@ -82,9 +82,8 @@ builder.Services.AddSingleton<ProxmoxService>();
 builder.Services.AddSingleton<ProxmoxBackupServerService>();
 builder.Services.AddSingleton<ProxmoxNativeBackupService>();
 builder.Services.AddSingleton<ObjectConnectivityTester>();
-builder.Services.AddHttpClient(nameof(SecondaryGatewayClient), client => client.Timeout = TimeSpan.FromSeconds(15));
-builder.Services.AddHttpClient("SecondaryTransfer", client => client.Timeout = TimeSpan.FromMinutes(10));
-builder.Services.AddHttpClient("PrimaryConnection", client => client.Timeout = TimeSpan.FromMinutes(10));
+// Short reports; SecondaryConnectionWorker, which also sends blocks, sets the limits of its requests itself.
+builder.Services.AddHttpClient("PrimaryConnection", client => client.Timeout = MatBuLine.SmallRequest).ConfigurePrimaryHttpMessageHandler(MatBuLine.CreateHandler);
 builder.Services.AddHttpClient("Notifications", client => client.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddSingleton<SecondaryGatewayClient>();
 builder.Services.AddSingleton<SecondaryCommandService>();
