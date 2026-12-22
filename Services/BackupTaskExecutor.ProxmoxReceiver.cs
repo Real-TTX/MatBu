@@ -44,6 +44,7 @@ public sealed partial class BackupTaskExecutor
         var runs = accesses.Select(proxmoxRuns.Begin).ToList();
         IReadOnlyList<ProxmoxTriggeredGuest> guests = [];
         var errors = new List<string>();
+        List<string>? failed = null;
         try
         {
             var result = sourceInstance.Role == InstanceRole.Primary
@@ -52,6 +53,7 @@ public sealed partial class BackupTaskExecutor
             guests = result.Guests;
             var access = accesses.First(item => item.Name == result.Datastore);
             var (repositoryId, versions) = await ListProxmoxVersionsAsync(target, cancellationToken);
+            var unsaved = new List<string>();
             foreach (var guest in guests)
             {
                 var label = ProxmoxRuns.LabelOf(guest.Guest) + (guest.Name.Length > 0 ? $" „{guest.Name}“" : "");
@@ -61,16 +63,18 @@ public sealed partial class BackupTaskExecutor
                 if (error.Length > 0)
                 {
                     errors.Add($"{label}: {error}");
+                    unsaved.Add(guest.Guest);
                     AppendStep(job.Id, "Proxmox", "Failed", $"{label}: {error}", sourceInstance.Name, source.Location);
                     continue;
                 }
                 RecordGuest(job.Id, version!, repositoryId, destination);
                 AppendStep(job.Id, "Proxmox", "Completed", $"{label}: {RunFormat.Bytes(version!.Stats.Bytes)}, davon neu gespeichert {RunFormat.Bytes(version.Stats.StoredBytes)}.", targetInstance.Name, destination, version.Stats.StoredBytes, version.Stats.Bytes);
             }
+            failed = unsaved;
         }
         finally
         {
-            foreach (var run in runs) proxmoxRuns.End(run, guests.Select(item => item.Guest));
+            foreach (var run in runs) proxmoxRuns.End(run, failed);
             repositoryCare.Wake(target.Id);
         }
 

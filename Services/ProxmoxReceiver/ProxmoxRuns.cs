@@ -20,8 +20,11 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
     {
         internal string Access => access;
         internal List<ReceiverReport> Held { get; } = [];
-        internal HashSet<string>? Guests { get; set; }
+        internal HashSet<string>? Failed { get; set; }
         internal DateTimeOffset? EndedAt { get; set; }
+
+        /// <summary>A failure the run of the job already shows. Versions it has recorded are recognised by their id, and all others need a run.</summary>
+        internal bool Covers(ReceiverReport report) => report.Snapshot is null && (Failed is null || Failed.Contains(report.Guest));
     }
 
     public JobRun Begin(ProxmoxAccess access)
@@ -31,15 +34,16 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
         return run;
     }
 
-    /// <summary>Reports about these guests are covered by the job, also some that arrive a little later; the others were none of its business.</summary>
-    public void End(JobRun run, IEnumerable<string> guests)
+    /// <summary>Lets go what came in meanwhile, except the failures of the job itself; those may also arrive a little later.</summary>
+    /// <param name="failed">The guests the job reports as failed. Null: it broke off, and the guest it was at breaks off with it.</param>
+    public void End(JobRun run, IEnumerable<string>? failed)
     {
         List<ReceiverReport> others;
         lock (_gate)
         {
-            run.Guests = guests.ToHashSet(StringComparer.Ordinal);
+            run.Failed = failed?.ToHashSet(StringComparer.Ordinal);
             run.EndedAt = DateTimeOffset.UtcNow;
-            others = [.. run.Held.Where(report => !run.Guests.Contains(report.Guest))];
+            others = [.. run.Held.Where(report => !run.Covers(report))];
             run.Held.Clear();
         }
         foreach (var report in others) Record(report);
@@ -52,18 +56,20 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
             _running.RemoveAll(run => run.EndedAt is { } ended && DateTimeOffset.UtcNow - ended > LateReports);
             foreach (var run in _running.Where(run => run.Access == report.Datastore))
             {
-                if (run.Guests is null)
+                if (run.EndedAt is null)
                 {
                     run.Held.Add(report);
                     return;
                 }
-                if (run.Guests.Contains(report.Guest)) return;
+                if (run.Covers(report)) return;
             }
         }
         long objectId = 0;
         store.Update(data =>
         {
             if (data.ProxmoxAccesses.FirstOrDefault(item => item.Name == report.Datastore) is not { } access || data.Objects.FirstOrDefault(item => item.Id == access.ObjectId) is not { } target) return;
+            // It may come from a Secondary, which speaks only for its own access.
+            if (report.Snapshot is { } sent && sent.Group != RepositoryRules.PrefixOf(access) + report.Guest) return;
             if (data.TransferJobs.Any(job => job.TransferId == report.Id)) return;
             objectId = target.Id;
             if (report.Snapshot is { } version) Add(data, store, access, target, version, report.RepositoryId, report.Id, DateTimeOffset.UtcNow);
@@ -77,8 +83,10 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
     {
         var accesses = data.ProxmoxAccesses.Where(item => item.ObjectId == target.Id).ToList();
         if (accesses.Count == 0) return;
+        // A job records its versions only when all its guests are through. What it leaves out is found by the next care.
+        if (!atOnce && data.TransferJobs.Any(job => job is { State: TransferJobLogic.Running, TaskId: > 0, Method: BackupMethod.Deduplicated, SourceObjectKind: nameof(ObjectKind.Proxmox) } && job.TargetObjectId == target.Id)) return;
         var known = data.BackupSnapshots.Select(item => item.Token).ToHashSet(StringComparer.Ordinal);
-        // A job may still be about to record the newest ones.
+        // The report about the newest ones may still be on its way.
         foreach (var version in versions.Where(item => item.Kind == SnapshotDocument.ProxmoxKind && (atOnce || now - item.CreatedUtc > TimeSpan.FromMinutes(30)) && !known.Contains(item.Id)).OrderBy(item => item.CreatedUtc))
             if (accesses.FirstOrDefault(item => version.Group.StartsWith(RepositoryRules.PrefixOf(item), StringComparison.Ordinal)) is { } access)
                 Add(data, store, access, target, version, repositoryId, version.Id, version.CreatedUtc);
