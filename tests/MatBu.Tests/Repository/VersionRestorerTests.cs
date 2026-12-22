@@ -545,11 +545,14 @@ public class VersionRestorerTests
     {
         if (!OperatingSystem.IsLinux()) return;
         await using var fixture = await BackupFixture.CreateAsync();
-        var sparse = new byte[4_000_000];
-        for (var place = 0; place < sparse.Length; place += 100_000) sparse[place] = 1;
         fixture.Write("a", "a");
-        fixture.Write("sparse", sparse);
         fixture.Write("z", "z");
+        // Real holes: tar only looks for them when the file needs less space than it is long.
+        using (var sparse = File.OpenHandle(Path.Combine(fixture.Source, "sparse"), FileMode.CreateNew, FileAccess.Write))
+        {
+            RandomAccess.SetLength(sparse, 4_000_000);
+            for (var place = 0; place < 4_000_000; place += 100_000) RandomAccess.Write(sparse, [1], place);
+        }
         var archive = Path.Combine(fixture.Repository.Root, "sparse.tar");
         await RunTarAsync("--format=" + format, "-S", "--hole-detection=raw", "-cf", archive, "-C", fixture.Source, "a", "sparse", "z");
         await using var tar = File.OpenRead(archive);
