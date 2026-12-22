@@ -25,6 +25,7 @@ public static partial class TimeMachineAnnouncer
     private const string Program = "/usr/sbin/avahi-daemon";
     private const string ServiceFolder = "/etc/avahi/services";
     private const string ConfigurationPath = "/run/matbu-announce.conf";
+    private const string ProcessIdPath = "/run/avahi-daemon/pid";
     /// <summary>The longest name of a service and of a computer.</summary>
     private const int LongestName = 63;
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
@@ -61,6 +62,8 @@ public static partial class TimeMachineAnnouncer
                             foreach (var file in Directory.EnumerateFiles(ServiceFolder)) File.Delete(file);
                             await File.WriteAllTextAsync(Path.Combine(ServiceFolder, "matbu.service"), wanted.Service, cancellationToken);
                             await File.WriteAllTextAsync(ConfigurationPath, wanted.Configuration, cancellationToken);
+                            // Left behind when the container was cut off. Numbers are small in a container and come again, so Avahi would believe that it runs already.
+                            File.Delete(ProcessIdPath);
                             daemon = Process.Start(new ProcessStartInfo(Program, ["--no-drop-root", "--no-rlimits", "-f", ConfigurationPath]) { UseShellExecute = false });
                         }
                         if (key != shown) await output.WriteLineAsync(key.Length > 0 ? "Der Time-Machine-Server wird im Netz bekannt gemacht." : "Der Time-Machine-Server wird nicht mehr bekannt gemacht.");

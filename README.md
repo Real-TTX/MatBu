@@ -285,6 +285,7 @@ Time Machine hält seine Stände in einem einzigen Image. Gegen einen Ausfall de
 - Ein gelöschter Zugang lässt seinen Ordner `<Ziel>/MatBu/time-machine/<Name>` liegen. Ein neuer Zugang mit demselben Namen führt ihn weiter; wer den Platz braucht, löscht den Ordner auf dem Server.
 - Fehlt der Ordner eines Zugangs, der schon Backups hatte, legt MatBu keinen neuen an: Meist ist nur die Platte nicht eingehängt.
 - Den Server gibt es nur im Docker-Image, das dafür Samba enthält. Er läuft nur, solange es einen aktiven Zugang gibt.
+- Geprüft mit macOS 27.2: Finden im Netz, Anmelden, falsches und erneuertes Passwort, geänderte Grenze, Schreiben in ein Disk-Image bis zum Abbruch an der Grenze und erneutes Öffnen danach. Ein vollständiges Backup mit Time Machine und das Wiederherstellen daraus stehen noch aus.
 
 ## Backup-Methoden
 
