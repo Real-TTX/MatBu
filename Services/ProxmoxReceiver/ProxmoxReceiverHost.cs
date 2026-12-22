@@ -41,7 +41,11 @@ public sealed class ProxmoxReceiverHost(
         await _turn.WaitAsync(cancellationToken);
         try
         {
+            var before = _settings;
             _settings = settings;
+            // The token is asked for only when a connection begins.
+            foreach (var access in before.Accesses.Where(old => settings.Accesses.All(item => item.Name != old.Name || item.SecretHash != old.SecretHash)))
+                _receiver?.Abort(access.Name, $"Der Zugang „{access.Name}“ wurde in MatBu geändert oder gelöscht.");
             // A Secondary has to go on when it starts without its Primary: Proxmox backs up at night, whatever the line does.
             if (_isSecondary) Save(settings);
             await RunOrStopAsync(cancellationToken);

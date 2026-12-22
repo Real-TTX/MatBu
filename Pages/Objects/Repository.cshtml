@@ -177,8 +177,8 @@ else if (view.Groups.Count > 0)
                         <form method="post" class="mat-row">
                             <input type="hidden" name="accessId" value="@access.Id" />
                             <a class="mat-btn mat-btn--secondary mat-btn--sm" asp-page="/Objects/Repository" asp-route-id="@Model.Id" asp-route-edit="@access.Id" asp-fragment="access-form"><icon name="edit" /><span>Bearbeiten</span></a>
-                            <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="RenewAccess" asp-route-id="@Model.Id" data-confirm="Mit dem bisherigen Token kommt Proxmox dann nicht mehr herein. Neues Token erzeugen?" data-confirm-ok="Neues Token"><icon name="key" /><span>Neues Token</span></button>
-                            <button class="mat-btn mat-btn--danger mat-btn--sm" type="submit" asp-page-handler="DeleteAccess" asp-route-id="@Model.Id" data-confirm="Zugang „@access.Name“ löschen? Proxmox kann dann nicht mehr hierher sichern. Vorhandene Versionen bleiben und werden nicht mehr automatisch gelöscht." data-confirm-ok="Löschen"><icon name="trash" /><span>Löschen</span></button>
+                            <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="RenewAccess" asp-route-id="@Model.Id" data-confirm="Mit dem bisherigen Token kommt Proxmox dann nicht mehr herein; eine laufende Sicherung oder Wiederherstellung über diesen Zugang bricht ab. Neues Token erzeugen?" data-confirm-ok="Neues Token"><icon name="key" /><span>Neues Token</span></button>
+                            <button class="mat-btn mat-btn--danger mat-btn--sm" type="submit" asp-page-handler="DeleteAccess" asp-route-id="@Model.Id" data-confirm="Zugang „@access.Name“ löschen? Proxmox kann dann nicht mehr hierher sichern; eine laufende Sicherung oder Wiederherstellung bricht ab. Vorhandene Versionen bleiben und werden nicht mehr automatisch gelöscht." data-confirm-ok="Löschen"><icon name="trash" /><span>Löschen</span></button>
                         </form>
                     }
                 </div>

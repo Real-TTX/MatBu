@@ -126,8 +126,8 @@ public sealed class SecondaryTransferTests : IDisposable
     [Fact]
     public async Task Blocks_of_32_MiB_are_accepted()
     {
-        using var client = new HttpClient { BaseAddress = _primary.ClientOptions.BaseAddress };
-        client.DefaultRequestHeaders.Add("X-MatBu-Instance-Token", Token);
+        QueueExport();
+        using var client = Client(Token);
         var block = RandomNumberGenerator.GetBytes(32 * MiB);
         var hash = Convert.ToHexStringLower(SHA256.HashData(block));
 
@@ -139,8 +139,8 @@ public sealed class SecondaryTransferTests : IDisposable
     [Fact]
     public async Task A_catalogue_over_the_usual_body_limit_is_accepted()
     {
-        using var client = new HttpClient { BaseAddress = _primary.ClientOptions.BaseAddress };
-        client.DefaultRequestHeaders.Add("X-MatBu-Instance-Token", Token);
+        QueueExport();
+        using var client = Client(Token);
         var body = JsonSerializer.SerializeToUtf8Bytes(new { transferId = Guid.NewGuid().ToString("N"), taskToken = new string('x', 40 * MiB) });
         var content = new ByteArrayContent(body) { Headers = { ContentType = new MediaTypeHeaderValue("application/json") } };
 
@@ -150,6 +150,50 @@ public sealed class SecondaryTransferTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("Transfer-ID", await response.Content.ReadAsStringAsync());
     }
+
+    [Fact]
+    public async Task A_secondary_gets_nothing_of_a_transfer_it_has_no_command_for()
+    {
+        _store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 3, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true });
+            _store.SetInstanceToken(data, 3, "token-of-another-site");
+        });
+        var id = QueueExport();
+        _store.UpdateCommand(id, command => command.CancelRequested = true);
+        using var own = Client(Token);
+        using var other = Client("token-of-another-site");
+        var progress = $"/api/secondary/commands/{id}/progress";
+        Assert.Equal(HttpStatusCode.Conflict, (await own.PostAsJsonAsync(progress, new SecondaryCommandProgress(0, 0, 0, null))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsJsonAsync(progress, new SecondaryCommandProgress(0, 0, 0, null))).StatusCode);
+
+        var transfer = $"/api/secondary/transfers/{_transferId}";
+        var hash = Convert.ToHexStringLower(SHA256.HashData("x"u8));
+        Assert.Equal(HttpStatusCode.OK, (await own.GetAsync($"{transfer}/stream-status")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await own.PutAsync($"{transfer}/incremental-chunks/{hash}", new ByteArrayContent("x"u8.ToArray()))).StatusCode);
+        foreach (var path in new[] { "source-status", "stream-status", "stream?offset=0", "incremental-manifest", $"incremental-chunks/{hash}", "target?taskId=3&offset=0" })
+            Assert.Equal((path, HttpStatusCode.NotFound), (path, (await other.GetAsync($"{transfer}/{path}")).StatusCode));
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsync($"{transfer}/incremental-chunks/{hash}", new ByteArrayContent("x"u8.ToArray()))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsync($"{transfer}/source", new ByteArrayContent("x"u8.ToArray()))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsJsonAsync($"{transfer}/source-resume", new GatewayResumeRequest(0, ""))).StatusCode);
+    }
+
+    [Fact]
+    public async Task An_upload_cannot_name_the_run_of_another_transfer()
+    {
+        _store.Update(data => data.TransferJobs.Add(new TransferJob { Id = 6, TaskId = 3, TransferId = Guid.NewGuid().ToString("N"), State = "Completed", Method = BackupMethod.Full, SourceObjectId = 1, TargetObjectId = 2 }));
+        QueueExport();
+        using var client = Client(Token);
+        using var upload = new HttpRequestMessage(HttpMethod.Put, $"/api/secondary/transfers/{_transferId}/source") { Content = new ByteArrayContent("x"u8.ToArray()) };
+        upload.Headers.Add("X-MatBu-Transfer-Offset", "0");
+        upload.Headers.Add("X-MatBu-Transfer-Total", "1");
+        upload.Headers.Add("X-MatBu-Transfer-Job-Id", "6");
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(upload)).StatusCode);
+        Assert.Empty(Directory.GetFiles(_target));
+    }
+
+    private HttpClient Client(string token) => new() { BaseAddress = _primary.ClientOptions.BaseAddress, DefaultRequestHeaders = { { "X-MatBu-Instance-Token", token } } };
 
     /// <summary>What an interrupted run left on the target: the first bytes of the archive of the current source.</summary>
     private async Task WriteReceivedAsync(int length)
@@ -163,10 +207,12 @@ public sealed class SecondaryTransferTests : IDisposable
         await File.WriteAllBytesAsync(Destination + ".partial", received);
     }
 
+    private long QueueExport() => _commands.Queue(2, SecondaryCommandKind.ExportSource, _transferId,
+        new SecondaryExportPayload(new GatewaySourceRequest(_transferId, ObjectKind.LocalFolder, _source, null, null), 7, new BackupConsistencySettings(BackupConsistencyMode.None, "", "", "", 60)));
+
     private async Task<SecondaryCommand> RunSecondaryAsync()
     {
-        var request = new GatewaySourceRequest(_transferId, ObjectKind.LocalFolder, _source, null, null);
-        var id = _commands.Queue(2, SecondaryCommandKind.ExportSource, _transferId, new SecondaryExportPayload(request, 7, new BackupConsistencySettings(BackupConsistencyMode.None, "", "", "", 60)));
+        var id = QueueExport();
         using var services = SecondaryServices();
         var worker = services.GetRequiredService<SecondaryConnectionWorker>();
         await worker.StartAsync(CancellationToken.None);

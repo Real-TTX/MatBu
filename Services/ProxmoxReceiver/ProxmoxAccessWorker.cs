@@ -17,7 +17,7 @@ public sealed class ProxmoxAccessWorker(
     private static readonly TimeSpan RepeatAfterError = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan CommandPatience = TimeSpan.FromMinutes(2);
 
-    private readonly ConcurrentDictionary<long, (string Fingerprint, ReceiverState State, DateTimeOffset Date)> _applied = new();
+    private readonly ConcurrentDictionary<long, (string Fingerprint, string? Host, ReceiverState State, DateTimeOffset Date)> _applied = new();
     private readonly ConcurrentDictionary<long, Task> _pushing = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly bool _isActive = !MatBuRole.IsSecondary && !MatBuRole.IsTransferWorker;
@@ -68,9 +68,12 @@ public sealed class ProxmoxAccessWorker(
             if (instance.Role == InstanceRole.Primary)
             {
                 var state = isKnown ? host.State : await host.ApplyAsync(settings, cancellationToken);
-                if (!isKnown || state != applied.State) Remember(instance, fingerprint, state);
+                if (!isKnown || state != applied.State) Remember(instance, fingerprint, hostId: null, state);
                 return;
             }
+            // After a new start it may have lost its settings, or not have got its port.
+            var hostId = relay.HostOf(instance.Id);
+            isKnown &= hostId is null || hostId == applied.Host;
             if (isKnown && (applied.State.Error.Length == 0 || DateTimeOffset.UtcNow - applied.Date < RepeatAfterError)) return;
             if (!MatBuCapabilities.Has(instance, MatBuCapabilities.ProxmoxReceiver) || !relay.IsConnected(instance.Id))
             {
@@ -83,7 +86,10 @@ public sealed class ProxmoxAccessWorker(
             var commandId = commands.Queue(instance.Id, SecondaryCommandKind.ConfigureProxmoxReceiver, $"proxmox-receiver-{instance.Id}", settings);
             var command = await commands.WaitForCompletionAsync(commandId, CommandPatience, cancellationToken);
             if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary hat nicht geantwortet." : command.Error);
-            Remember(instance, fingerprint, RepositoryJson.FromBytes<ReceiverState>(Encoding.UTF8.GetBytes(command.ResultJson)));
+            var answer = RepositoryJson.FromBytes<ReceiverState>(Encoding.UTF8.GetBytes(command.ResultJson));
+            // It becomes part of a command that an administrator runs as root on a Proxmox host.
+            if (answer.Fingerprint.Length > 0 && !ProxmoxCertificate.IsFingerprint(answer.Fingerprint)) throw new InvalidDataException($"Die Secondary „{instance.Name}“ meldet einen ungültigen Fingerabdruck.");
+            Remember(instance, fingerprint, hostId, answer);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception ex)
@@ -93,9 +99,9 @@ public sealed class ProxmoxAccessWorker(
         }
     }
 
-    private void Remember(MatBuInstance instance, string fingerprint, ReceiverState state)
+    private void Remember(MatBuInstance instance, string fingerprint, string? hostId, ReceiverState state)
     {
-        _applied[instance.Id] = (fingerprint, state, DateTimeOffset.UtcNow);
+        _applied[instance.Id] = (fingerprint, hostId, state, DateTimeOffset.UtcNow);
         Show(instance, state, state.Error.Length > 0 ? $"Der Empfang auf „{instance.Name}“ läuft nicht: {state.Error}" : "");
     }
 

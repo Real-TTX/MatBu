@@ -56,6 +56,14 @@ public sealed class RepositoryRelay : IAsyncDisposable, IDisposable
         lock (_gate) return LastContact(instanceId, host: null) is { } last && Stopwatch.GetElapsedTime(last) < Options.PollWait + Options.PollWait;
     }
 
+    /// <summary>Another one each time MatBu starts at the Secondary; null while there is no contact.</summary>
+    public string? HostOf(long instanceId)
+    {
+        lock (_gate)
+            return _pollers.LastOrDefault(poller => poller.InstanceId == instanceId)?.HostId ??
+                _contacts.Where(item => item.Key.Instance == instanceId).OrderByDescending(item => item.Value).Select(item => item.Key.Host).FirstOrDefault();
+    }
+
     /// <summary>
     /// Opens a session at a repository behind a Secondary. <paramref name="payload"/> tells the program there which one (JSON, also with credentials); it is
     /// handed on unread.

@@ -252,6 +252,8 @@ public sealed class PersistentStore
 
     public SecondaryCommand? FindCommand(long id) => WithDatabase(db => db.SecondaryCommands.AsNoTracking().FirstOrDefault(command => command.Id == id));
 
+    public bool HasCommand(long instanceId, string transferId) => WithDatabase(db => db.SecondaryCommands.Any(command => command.InstanceId == instanceId && command.TransferId == transferId));
+
     /// <summary>The commands that wait for a Secondary or run on one.</summary>
     public List<SecondaryCommand> OpenCommands() => WithDatabase(db => db.SecondaryCommands.AsNoTracking().Where(command => command.State == "Queued" || command.State == "Running").ToList());
 

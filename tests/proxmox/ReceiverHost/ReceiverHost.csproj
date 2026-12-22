@@ -8,9 +8,6 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../Services/Repository/*.cs;../../../Services/ProxmoxReceiver/*.cs" LinkBase="MatBu" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.10" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
-    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
+    <ProjectReference Include="../../../MatBu.csproj" />
   </ItemGroup>
 </Project>

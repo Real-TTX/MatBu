@@ -73,6 +73,8 @@ public static class ProxmoxCertificate
     public static string Fingerprint(X509Certificate2 certificate) =>
         string.Join(':', SHA256.HashData(certificate.RawData).Select(value => value.ToString("x2")));
 
+    public static bool IsFingerprint(string text) => text.Split(':') is { Length: 32 } parts && parts.All(part => part.Length == 2 && part.All(char.IsAsciiHexDigitLower));
+
     /// <summary>Windows cannot use a key for TLS that exists only in memory of the certificate object; a detour over PKCS#12 helps on every system.</summary>
     private static X509Certificate2 WithUsableKey(X509Certificate2 certificate) =>
         X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);

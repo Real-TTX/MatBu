@@ -24,24 +24,27 @@ public sealed partial class BackupTaskExecutor
         var transferId = EnsureTransferId(job);
         var destination = RepositoryRules.FolderOf(target);
         var credential = store.GetSmbCredential(source.Id);
-        // What an earlier attempt of this run has saved is not saved again.
-        var saved = store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == job.Id && item.State != RepositoryRules.Expired).Select(item => item.ManifestPath).ToList());
+        var existing = (await ListProxmoxVersionsAsync(target, cancellationToken)).Versions;
+        var before = existing.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        // What an earlier attempt of this start has saved is not saved again, as long as it is still there and intact.
+        var recorded = store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == job.Id).Select(item => item.Token).ToHashSet(StringComparer.Ordinal));
+        var saved = existing.Where(item => recorded.Contains(item.Id) && item.State == SnapshotState.Ok);
         var request = new ProxmoxTriggerRequest
         {
             Location = source.Location,
             TokenId = credential?.Username,
             TokenSecret = credential?.Password,
             SelectedGuests = SourceSelection.Parse(task.SourceSelectionJson),
-            SkippedGuests = [.. saved.Select(GuestOf)],
+            SkippedGuests = [.. saved.Select(item => GuestOf(item.Group))],
             Datastores = [.. accesses.Select(item => new ProxmoxDatastore { Name = item.Name, TokenId = item.TokenId })]
         };
-        var before = (await ListProxmoxVersionsAsync(target, cancellationToken)).Versions.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
 
         MarkPhase(job.Id, JobPhase.Transferring);
         AppendStep(job.Id, "Proxmox", "Started", "Proxmox sichert die gewählten Gäste nacheinander und schickt nur, was sich geändert hat.", $"{sourceInstance.Name} → {targetInstance.Name}", destination);
         var runs = accesses.Select(proxmoxRuns.Begin).ToList();
         IReadOnlyList<ProxmoxTriggeredGuest> guests = [];
         var errors = new List<string>();
+        List<string>? failed = null;
         try
         {
             var result = sourceInstance.Role == InstanceRole.Primary
@@ -50,6 +53,7 @@ public sealed partial class BackupTaskExecutor
             guests = result.Guests;
             var access = accesses.First(item => item.Name == result.Datastore);
             var (repositoryId, versions) = await ListProxmoxVersionsAsync(target, cancellationToken);
+            var unsaved = new List<string>();
             foreach (var guest in guests)
             {
                 var label = ProxmoxRuns.LabelOf(guest.Guest) + (guest.Name.Length > 0 ? $" „{guest.Name}“" : "");
@@ -59,16 +63,18 @@ public sealed partial class BackupTaskExecutor
                 if (error.Length > 0)
                 {
                     errors.Add($"{label}: {error}");
+                    unsaved.Add(guest.Guest);
                     AppendStep(job.Id, "Proxmox", "Failed", $"{label}: {error}", sourceInstance.Name, source.Location);
                     continue;
                 }
-                RecordGuest(job.Id, version!, repositoryId);
+                RecordGuest(job.Id, version!, repositoryId, destination);
                 AppendStep(job.Id, "Proxmox", "Completed", $"{label}: {RunFormat.Bytes(version!.Stats.Bytes)}, davon neu gespeichert {RunFormat.Bytes(version.Stats.StoredBytes)}.", targetInstance.Name, destination, version.Stats.StoredBytes, version.Stats.Bytes);
             }
+            failed = unsaved;
         }
         finally
         {
-            foreach (var run in runs) proxmoxRuns.End(run, guests.Select(item => item.Guest));
+            foreach (var run in runs) proxmoxRuns.End(run, failed);
             repositoryCare.Wake(target.Id);
         }
 
@@ -101,13 +107,15 @@ public sealed partial class BackupTaskExecutor
 
     private void MarkCurrentGuest(long jobId, string guest) => store.UpdateJob(jobId, job => (job.CheckpointPath, job.UpdateDate) = (guest, DateTimeOffset.UtcNow));
 
-    private void RecordGuest(long jobId, SnapshotInfo version, string repositoryId) => store.Update(data =>
+    private void RecordGuest(long jobId, SnapshotInfo version, string repositoryId, string destination) => store.Update(data =>
     {
         // The daily care may have been faster with one an earlier attempt left behind.
         if (data.BackupSnapshots.Any(item => item.Token == version.Id)) return;
         var now = DateTimeOffset.UtcNow;
         var job = data.TransferJobs.First(item => item.Id == jobId);
         job.SnapshotId = ProxmoxRuns.AddSnapshot(data, store, job, version, repositoryId, now).Id;
+        // Also when another guest fails, this one can be restored.
+        job.ResolvedDestination = destination;
         var all = data.BackupSnapshots.Where(item => item.TransferJobId == jobId).ToList();
         (job.SourceBytes, job.StoredBytes, job.ReusedBytes, job.UpdateDate) = (all.Sum(item => item.TotalBytes), all.Sum(item => item.StoredBytes), all.Sum(item => item.ReusedBytes), now);
     });

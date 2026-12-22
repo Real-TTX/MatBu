@@ -31,10 +31,15 @@ public sealed partial class SecondaryConnectionWorker
         }
         _background[command.TransferId] = (command.Id, Task.Run(async () =>
         {
-            await predecessor;
-            try { await HandleAsync(client, command, stopping); }
+            try
+            {
+                if (await Task.WhenAny(predecessor, Task.Delay(CancelPatience, stopping)) == predecessor) await HandleAsync(client, command, stopping);
+                else await CompleteAsync(client, command.Id, false, "", "Der vorige Lauf hängt noch in einem Zugriff auf die Quelle oder das Ziel fest. Sobald sie wieder antworten oder MatBu dort neu gestartet wurde, geht es weiter.", stopping);
+            }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
             catch (Exception ex) { logger.LogWarning(ex, "Command {CommandId} could not be answered; the Primary hands it out again", command.Id); }
+            // The next one has to wait for it as well.
+            await predecessor;
         }, CancellationToken.None));
         return true;
     }
@@ -88,28 +93,36 @@ public sealed partial class SecondaryConnectionWorker
 
     /// <summary>
     /// Tells the Primary every few seconds how far the work is. A line that is down does not end it: the repository session has patience of its own. Work that does
-    /// not move at all for the stall window (a frozen mount) is given up.
+    /// not move at all for the stall window (a frozen mount) is given up. If it hangs in a call that nobody can end, the Primary gets its answer all the same; this
+    /// method returns only when the work has ended, so that nothing is started beside it.
     /// </summary>
     private async Task<T> ReportWhileAsync<T>(HttpClient client, long commandId, Func<Action<SecondaryCommandProgress, long>, CancellationToken, Task<T>> work, CancellationToken cancellationToken)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var latest = (Value: new SecondaryCommandProgress(0, 0, 0, null, Phase: JobPhase.Preparing), Sent: 0L);
         var gate = new Lock();
-        var running = work((value, sent) => { lock (gate) latest = (value, sent); }, stop.Token);
+        var running = Task.Run(() => work((value, sent) => { lock (gate) latest = (value, sent); }, stop.Token), CancellationToken.None);
 
         var before = latest;
         var (sentAt, movedAt) = (Stopwatch.GetTimestamp(), Stopwatch.GetTimestamp());
-        var stalled = false;
+        long? stalledAt = null;
+        string Reason() => $"Seit {MaxSilentBuildWindow.TotalMinutes:0} Minuten kommen keine Daten mehr{(string.IsNullOrEmpty(before.Value.Checkpoint) ? "" : $" (zuletzt: {before.Value.Checkpoint})")}. Ist die Quelle noch erreichbar?";
         // Two seconds are enough for the live view; the Primary waits for a sign of life much longer than that.
         while (await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(2), cancellationToken)) != running && !cancellationToken.IsCancellationRequested)
         {
             (SecondaryCommandProgress Value, long Sent) now;
             lock (gate) now = latest;
             if (now != before) movedAt = Stopwatch.GetTimestamp();
-            else if (!stalled && Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow)
+            else if (stalledAt is null && Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow)
             {
-                stalled = true;
+                stalledAt = Stopwatch.GetTimestamp();
                 stop.Cancel();
+            }
+            else if (stalledAt is { } since && Stopwatch.GetElapsedTime(since) >= CancelPatience)
+            {
+                try { await CompleteAsync(client, commandId, false, "", Reason(), cancellationToken); }
+                catch (Exception ex) { logger.LogWarning(ex, "The end of command {CommandId} could not be reported; the Primary gives it up by itself", commandId); }
+                break;
             }
             var seconds = Math.Max(0.001, Stopwatch.GetElapsedTime(sentAt).TotalSeconds);
             var sendSpeed = (long)(Math.Max(0, now.Sent - before.Sent) / seconds);
@@ -121,13 +134,11 @@ public sealed partial class SecondaryConnectionWorker
                 ReadSpeedBytesPerSecond = (long)(Math.Max(0, now.Value.BytesRead - before.Value.BytesRead) / seconds)
             };
             (before, sentAt) = (now, Stopwatch.GetTimestamp());
-            await SendProgressAsync(client, commandId, value, cancellationToken);
+            try { await SendProgressAsync(client, commandId, value, cancellationToken); }
+            catch (OperationCanceledException) { break; }
         }
         try { return await running; }
-        catch (OperationCanceledException) when (stalled && !cancellationToken.IsCancellationRequested)
-        {
-            throw new IOException($"Seit {MaxSilentBuildWindow.TotalMinutes:0} Minuten kommen keine Daten mehr (zuletzt: {before.Value.Checkpoint}). Ist die Quelle noch erreichbar?");
-        }
+        catch (OperationCanceledException) when (stalledAt is not null && !cancellationToken.IsCancellationRequested) { throw new IOException(Reason()); }
     }
 
     private sealed class LatestProgress(Action<SnapshotProgress> show) : IProgress<SnapshotProgress>

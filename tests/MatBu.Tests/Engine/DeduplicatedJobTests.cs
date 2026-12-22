@@ -157,6 +157,101 @@ public sealed class DeduplicatedJobTests
         await RestoreAndCompareAsync(rig.Store, restores, first, 2, rig.SecondaryData + "-restore2", expected);
     }
 
+    /// <summary>The test plays the Secondary: its line breaks in every attempt.</summary>
+    [Theory]
+    [InlineData(100L * 1024 * 1024, true)]
+    [InlineData(1024L * 1024, false)]
+    public async Task A_long_first_backup_of_a_Secondary_does_not_run_out_of_attempts_as_long_as_it_gets_further(long storedPerAttempt, bool goesOn)
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        rig.Store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true, Capabilities = MatBuCapabilities.All });
+            rig.Store.SetInstanceToken(data, 2, "secondary-test-token");
+            data.Objects.First(item => item.Id == 1).InstanceId = 2;
+            data.Tasks.First().MaxRetryAttempts = 2;
+        });
+        var commands = rig.Get<SecondaryCommandService>();
+        for (var attempt = 1; attempt <= 4; attempt++)
+        {
+            var run = rig.RunAsync();
+            SecondaryCommandEnvelope? command;
+            while ((command = commands.LeaseNext("secondary-test-token", "", MatBuCapabilities.All)) is null) await Task.Delay(20);
+            Assert.True(commands.UpdateProgress("secondary-test-token", command.Id, new SecondaryCommandProgress(storedPerAttempt, 0, 0, "groß.bin", storedPerAttempt, storedPerAttempt)));
+            commands.Complete("secondary-test-token", command.Id, false, "", "Die Leitung ist weg.");
+            Assert.Equal("Fehler", (await run).State);
+            var isLast = !goesOn && attempt == 2;
+            Assert.Equal(isLast ? "Fehler" : BackupScheduler.RetryWaitingState, rig.Store.Query(data => data.Tasks.First().State));
+            if (isLast) return;
+        }
+        Assert.True(goesOn);
+    }
+
+    /// <summary>A share whose connections hang like a frozen mount: in a call that no cancellation ends.</summary>
+    private static ManualResetEventSlim Freeze(SmbClientService client, string folder)
+    {
+        var isThawed = new ManualResetEventSlim();
+        client.Sessions.Open = key =>
+        {
+            isThawed.Wait();
+            return new SmbSession(key, new FolderShare(folder), () => true, () => { }, () => { });
+        };
+        return isThawed;
+    }
+
+    /// <summary>1 = Primary, 2 = Secondary.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(2, 2)]
+    public async Task A_source_that_hangs_ends_the_run_and_is_saved_as_soon_as_it_answers_again(long sourceInstance, long targetInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, new BackupObject { Kind = ObjectKind.Smb, Location = @"\\frozen.test\daten" }, sourceInstance: sourceInstance, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        using var isThawed = Freeze(sourceInstance == 1 ? rig.OnPrimary<SmbClientService>() : rig.OnSecondary<SmbClientService>(), rig.Source);
+        rig.OnPrimary<BackupTaskExecutor>().StallWindow = rig.OnSecondary<SecondaryConnectionWorker>().StallWindow = TimeSpan.FromSeconds(3);
+        rig.OnPrimary<BackupTaskExecutor>().CancelPatience = rig.OnSecondary<SecondaryConnectionWorker>().CancelPatience = TimeSpan.FromSeconds(1);
+        try
+        {
+            var job = await rig.RunAsync();
+            Assert.Equal("Fehler", job.State);
+            Assert.Contains("kommen keine Daten mehr", job.Error);
+            // The run that hangs still holds the state of this job; a second one must not begin beside it.
+            job = await rig.RunAsync();
+            Assert.Equal("Fehler", job.State);
+            Assert.Contains("hängt noch", job.Error);
+        }
+        finally { isThawed.Set(); }
+
+        TransferJob last;
+        for (var end = DateTime.UtcNow.AddSeconds(30); (last = await rig.RunAsync()).State != "Completed" && DateTime.UtcNow < end;) await Task.Delay(200);
+        Assert.True(last.State == "Completed", $"{last.State}: {last.Error}");
+        Assert.Equal(9_700_010, last.SourceBytes);
+    }
+
+    [Fact]
+    public async Task A_run_whose_source_hangs_can_be_cancelled()
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated, source: new BackupObject { Kind = ObjectKind.Smb, Location = @"\\frozen.test\daten" });
+        Directory.CreateDirectory(rig.Target.Location);
+        using var isThawed = Freeze(rig.Get<SmbClientService>(), rig.Source);
+        rig.Get<BackupTaskExecutor>().CancelPatience = TimeSpan.FromSeconds(1);
+        using var cancel = new CancellationTokenSource();
+        try
+        {
+            var run = rig.Get<BackupTaskExecutor>().ExecuteAsync(rig.Task, cancel.Token);
+            await Task.Delay(1000);
+            Assert.False(run.IsCompleted);
+            rig.Store.UpdateJob(rig.Store.ReadOverview().TransferJobs.Single().Id, job => job.CancelRequested = true);
+            cancel.Cancel();
+            await run.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal("Abgebrochen", rig.Store.ReadOverview().TransferJobs.Single().State);
+        }
+        finally { isThawed.Set(); }
+    }
+
     [Fact]
     public async Task A_target_that_is_not_mounted_is_an_error_and_never_a_new_repository()
     {

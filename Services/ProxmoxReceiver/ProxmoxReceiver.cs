@@ -75,6 +75,9 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
     public int SessionCount => _bridge?.Count ?? 0;
     public string Fingerprint { get; } = ProxmoxCertificate.Fingerprint(options.Certificate);
 
+    /// <summary>Ends the backups and restores that are open at this datastore.</summary>
+    public void Abort(string datastore, string reason) => _bridge?.Abort(datastore, reason);
+
     /// <summary>Starts to listen. An error (port taken, folder not writable) is thrown with a German message; the receiver can be started again afterwards.</summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {

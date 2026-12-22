@@ -42,7 +42,11 @@ public sealed partial class SecondaryConnectionWorker(
     private TimeSpan HeartbeatInterval => TimeSpan.FromSeconds((transferSettings?.Read() ?? TransferSettings.FromEnvironmentDefaults()).SecondaryHeartbeatSeconds);
     // Upper bound on how long the build may make no observable forward progress before we let the watchdog
     // trip anyway (guards against masking a genuinely frozen source read).
-    private TimeSpan MaxSilentBuildWindow => TimeSpan.FromSeconds((transferSettings?.Read() ?? TransferSettings.FromEnvironmentDefaults()).SecondaryBuildStallSeconds);
+    private TimeSpan MaxSilentBuildWindow => StallWindow ?? TimeSpan.FromSeconds((transferSettings?.Read() ?? TransferSettings.FromEnvironmentDefaults()).SecondaryBuildStallSeconds);
+    /// <summary>Instead of the setting, which begins at two minutes; used only by tests.</summary>
+    internal TimeSpan? StallWindow { get; set; }
+    /// <summary>How long a run that was cancelled gets to end; tests shorten it.</summary>
+    internal TimeSpan CancelPatience { get; set; } = TimeSpan.FromMinutes(1);
     private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
     private readonly string? _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN");
     // How long a request to the Primary may take, and how long it is repeated while the Primary is not reachable (a restart, a broken line).

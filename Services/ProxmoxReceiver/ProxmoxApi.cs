@@ -298,7 +298,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         if (request.Flag("benchmark") == true)
         {
             await using var benchmark = new BenchmarkSession(context);
-            await bridge.RunAsync(request.Context, upgrade, BackupProtocol, benchmark);
+            await bridge.RunAsync(request.Context, upgrade, BackupProtocol, benchmark, target.Datastore);
             return;
         }
 
@@ -314,7 +314,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         ExceptionDispatchInfo? failure = null;
         try
         {
-            await using (session) await bridge.RunAsync(request.Context, upgrade, BackupProtocol, session);
+            await using (session) await bridge.RunAsync(request.Context, upgrade, BackupProtocol, session, target.Datastore);
         }
         catch (Exception ex)
         {
@@ -395,7 +395,7 @@ internal sealed partial class ProxmoxApi(ReceiverContext context, SessionBridge 
         }
         context.Logger.LogInformation("Proxmox reads version {Snapshot} of {Guest} from {Datastore}", version.Id, $"{type}/{id}", datastore);
         await using var session = new ProxmoxReaderSession(context, repository, snapshot);
-        await bridge.RunAsync(request.Context, upgrade, ReaderProtocol, session);
+        await bridge.RunAsync(request.Context, upgrade, ReaderProtocol, session, datastore);
     }
 
     private async Task ReportAsync(BackupTarget target, SnapshotInfo? version, string? error)

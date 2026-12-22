@@ -15,6 +15,7 @@ namespace MatBu.Tests;
 public sealed class SecondaryCommandTests : IDisposable
 {
     private const string Token = "secondary-test-token";
+    private const string OtherToken = "token-of-another-site";
     private readonly string _root = Path.Combine(Path.GetTempPath(), "matbu-commands-" + Guid.NewGuid().ToString("N"));
 
     [Theory]
@@ -92,6 +93,30 @@ public sealed class SecondaryCommandTests : IDisposable
         }
 
         Assert.Equal("Running", commands.Get(id)!.State);
+    }
+
+    [Fact]
+    public void What_another_secondary_says_about_a_command_changes_nothing()
+    {
+        using var primary = Primary(out var store, out var commands);
+        store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 3, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true });
+            store.SetInstanceToken(data, 3, OtherToken);
+            data.TransferJobs.Add(new TransferJob { Id = 7, TransferId = "transfer", State = "Running" });
+        });
+        var id = commands.Queue(2, SecondaryCommandKind.CreateRepositorySnapshot, "transfer", new { });
+        Assert.Null(commands.LeaseNext(OtherToken));
+        Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+
+        Assert.False(commands.UpdateProgress(OtherToken, id, new SecondaryCommandProgress(100, 100, 0, "erfunden")));
+        Assert.False(commands.Complete(OtherToken, id, true, "{}", ""));
+        Assert.Equal(("Running", 0L, ""), (commands.Get(id)!.State, commands.Get(id)!.BytesTransferred, commands.Get(id)!.ResultJson));
+        Assert.Equal(0, store.FindJob(7)!.BytesTransferred);
+
+        Assert.True(commands.UpdateProgress(Token, id, new SecondaryCommandProgress(5, 10, 0, "a.txt")));
+        Assert.True(commands.Complete(Token, id, true, "{}", ""));
+        Assert.Equal(("Completed", 5L), (commands.Get(id)!.State, commands.Get(id)!.BytesTransferred));
     }
 
     private static void Silence(PersistentStore store, long id) => store.UpdateCommand(id, command => command.UpdateDate = DateTimeOffset.UtcNow.AddSeconds(-31));
