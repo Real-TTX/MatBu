@@ -63,6 +63,7 @@ Zwei Zeilen: das JSON der Version in einer Zeile, darunter der SHA-256 dieser Ze
   "source": { "kind": "…", "name": "…", "location": "…", "selection": [] },
   "task": { "name": "…", "schedule": "…", "retentionDays": 30, "keepAtLeast": 3 },
   "stats": { "files": 3, "bytes": 3500005, … },
+  "unreadFolders": [ "geheim" ],         // fehlt meist: Ordner, deren Inhalt nicht gelesen werden konnte und fehlt
   "manifest": [ { "dir": "", "name": "brief.txt", "hash": "<Block>", "raw": 812 }, … ]
 }
 ```
@@ -93,7 +94,7 @@ Reihenfolge: Ordner für Ordner, ein Ordner vor denen in ihm, darin nach Namen. 
 
 Eine Blockliste beginnt mit `MBLIST01`, danach je Block 32 Byte Name und 4 Byte Länge, höchstens 4096 Blöcke.
 
-Eine Datei ohne `b` und `bl`, aber mit `s` größer 0, konnte nicht gelesen werden (Grund in `w`). Sie darf nicht als leere Datei wiederhergestellt werden.
+Eine Datei ohne `b` und `bl`, aber mit `s` größer 0, konnte nicht gelesen werden (Grund in `w`). Sie darf nicht als leere Datei wiederhergestellt werden. Dasselbe gilt für einen Ordner, dessen Inhalt fehlt: Das steht in seinem `w` oder, wenn es sich erst später herausstellte, in `unreadFolders` der Version.
 
 ### Proxmox
 

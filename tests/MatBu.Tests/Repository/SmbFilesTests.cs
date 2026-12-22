@@ -2,6 +2,8 @@ using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.Repository;
 using Microsoft.Extensions.Logging.Abstractions;
+using SMBLibrary;
+using SMBLibrary.Client;
 
 namespace MatBu.Tests.Repository;
 
@@ -132,6 +134,87 @@ public sealed class SmbFilesTests
     }
 
     [Fact]
+    public async Task A_file_the_server_does_not_deliver_does_not_end_the_run()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var repository = await RepositoryFixture.CreateAsync();
+        var source = share.Location + @"\Quelle";
+        await WriteAsync(share, source, "a.txt", "a"u8.ToArray(), Summer);
+        await WriteAsync(share, source, "b.bin", Random(1, 300_000), Summer);
+        await SaveAsync(repository, share, source, "lauf-1");
+
+        // Only this one has to be read again, and only reading gets no answer.
+        await WriteAsync(share, source, "b.bin", Random(2, 300_000));
+        share.Fault = (name, _) => name == "read" ? SmbFault.RequestLost : SmbFault.None;
+        var second = await SaveAsync(repository, share, source, "lauf-2");
+        Assert.Equal((2, 1), (second.Snapshot.Stats.Files, second.WarningCount));
+        Assert.Equal("„b.bin“: Lesefehler: Der Server antwortet dafür nicht – Stand der letzten Version", Assert.Single(second.Warnings));
+
+        // A server that was away for longer than one question waits only costs time.
+        share.CountFromHere();
+        share.Fault = (name, number) => name == "read" && share.Count("read") <= 8 ? SmbFault.RequestLost : SmbFault.None;
+        Assert.Equal(0, (await SaveAsync(repository, share, source, "lauf-3")).WarningCount);
+
+        // Many in a row are not the fault of the files.
+        for (var index = 0; index < 30; index++) await WriteAsync(share, source, $"neu/{index}", [(byte)index]);
+        share.Fault = (name, _) => name == "read" ? SmbFault.RequestLost : SmbFault.None;
+        Assert.Contains("liefert keine Dateien mehr", (await Assert.ThrowsAsync<SnapshotSourceException>(() => SaveAsync(repository, share, source, "lauf-4"))).Message);
+    }
+
+    [Fact]
+    public async Task A_folder_the_server_does_not_list_does_not_end_the_run()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var repository = await RepositoryFixture.CreateAsync();
+        var source = share.Location + @"\Quelle";
+        await WriteAsync(share, source, "a.txt", "a"u8.ToArray(), Summer);
+        await WriteAsync(share, source, "tief/b.txt", "b"u8.ToArray(), Summer);
+        await SaveAsync(repository, share, source, "lauf-1");
+        share.CountFromHere();
+        share.Fault = (name, _) => name == "list" && share.Count("list") > 1 ? SmbFault.RequestLost : SmbFault.None;
+        var second = await SaveAsync(repository, share, source, "lauf-2");
+        Assert.Equal((2, 1), (second.Snapshot.Stats.Files, second.WarningCount));
+    }
+
+    [Fact]
+    public async Task A_file_a_program_keeps_open_at_a_Windows_server_is_saved_as_it_is()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var fixture = await BackupFixture.CreateAsync();
+        share.Memory.ListsWhatWasClosed = true;
+        var source = share.Location + @"\Quelle";
+        await WriteAsync(share, source, "brief.txt", "x"u8.ToArray(), Summer);
+        await WriteAsync(share, source, "dienst.log", "alt"u8.ToArray(), DateTime.UtcNow.AddDays(-20));
+        await SaveAsync(fixture.Repository, share, source, "lauf-1");
+
+        // It writes and writes, and never closes the file.
+        var program = share.Memory.Connect();
+        program.CreateFile(out var file, out _, Assert.Single(share.Memory.Files("dienst.log")), AccessMask.GENERIC_WRITE, 0, ShareAccess.Read, CreateDisposition.FILE_OPEN, 0, null);
+        Assert.Equal(NTStatus.STATUS_SUCCESS, program.WriteFile(out _, file, 3, " und neu"u8.ToArray()));
+        share.CountFromHere();
+        var second = await SaveAsync(fixture.Repository, share, source, "lauf-2");
+        Assert.Equal("alt und neu"u8.ToArray(), await fixture.ContentAsync(second.Snapshot.Id, "dienst.log"));
+        Assert.Equal(11, second.Snapshot.Stats.ReadBytes);
+
+        // Only the files of the last weeks are asked for one by one, and none of a server that lists them as they are.
+        share.CountFromHere();
+        Assert.Equal(0, (await SaveAsync(fixture.Repository, share, source, "lauf-3")).Snapshot.Stats.ReadBytes);
+        Assert.Equal(1, share.Count("info"));
+        share.Memory.ListsWhatWasClosed = false;
+        share.CountFromHere();
+        Assert.Equal(0, (await SaveAsync(fixture.Repository, share, source, "lauf-4")).Snapshot.Stats.ReadBytes);
+        Assert.Equal(0, share.Count("info"));
+    }
+
+    [Theory, Shares, RealShare]
+    public async Task A_Samba_server_is_recognized(bool isReal)
+    {
+        await using var share = new SmbTestShare(isReal);
+        await WriteAsync(share, share.Location, "a", [1]);
+        Assert.True(await share.Smb.IsSambaAsync(share.Location, share.Credential, default));
+    }
+
+    [Fact]
     public async Task An_older_server_is_read_as_well()
     {
         await using var share = new SmbTestShare(isReal: false);
@@ -151,6 +234,18 @@ public sealed class SmbFilesTests
         Assert.Equal((2, 2), (report.Files, report.ErrorCount));
         Assert.Equal([1], await ReadAsync(share, share.Location + @"\zurück", "Bild.jpg", 1));
         Assert.Equal([4], await ReadAsync(share, share.Location + @"\zurück", "gut.txt", 1));
+    }
+
+    [Fact]
+    public async Task Files_of_a_folder_without_a_name_of_its_own_do_not_get_into_the_other_one()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.BackupAsync(new MemorySource().Add("Fotos/a.jpg", [1]).Add("fotos/a.jpg", [2]).Add("fotos/tief/b.jpg", [3]));
+        var report = await RestoreAsync(fixture.Repository, share, version.Snapshot.Id, share.Location, "zurück");
+        Assert.Equal(["fotos", "fotos/a.jpg", "fotos/tief", "fotos/tief/b.jpg"], report.Errors.Select(VersionRestorerTests.PathOf).Order(StringComparer.Ordinal));
+        Assert.Equal([1], await ReadAsync(share, share.Location + @"\zurück", "Fotos/a.jpg", 1));
+        Assert.Single(share.Memory.Files("a.jpg"));
     }
 
     [Fact]

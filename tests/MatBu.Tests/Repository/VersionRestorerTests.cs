@@ -1,6 +1,11 @@
 using System.Formats.Tar;
+using System.IO.Enumeration;
 using System.Text;
+using MatBu.Models;
+using MatBu.Services;
 using MatBu.Services.Repository;
+using MatBu.Tests.Engine;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MatBu.Tests.Repository;
 
@@ -18,7 +23,12 @@ public class VersionRestorerTests
     private static List<string> Describe(string root)
     {
         var result = new List<string>();
-        foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).Order(StringComparer.Ordinal))
+        // Directory.EnumerateFileSystemEntries would go through links to folders, which may lead back up.
+        var entries = new FileSystemEnumerable<string>(root, (ref FileSystemEntry entry) => entry.ToFullPath(), new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+        {
+            ShouldRecursePredicate = (ref FileSystemEntry entry) => !entry.Attributes.HasFlag(FileAttributes.ReparsePoint)
+        };
+        foreach (var path in entries.Order(StringComparer.Ordinal))
         {
             var info = new FileInfo(path);
             var line = $"{Path.GetRelativePath(root, path).Replace('\\', '/')} {info.LastWriteTimeUtc:O}";
@@ -202,6 +212,29 @@ public class VersionRestorerTests
         Assert.Equal(3, report.Files);
     }
 
+    [Fact]
+    public async Task ALinkToAFolderThatIsThereAlreadyComesBack()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("lib/x.txt", "x");
+        File.CreateSymbolicLink(Path.Combine(fixture.Source, "lib/up"), "..");
+        File.CreateSymbolicLink(Path.Combine(fixture.Source, "lib64"), "lib");
+        File.CreateSymbolicLink(Path.Combine(fixture.Source, "tmp"), "/tmp");
+        var version = await fixture.BackupAsync();
+        Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored))).Errors);
+        Assert.Equal(Describe(fixture.Source), Describe(fixture.Restored));
+
+        // The same once more in the place of something else.
+        string lib64 = Path.Combine(fixture.Restored, "lib64"), tmp = Path.Combine(fixture.Restored, "tmp");
+        File.Delete(lib64);
+        File.CreateSymbolicLink(lib64, "/usr");
+        File.Delete(tmp);
+        await File.WriteAllTextAsync(tmp, "a file");
+        Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored))).Errors);
+        Assert.Equal(("lib", "/tmp"), (LinuxFile.ReadLink(lib64), LinuxFile.ReadLink(tmp)));
+    }
+
     // ---- Selection ----------------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -259,6 +292,30 @@ public class VersionRestorerTests
         var items = await ReadTarAsync(fixture, version.Id, []);
         Assert.Equal(["good", "x/ok"], items.Select(item => item.Item.Name));
     }
+
+    [Fact]
+    public async Task NamesThatOnlyDifferInCaseDoNotReplaceEachOther()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.BackupAsync(new MemorySource().Add("Bild.jpg", Text("1")).Add("bild.jpg", Text("2"), id: 7, device: 1).Add("link.jpg", Text("2"), id: 7, device: 1)
+            .Add("Fotos/a.jpg", Text("3")).Add("fotos/a.jpg", Text("4")).Add("fotos/tief/b.jpg", Text("5")));
+        var report = await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored));
+        Assert.Equal("1", Encoding.UTF8.GetString(fixture.ReadRestored("Bild.jpg")));
+        Assert.Equal("2", Encoding.UTF8.GetString(fixture.ReadRestored("link.jpg")));
+        Assert.Equal("3", Encoding.UTF8.GetString(fixture.ReadRestored("Fotos/a.jpg")));
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.Empty(report.Errors);
+            Assert.Equal("4", Encoding.UTF8.GetString(fixture.ReadRestored("fotos/a.jpg")));
+            return;
+        }
+        Assert.Equal(["bild.jpg", "fotos", "fotos/a.jpg", "fotos/tief", "fotos/tief/b.jpg"], report.Errors.Select(PathOf).Order(StringComparer.Ordinal));
+        Assert.Equal((3, 5), (report.Files, report.ErrorCount));
+        Assert.Equal(3, Directory.GetFiles(fixture.Restored, "*", SearchOption.AllDirectories).Length);
+    }
+
+    /// <summary>The path a line of a report begins with.</summary>
+    internal static string PathOf(string error) => error[1..error.IndexOf('“')];
 
     [Theory]
     [InlineData("C:")]
@@ -366,6 +423,63 @@ public class VersionRestorerTests
         Assert.Equal("still here", Encoding.UTF8.GetString(fixture.ReadRestored("unread")));
     }
 
+    internal static RestoreRunner Runner(BackupFixture fixture) =>
+        new(null!, new VersionRestorer(NullLogger<VersionRestorer>.Instance), new DockerVolumes(NullLogger<DockerVolumes>.Instance), null!, fixture.State) { KeepAlive = TimeSpan.FromMilliseconds(40) };
+
+    [Fact]
+    public async Task ARestoreThatOnlyComparesKeepsItsSession()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.BackupAsync(new MemorySource().Add("a", Text("a")));
+        await using var session = new TestSession(await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Snapshot.Id }, CancellationToken.None));
+        Directory.CreateDirectory(fixture.Restored);
+        var order = new RestoreOrder { SnapshotId = version.Snapshot.Id, Target = new GatewayTargetRequest(1, ObjectKind.LocalFolder, fixture.Restored, null, null), FolderName = "zurück" };
+        // Nothing is asked of the repository for a while.
+        var report = await Runner(fixture).RunAsync(order, session, new DirectProgress<RestoreProgress>(_ => Thread.Sleep(500)), CancellationToken.None);
+        Assert.Equal((1, 0), (report.Files, report.ErrorCount));
+        Assert.True(session.KeepAlives > 0);
+    }
+
+    [Theory]
+    [InlineData("20.10.24+dfsg1", false)]
+    [InlineData("29.6.2", false)]
+    [InlineData("29.7.0-rc.1", true)]
+    public async Task ALinkOutOfADockerVolumeCostsOnlyItself(string engine, bool takesLinksOut)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        ManifestEntry Link(string path, string target) => Entry(path, EntryType.SymbolicLink, target);
+        var version = await fixture.CommitAsync(
+            (Link("absolute", "/etc/hosts"), null), (Entry("app", EntryType.Folder), null), (Link("out", "../../config"), null), (Link("top", "../beside"), null), (Entry("z"), Text("z")),
+            (Link("app/inside", "../z"), null), (Link("app/out", "./x/../../../../config"), null), (Entry("app/y"), Text("y")));
+        await using var docker = await FakeDocker.StartAsync([]);
+        docker.Version = engine;
+        await using var session = await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = version.Id }, CancellationToken.None);
+        var order = new RestoreOrder { SnapshotId = version.Id, Target = new GatewayTargetRequest(1, ObjectKind.DockerVolume, "daten", null, null), FolderName = "zurück" };
+        var report = await Runner(fixture).RunAsync(order, session, null, CancellationToken.None);
+        Assert.Equal(takesLinksOut ? [] : ["app/out", "out"], report.Errors.Select(PathOf).Order(StringComparer.Ordinal));
+        var expected = new[] { "absolute", "app/", "out", "top", "z", "app/inside", "app/out", "app/y", "app/" }.Where(name => takesLinksOut || !name.EndsWith("out")).Select(name => "zurück/" + name);
+        Assert.Equal(expected, (await ReadAllAsync(new MemoryStream(docker.Unpacked))).Select(item => item.Item.Name));
+    }
+
+    [Fact]
+    public async Task ReadingBackALongFileIsProgressAsWell()
+    {
+        const int size = 9_000_000;
+        await using var fixture = await BackupFixture.CreateAsync();
+        await using var share = new SmbTestShare(isReal: false);
+        var version = await fixture.BackupAsync(new MemorySource().Add("long", size, () => new NoiseStream(size, 1)));
+        var entry = await fixture.EntryAsync(version.Snapshot.Id, "long");
+        foreach (var target in new IRestoreTarget[] { new LocalRestoreTarget(fixture.Restored), new SmbRestoreTarget(share.Smb, share.Location, "zurück", share.Credential) })
+        {
+            var positions = new List<long>();
+            ((IRestoreTargetDetails)target).Advanced = (_, position) => positions.Add(position);
+            await using (target) Assert.False(await fixture.ReadAsync(version.Snapshot.Id, (_, reader) => target.WriteFileAsync(entry, reader, CancellationToken.None)));
+            Assert.Equal(positions.Order(), positions);
+            Assert.Equal(entry.Content.Count, positions.Count(position => position > size / 2));
+            Assert.Equal(size, positions[^1]);
+        }
+    }
+
     [Fact]
     public async Task ALostSessionEndsTheRestore()
     {
@@ -376,7 +490,7 @@ public class VersionRestorerTests
         await Assert.ThrowsAsync<RepositorySessionLostException>(() => fixture.ReadAsync(version.Snapshot.Id, async (snapshot, reader) =>
         {
             await using var target = new FailingTarget(new LocalRestoreTarget(fixture.Restored), 10, () => new RepositorySessionLostException("Sitzung verloren"));
-            return await new VersionRestorer(Microsoft.Extensions.Logging.Abstractions.NullLogger<VersionRestorer>.Instance).RunAsync(snapshot, reader, [], target, null, CancellationToken.None);
+            return await new VersionRestorer(NullLogger<VersionRestorer>.Instance).RunAsync(snapshot, reader, [], target, null, CancellationToken.None);
         }));
     }
 

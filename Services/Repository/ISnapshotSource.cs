@@ -25,7 +25,6 @@ public sealed record SnapshotBuildRequest
 {
     public required string Group { get; init; }
     public required string RunId { get; init; }
-    public long RunNumber { get; init; } = 1;
     public SnapshotTaskInfo Task { get; init; } = new();
     public string InstanceName { get; init; } = "";
     public string MatBuVersion { get; init; } = "";
@@ -47,7 +46,7 @@ public sealed record SnapshotBuildResult
     /// <summary>The first 100 warnings, for the log of the job.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
     public long WarningCount { get; init; }
-    /// <summary>At least 20 % of the files of the last version are gone: old versions must not be deleted until someone has looked.</summary>
+    /// <summary>At least 20 % of the files of the last version are gone, or more than half of a few: old versions must not be deleted until someone has looked.</summary>
     public bool SourceShrank { get; init; }
     public long ParentFiles { get; init; }
 }

@@ -63,6 +63,14 @@ public class TarSourceTests
         return await reader.ReadToEndAsync();
     }
 
+    [Fact]
+    public async Task ASelectionOfWhichNothingIsInTheArchiveMakesNoVersion()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        await using var source = await TarSource.OpenAsync(new PipeLikeStream(await TarAsync(File("source/a", "a"))), fixture.Work, ["b", "c/d"], Info, CancellationToken.None, "source");
+        await Assert.ThrowsAsync<SnapshotSourceException>(() => fixture.BackupAsync(source));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

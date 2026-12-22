@@ -14,7 +14,7 @@ public sealed class LocalFolderSource(string root, IReadOnlyList<string> selecti
     private const FileAttributes SavedAttributes = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive;
     private static readonly EnumerationOptions Everything = new() { AttributesToSkip = 0, IgnoreInaccessible = false, ReturnSpecialDirectories = false, RecurseSubdirectories = false };
 
-    private readonly string _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+    private readonly string _root = Literal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
     // The mounts the current folder lies in, from the source itself downwards (Linux), and the ones that were seen but not entered yet.
     private readonly Stack<Mount> _mounts = [];
     private readonly Dictionary<string, long> _mountsAhead = [];
@@ -37,6 +37,11 @@ public sealed class LocalFolderSource(string root, IReadOnlyList<string> selecti
         if (status is not { Type: LinuxFileStatus.Folder } found) throw Missing();
         _mounts.Push(new Mount("", found.Device, found.Inode));
     }, cancellationToken);
+
+    /// <summary>Windows cuts dots and blanks off the end of a name and then takes the file beside it, unless a path begins like this.</summary>
+    private static string Literal(string path) =>
+        !OperatingSystem.IsWindows() || path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path :
+        path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
 
     private SnapshotSourceException Missing() => new($"Die Quelle „{root}“ ist nicht da. Ist der Datenträger oder die Freigabe eingehängt?");
 

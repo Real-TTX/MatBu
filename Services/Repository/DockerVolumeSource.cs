@@ -62,7 +62,7 @@ public sealed class DockerVolumeSource(DockerVolumes volumes, string volume, IRe
             var (answer, output) = await AskAsync('L', folder, value => mark = value, cancellationToken);
             if (answer.Code != 0)
             {
-                // Something disappeared while it was listed (then a second look is complete), the folder itself is gone, or it really cannot be read.
+                // The folder itself is gone, or it cannot be read - perhaps only this once.
                 var self = await StateAsync(folder, cancellationToken);
                 if (self is null) throw new DirectoryNotFoundException(folder);
                 if (attempt < 3) continue;

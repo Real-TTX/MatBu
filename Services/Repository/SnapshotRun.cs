@@ -13,6 +13,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private const int CheckpointPieces = 16;
     // If the repository lost that much, reading again costs less than keeping the list of it.
     private const int MissingBlocksLimit = 100_000;
+    private const int UnreadFoldersLimit = 10_000;
     private static readonly TimeSpan ReportInterval = TimeSpan.FromMilliseconds(500);
 
     private readonly ISnapshotSource _source;
@@ -30,13 +31,14 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private readonly ArrayBufferWriter<byte> _lines = new(64 * 1024);
     private readonly Dictionary<string, CheckpointFile> _openFiles = [];
     private readonly HashSet<string> _keptFolders = [];
-    private readonly List<string> _warnings = [];
+    private readonly List<string> _warnings = [], _unreadFolders = [];
     private KnownVersion? _parent, _interrupted;
     private BuildCheckpoint? _checkpoint;
     private ManifestEntry? _last;
     private long _started;
     private int _finishedParts;
-    private bool _isScanned;
+    private bool _isScanned, _hasFound;
+    private string? _firstError;
     private long _lastCheckpoint = Stopwatch.GetTimestamp(), _lastReport;
     private long _files, _folders, _bytes, _readBytes, _warningCount, _parentFiles, _goneFiles;
 
@@ -58,6 +60,8 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     }
 
     private SnapshotDocument? Parent => _session.Info.Parent;
+    /// <summary>Counts the versions of the group, so every part of the files has its turn. Another attempt of a run has the same number.</summary>
+    private long RunNumber => (Parent?.RunNumber ?? 0) + 1;
     private long Now => FileTimes.From(_limits.Clock.GetUtcNow());
 
     // The next run reads the manifest of this one, and should not have to fetch it.
@@ -86,13 +90,16 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         var parentFiles = Math.Max(_parentFiles, Parent?.Stats.Files ?? 0);
         if (_files == 0 && parentFiles > 0)
             throw new SnapshotSourceException($"Die Quelle ist leer, aber die letzte Version enthielt {parentFiles} Dateien. Ist der Datenträger oder die Freigabe eingehängt? Es wurde keine neue Version angelegt.");
+        // What the last version had is kept, so without this a renamed folder would be "saved" every night.
+        if (!_hasFound && _source.Info.Selection.Count > 0)
+            throw new SnapshotSourceException($"{SourceSelection.NothingFound(_source.Info.Selection).Message} {_firstError}".TrimEnd());
 
         await _manifest.FinishAsync(_cancellationToken);
         await _blocks.DrainAsync();
         var outcome = new CheckpointOutcome
         {
             Scan = new ScanWindow(_started, Now),
-            SourceShrank = SnapshotBuilder.HasShrunk(_goneFiles, parentFiles),
+            SourceShrank = SnapshotBuilder.HasShrunk(_goneFiles, _files, parentFiles),
             ParentFiles = parentFiles,
             WarningCount = _warningCount,
             Warnings = _warnings
@@ -109,7 +116,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     {
         Group = _request.Group,
         RunId = _request.RunId,
-        RunNumber = _request.RunNumber,
+        RunNumber = RunNumber,
         Parent = Parent?.Id ?? "",
         MatBuVersion = _request.MatBuVersion,
         Instance = _request.InstanceName,
@@ -125,6 +132,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             StoredBytes = Earlier(checkpoint => checkpoint.StoredBytes) + _blocks.StoredBytes,
             Warnings = _warningCount
         },
+        UnreadFolders = _unreadFolders.Count == 0 ? null : _unreadFolders,
         Manifest = _manifest.Finished
     };
 
@@ -201,6 +209,8 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private async Task ProcessAsync(SourceEntry item)
     {
         var entry = item.Entry;
+        if (item.Error is { } reason) _firstError ??= $"„{entry.Path}“: {reason}.";
+        else if (entry.Type != EntryType.Folder) _hasFound = true;
         if (_last is not null && ManifestOrder.Compare(entry, _last) <= 0)
         {
             if (item.Error is null || entry.Type != EntryType.Folder) throw new InvalidOperationException($"The source is not in order: '{entry.Path}' after '{_last.Path}'.");
@@ -236,7 +246,11 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             var isFile = known.Entry.Type is EntryType.File or EntryType.HardLink;
             if (isFile) _parentFiles++;
             if (order == 0) return known;
-            if (IsKept(known.Entry.Folder)) await WriteAsync(await RescueAsync(known));
+            if (IsKept(known.Entry.Folder))
+            {
+                await WriteAsync(await RescueAsync(known));
+                if (IsUnreadInParent(known.Entry.Path)) AddUnread(known.Entry.Path);
+            }
             // What is no longer selected is not missing.
             else if (isFile && SourceSelection.Includes(known.Entry.Path, _source.Info.Selection)) _goneFiles++;
         }
@@ -285,9 +299,18 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
 
     private async Task KeepFolderAsync(string path, string error)
     {
-        var isKnown = await FindInParentAsync(path) is { Type: EntryType.Folder };
+        var isKnown = await FindInParentAsync(path) is { Type: EntryType.Folder } folder && !IsUnread(folder);
         _keptFolders.Add(path);
+        if (!isKnown) AddUnread(path);
         Warn(path, isKnown ? EntryWarnings.Kept(error) : EntryWarnings.WithoutContent(error));
+    }
+
+    private bool IsUnreadInParent(string path) => Parent?.UnreadFolders?.Contains(path) == true;
+    private bool IsUnread(ManifestEntry folderOfParent) => EntryWarnings.IsWithoutContent(folderOfParent) || IsUnreadInParent(folderOfParent.Path);
+
+    private void AddUnread(string path)
+    {
+        if (_unreadFolders.Count < UnreadFoldersLimit) _unreadFolders.Add(path);
     }
 
     private async Task<ManifestEntry> ProcessUnreadableAsync(ManifestEntry entry, string error, KnownEntry? previous, KnownEntry? interrupted)
@@ -295,7 +318,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         if (previous?.Entry is { Type: EntryType.Folder } folder)
         {
             _keptFolders.Add(folder.Path);
-            return folder with { Warning = EntryWarnings.Kept(error) };
+            return folder with { Warning = IsUnread(folder) ? EntryWarnings.WithoutContent(error) : EntryWarnings.Kept(error) };
         }
         // What the interrupted run could still read is newer than the last version.
         foreach (var known in new[] { interrupted, previous })
@@ -325,7 +348,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         var isDue = IsDueForReading(entry.Path);
         ManifestEntry? result;
         // What the interrupted run has read or checked in the same turn does not have to be read once more.
-        if (IsUnchanged(interrupted, entry) && (!isDue || interrupted!.RunNumber == _request.RunNumber)) result = TakeOver(interrupted!.Entry);
+        if (IsUnchanged(interrupted, entry) && (!isDue || interrupted!.RunNumber == RunNumber)) result = TakeOver(interrupted!.Entry);
         else if (IsUnchanged(previous, entry) && !isDue) result = TakeOver(previous!.Entry);
         else result = await ReadFileAsync(entry, previous, interrupted);
         // Only a name that is really in this version can be the one the others refer to.
@@ -348,7 +371,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         if (_request.FullReadRuns <= 0) return false;
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(Encoding.UTF8.GetBytes(path), hash);
-        return BinaryPrimitives.ReadUInt32BigEndian(hash) % _request.FullReadRuns == Math.Abs(_request.RunNumber) % _request.FullReadRuns;
+        return BinaryPrimitives.ReadUInt32BigEndian(hash) % _request.FullReadRuns == Math.Abs(RunNumber) % _request.FullReadRuns;
     }
 
     private async Task WriteAsync(ManifestEntry entry)
@@ -395,7 +418,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             ReadBytes = Earlier(earlier => earlier.ReadBytes) + _readBytes,
             NewBytes = Earlier(earlier => earlier.NewBytes) + _blocks.NewBytes,
             StoredBytes = Earlier(earlier => earlier.StoredBytes) + _blocks.StoredBytes,
-            Pieces = [.. new[] { new CheckpointPiece { RunNumber = _request.RunNumber, Scan = scan, Manifest = _manifest.Finished, Lines = _lines.WrittenSpan.ToArray() } }.Concat(_interrupted?.Remaining ?? []).Take(CheckpointPieces)],
+            Pieces = [.. new[] { new CheckpointPiece { RunNumber = RunNumber, Scan = scan, Manifest = _manifest.Finished, Lines = _lines.WrittenSpan.ToArray() } }.Concat(_interrupted?.Remaining ?? []).Take(CheckpointPieces)],
             Files = [.. (file is null ? [] : new[] { file with { Scan = scan } }).Concat(ahead).Take(CheckpointPieces)],
             Outcome = outcome
         };

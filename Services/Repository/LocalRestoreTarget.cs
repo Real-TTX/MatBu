@@ -23,6 +23,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
     private bool _isStarted;
     private (long Device, ulong Inode) _identity;
     private FolderList? _folders;
+    private readonly RestoreNames _names = new();
+    private bool? _ignoresCase;
 
     public int Parallelism => 4;
     public Action<ManifestEntry, long>? Advanced { get; set; }
@@ -53,6 +55,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
         return isFolder ? Existing.Folder : Existing.File;
     }
 
+    public void Starting(ManifestEntry entry) => _names.Add(entry);
+
     /// <summary>The place of an entry, after every folder above it was looked at and created where it was missing.</summary>
     private string Prepare(ManifestEntry entry)
     {
@@ -61,9 +65,23 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
         {
             if (!_isStarted) Directory.CreateDirectory(_root);
             EnsurePresent();
+            if (_ignoresCase ??= IgnoresCase()) _names.EnsureFree(entry);
             EnsureFolders(entry.Folder);
         }
         return FullPath(entry.Path);
+    }
+
+    /// <summary>Not a question of the system: a share or a disk of Windows may be mounted here on Linux.</summary>
+    private bool IgnoresCase()
+    {
+        var name = $".matbu-{Guid.NewGuid():N}.partial";
+        var path = FullPath(name);
+        try
+        {
+            using (File.Create(path)) { }
+            return File.Exists(FullPath(name.ToUpperInvariant()));
+        }
+        finally { Remove(path); }
     }
 
     /// <summary>Under <c>_gate</c>. Files come folder by folder, so the last one is worth remembering.</summary>
@@ -124,7 +142,9 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
                 File.SetAttributes(path, FileAttributes.Normal);
                 break;
         }
-        if (!_isLinux && Directory.Exists(partial)) Directory.Move(partial, path);
+        // File.Move follows a symbolic link to see what it is to move, and refuses one that leads to a folder.
+        if (_isLinux) LinuxFile.Rename(partial, path);
+        else if (Directory.Exists(partial)) Directory.Move(partial, path);
         else File.Move(partial, path, overwrite: true);
     }
 
@@ -163,6 +183,7 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
         }
 
         var partial = PartialOf(path);
+        var (writing, readingBack) = RestoreContent.InHalves(entry.Size, advanced);
         try
         {
             var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.Read, BufferSize = 0, Options = FileOptions.Asynchronous };
@@ -171,11 +192,11 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             await using (var output = new FileStream(partial, options))
             {
                 var handle = output.SafeFileHandle;
-                await RestoreContent.WriteAsync(entry, reader, existing is null ? null : (ReadExisting, length), (offset, content, token) => RandomAccess.WriteAsync(handle, content, offset, token), advanced, cancellationToken);
+                await RestoreContent.WriteAsync(entry, reader, existing is null ? null : (ReadExisting, length), (offset, content, token) => RandomAccess.WriteAsync(handle, content, offset, token), writing, cancellationToken);
                 RandomAccess.SetLength(handle, entry.Size);
                 output.Flush(flushToDisk: true);
                 PosixFile.DropFromCache(handle);
-                if (!await RestoreContent.IsSameAsync(entry, reader, (offset, buffer, token) => ReadAsync(handle, offset, buffer, token), null, cancellationToken))
+                if (!await RestoreContent.IsSameAsync(entry, reader, (offset, buffer, token) => ReadAsync(handle, offset, buffer, token), readingBack, cancellationToken))
                     throw new IOException("Die Datei kam nicht so am Ziel an, wie sie geschrieben wurde");
             }
             if (_isLinux) ApplyDetails(partial, entry);

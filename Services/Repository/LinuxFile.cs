@@ -170,6 +170,8 @@ public static class LinuxFile
     public static void SetPermissions(string path, int mode) => Check(path, ChangeMode(path, (uint)mode & 0xFFF));
     public static void CreateHardLink(string existing, string path) => Check(path, Link(existing, path));
     public static void CreateSymbolicLink(string target, string path) => Check(path, SymbolicLink(target, path));
+    /// <summary>Also of a symbolic link itself; takes the place of a file or link that is there.</summary>
+    public static void Rename(string path, string newPath) => Check(path, RenameRaw(path, newPath));
     public static void CreatePipe(string path, int mode) => Check(path, MakePipe(path, (uint)mode & 0xFFF));
 
     /// <param name="mode">Type (block or character device) and rights.</param>
@@ -240,6 +242,9 @@ public static class LinuxFile
 
     [DllImport("libc", EntryPoint = "symlink", SetLastError = true)]
     private static extern int SymbolicLink([MarshalAs(UnmanagedType.LPUTF8Str)] string target, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport("libc", EntryPoint = "rename", SetLastError = true)]
+    private static extern int RenameRaw([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string newPath);
 
     [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
     private static extern int MakePipe([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);

@@ -20,6 +20,13 @@ public sealed partial class SmbClientService
     internal Task<SmbEntry?> FindSourceAsync(string location, string path, (string Username, string Password)? credential, CancellationToken cancellationToken) =>
         RunAsync<SmbEntry?>(location, credential, share => share.Find(share.FullPath(path), path), cancellationToken);
 
+    /// <summary>Whether the server says that it is Samba. One that does not even understand the question is not: that is no reason to wait and ask again.</summary>
+    internal async Task<bool> IsSambaAsync(string location, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    {
+        try { return await RunAsync(location, credential, share => share.IsSamba(), cancellationToken, repeats: 0); }
+        catch (SmbOperationException) { return false; }
+    }
+
     /// <summary>
     /// Reads from <paramref name="offset"/> on until the buffer is full or the file ends, and returns how much there was. With <paramref name="isLast"/> the state of the
     /// file after the last byte is returned as well: it is asked on the same handle, which saves the two requests of opening it again.
@@ -93,6 +100,14 @@ public sealed partial class SmbClientService
             if (status != NTStatus.STATUS_SUCCESS) throw Refused(status) ?? Failure("Lesen", status);
             using var file = new SmbFile(this, handle);
             return file.State(name);
+        }
+
+        public bool IsSamba()
+        {
+            var status = store.GetFileSystemInformation(out var info, FileSystemInformationClass.FileFsObjectIdInformation);
+            if (SmbStatus.IsTransient(status)) throw Failure("Abfrage des Servers", status);
+            // Its mark (0x536D4261, "SmBa") stands behind the id of the volume, where Windows has zeros.
+            return status == NTStatus.STATUS_SUCCESS && info is FileFsObjectIdInformation { ExtendedInfo: [0x61, 0x42, 0x6D, 0x53, ..] };
         }
 
         public SmbFile OpenSource(string path, string name)

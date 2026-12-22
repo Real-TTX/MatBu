@@ -20,6 +20,9 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
 {
     private readonly MetadataCache _cache = new(Path.Combine(dataPath, "source-state", "restore-metadata"));
 
+    /// <summary>The longest silence in a session: comparing what is there already may take hours in which nothing is asked for.</summary>
+    public TimeSpan KeepAlive { get; init; } = TimeSpan.FromSeconds(60);
+
     public async Task<RestoreReport> RunLocalAsync(RestoreOrder order, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
     {
         var repository = order.Repository ?? throw new InvalidOperationException("Der Auftrag nennt kein Repository.");
@@ -34,9 +37,10 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
 
     public async Task<RestoreReport> RunAsync(RestoreOrder order, IRepositorySession session, IProgress<RestoreProgress>? progress, CancellationToken cancellationToken)
     {
-        var snapshot = await session.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
+        await using var watched = new WatchedSession(session, KeepAlive);
+        var snapshot = await watched.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
         if (snapshot.Kind != SnapshotDocument.FilesKind) throw new RepositoryException("Eine VM oder ein Container wird in Proxmox wiederhergestellt; dort steht MatBu als Storage.");
-        var reader = CreateReader(session);
+        var reader = CreateReader(watched);
 
         async Task<RestoreReport> WriteAsync(IRestoreTarget target)
         {
@@ -52,14 +56,15 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
                 (string, string)? credential = string.IsNullOrWhiteSpace(order.Target.SmbUsername) ? null : (order.Target.SmbUsername, order.Target.SmbPassword ?? "");
                 return await WriteAsync(new SmbRestoreTarget(smb, order.Target.Location, order.FolderName, credential));
             case ObjectKind.DockerVolume:
-                return await volumes.WriteAsync(order.Target.Location, (output, _) => WriteAsync(new SubfolderTarget(new TarRestoreTarget(output), order.FolderName)), cancellationToken);
+                var takesLinksOut = await volumes.TakesLinksOutAsync(cancellationToken);
+                return await volumes.WriteAsync(order.Target.Location, (output, _) => WriteAsync(new SubfolderTarget(new TarRestoreTarget(output), order.FolderName, takesLinksOut)), cancellationToken);
             default:
                 throw new RepositoryException($"In Ziele vom Typ {order.Target.Kind} kann MatBu nicht wiederherstellen.");
         }
     }
 
     /// <summary>Puts everything into a folder of the archive.</summary>
-    private sealed class SubfolderTarget(IRestoreTarget inner, string folder) : IRestoreTarget
+    private sealed class SubfolderTarget(IRestoreTarget inner, string folder, bool takesLinksOut) : IRestoreTarget
     {
         private ManifestEntry Move(ManifestEntry entry) => entry with
         {
@@ -69,7 +74,27 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
 
         public Task WriteFolderAsync(ManifestEntry entry, CancellationToken cancellationToken) => inner.WriteFolderAsync(Move(entry), cancellationToken);
         public Task<bool> WriteFileAsync(ManifestEntry entry, RepositoryReader reader, CancellationToken cancellationToken) => inner.WriteFileAsync(Move(entry), reader, cancellationToken);
-        public Task WriteLinkAsync(ManifestEntry entry, CancellationToken cancellationToken) => inner.WriteLinkAsync(Move(entry), cancellationToken);
+
+        public Task WriteLinkAsync(ManifestEntry entry, CancellationToken cancellationToken)
+        {
+            var moved = Move(entry);
+            if (!takesLinksOut && moved.Type == EntryType.SymbolicLink && LeadsOut(moved))
+                throw new IOException($"Der Link auf „{moved.Link}“ führt aus dem Volume hinaus; das nimmt Docker erst ab Version 29.7 an");
+            return inner.WriteLinkAsync(moved, cancellationToken);
+        }
+
+        /// <summary>As Docker looks at it: the target joined with the folder of the link, also an absolute one, and only by the names.</summary>
+        private static bool LeadsOut(ManifestEntry link)
+        {
+            var depth = link.Folder.Split('/').Length;
+            foreach (var name in (link.Link ?? "").Split('/'))
+            {
+                if (name == ".." && --depth < 0) return true;
+                if (name is not ("" or "." or "..")) depth++;
+            }
+            return false;
+        }
+
         public Task FinishAsync(CancellationToken cancellationToken) => inner.FinishAsync(cancellationToken);
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }

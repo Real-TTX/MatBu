@@ -133,6 +133,24 @@ public class SnapshotBuilderTests
         Assert.Equal(40, source.Opened.Distinct().Count());
     }
 
+    [Fact]
+    public async Task EveryFileHasItsTurnWhateverHappensBetweenTheVersions()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var source = Files(40);
+        fixture.FullReadRuns = 5;
+        await fixture.BackupAsync(source);
+        source.Opened.Clear();
+        for (var run = 0; run < 5; run++)
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await Assert.ThrowsAsync<RepositoryException>(() => fixture.BackupAsync(Files(41), run: id, setUp: session => session.FailAtPut(1)));
+            await fixture.BackupAsync(source, run: id);
+            await fixture.BackupAsync(Files(3), group: "task/b");
+        }
+        Assert.Equal(40, source.Opened.Distinct().Count());
+    }
+
     // ---- Long files ---------------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -368,6 +386,35 @@ public class SnapshotBuilderTests
         Assert.Equal("„secret“: Zugriff verweigert – Inhalt fehlt in dieser Version", Assert.Single(result.Warnings));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFolderNobodyCouldEverReadIsNeverTakenForAnEmptyOne(bool isLate)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        MemorySource Create(string? unreadable = null)
+        {
+            var source = new MemorySource().Add("a/secret/x", Text("x")).Add("b", Text("b"));
+            if (unreadable is not null) source[unreadable] = isLate ? source[unreadable] with { LateError = "Zugriff verweigert" } : source[unreadable] with { Error = "Zugriff verweigert" };
+            return source;
+        }
+        async Task<string[]> MissingAsync(SnapshotBuildResult version) =>
+            [.. (await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(Path.Combine(fixture.Restored, version.Snapshot.Id)))).Errors.Select(VersionRestorerTests.PathOf)];
+
+        // The later versions only pass on what the first one knew.
+        for (var run = 0; run < 2; run++)
+        {
+            var version = await fixture.BackupAsync(Create("a/secret"));
+            Assert.Equal("„a/secret“: Zugriff verweigert – Inhalt fehlt in dieser Version", Assert.Single(version.Warnings));
+            Assert.Equal(["a/secret"], await MissingAsync(version));
+        }
+        var kept = await fixture.BackupAsync(Create("a"));
+        Assert.Equal("„a“: Zugriff verweigert – Stand der letzten Version", Assert.Single(kept.Warnings));
+        Assert.Equal(["a/secret"], await MissingAsync(kept));
+
+        Assert.Empty(await MissingAsync(await fixture.BackupAsync(Create())));
+    }
+
     [Fact]
     public async Task AnUnreadableFileKeepsItsLastContent()
     {
@@ -474,14 +521,25 @@ public class SnapshotBuilderTests
     [Theory]
     [InlineData(100, 80, true)]
     [InlineData(100, 81, false)]
-    [InlineData(30, 11, false)]
-    [InlineData(30, 10, true)]
+    [InlineData(30, 11, true)]
+    [InlineData(30, 15, false)]
+    [InlineData(15, 1, true)]
+    [InlineData(4, 1, true)]
+    [InlineData(2, 1, false)]
     public async Task ASourceThatShrankIsMarked(int before, int after, bool isShrunk)
     {
         await using var fixture = await BackupFixture.CreateAsync();
         await fixture.BackupAsync(Files(before));
         var result = await fixture.BackupAsync(Files(after));
         Assert.Equal((isShrunk, before), (result.SourceShrank, result.ParentFiles));
+    }
+
+    [Fact]
+    public async Task AFewFilesThatGetANewNameEveryTimeAreNoShrunkenSource()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        for (var day = 1; day < 4; day++)
+            Assert.False((await fixture.BackupAsync(new MemorySource().Add($"dump-{day}.sql", Text($"{day}")).Add($"log-{day}.txt", Text($"{day}")))).SourceShrank);
     }
 
     [Fact]
@@ -510,6 +568,31 @@ public class SnapshotBuilderTests
         var result = await fixture.BackupAsync(second);
         Assert.Equal(["keep", "lost", "keep/a", "lost/deep", "lost/deep/b"], await fixture.PathsAsync(result.Snapshot.Id));
         Assert.Contains("„lost“: Der ausgewählte Pfad ist nicht da", Assert.Single(result.Warnings));
+    }
+
+    [Fact]
+    public async Task ASelectionOfWhichNothingIsThereMakesNoVersion()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("other/a", "a");
+        fixture.Write("disk/b", "b");
+        Directory.CreateDirectory(Path.Combine(fixture.Source, "empty", "deep"));
+        async Task<string> FailAsync(params string[] selection)
+        {
+            await using var source = fixture.LocalSource(selection);
+            return (await Assert.ThrowsAsync<SnapshotSourceException>(() => fixture.BackupAsync(source))).Message;
+        }
+        Assert.EndsWith("(gone/deep, away) enthält keine einzige Datei. Es wurde nichts gesichert; bitte die Auswahl prüfen. „away“: Der ausgewählte Pfad ist nicht da.", await FailAsync("gone/deep", "away"));
+        Assert.EndsWith("bitte die Auswahl prüfen.", await FailAsync("empty"));
+
+        // Nor when an earlier version has it: its old content would look like a new backup every night.
+        await using (var source = fixture.LocalSource("disk")) await fixture.BackupAsync(source);
+        Directory.Move(Path.Combine(fixture.Source, "disk"), Path.Combine(fixture.Source, "renamed"));
+        Assert.Contains("„disk“: Der ausgewählte Pfad ist nicht da", await FailAsync("disk"));
+        Assert.Single(await fixture.Repository.VersionsAsync());
+        Directory.Move(Path.Combine(fixture.Source, "renamed"), Path.Combine(fixture.Source, "disk"));
+        await using var again = fixture.LocalSource("disk");
+        Assert.Empty((await fixture.BackupAsync(again)).Warnings);
     }
 
     // ---- Files in motion ----------------------------------------------------------------------------------------------------------

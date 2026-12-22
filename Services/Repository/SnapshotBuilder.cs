@@ -55,8 +55,13 @@ public sealed class SnapshotBuilder(ILogger<SnapshotBuilder> logger)
         }
         // Without the notes of that run the number of files has to do.
         if (completed.Parent.Length == 0 || await session.GetSnapshotAsync(completed.Parent, cancellationToken) is not { } parent) return result;
-        return result with { ParentFiles = parent.Stats.Files, SourceShrank = HasShrunk(parent.Stats.Files - completed.Stats.Files, parent.Stats.Files) };
+        return result with { ParentFiles = parent.Stats.Files, SourceShrank = HasShrunk(parent.Stats.Files - completed.Stats.Files, completed.Stats.Files, parent.Stats.Files) };
     }
 
-    internal static bool HasShrunk(long goneFiles, long parentFiles) => goneFiles >= 20 && goneFiles * 5 >= parentFiles;
+    /// <summary>
+    /// With few files a fifth of them says nothing, so there more than half has to be gone. And what is left has to be less than half: a folder whose few files get a
+    /// new name every night loses all old ones in every run, and has not shrunk.
+    /// </summary>
+    internal static bool HasShrunk(long goneFiles, long files, long parentFiles) =>
+        goneFiles >= 20 && goneFiles * 5 >= parentFiles || goneFiles * 2 > parentFiles && files * 2 < parentFiles;
 }

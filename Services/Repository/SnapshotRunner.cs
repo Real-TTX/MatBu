@@ -55,7 +55,6 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
         {
             Group = order.Group,
             RunId = order.RunId,
-            RunNumber = order.RunNumber,
             Task = order.Task,
             InstanceName = instanceName,
             MatBuVersion = MatBuVersion.Current,
