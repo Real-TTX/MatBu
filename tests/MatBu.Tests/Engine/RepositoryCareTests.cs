@@ -149,11 +149,12 @@ public sealed class RepositoryCareTests
         using var rig = CreateRig();
         var version = await rig.RunSuccessfullyAsync();
         var biz = BizOf(rig);
-        // In no list of MatBu, like the copies in a second repository.
         var file = Path.Combine(rig.Target.Location, "MatBu", "repository", "snapshots", $"20260101T000000Z-{Guid.NewGuid():N}.json");
         await File.WriteAllTextAsync(file, "kaputt");
         RepositoryLogic.TakeOver(biz, 2);
-        Assert.Equal(1, (await SettledAsync(biz)).Record!.DamagedVersions);
+        var damaged = await SettledAsync(biz);
+        Assert.Equal(1, damaged.Record!.DamagedVersions);
+        Assert.Equal(["Dokumente", "Unlesbare Versionen"], damaged.Groups.Select(group => group.Key.Length == 0 ? group.Name : "Dokumente").Order());
         RepositoryLogic.FreeNow(biz, 2);
         Assert.Contains("nicht lesbar", (await SettledAsync(biz)).Record!.Message);
 

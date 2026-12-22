@@ -79,6 +79,8 @@ public static partial class RepositoryLogic
 
     private static string NameOf(AppData data, string group, TransferJob newest)
     {
+        // Their files cannot be read, so nobody knows what they belong to.
+        if (group.Length == 0) return "Unlesbare Versionen";
         if (group.StartsWith("task/", StringComparison.Ordinal))
             return data.Tasks.FirstOrDefault(item => RepositoryRules.GroupOf(item) == group)?.Name ?? $"{newest.TaskName} (Job gelöscht)";
         return group.Split('/') is [_, var access, var type, var id] ? $"{access} · {ProxmoxRuns.LabelOf($"{type}/{id}")}" : group;

@@ -125,7 +125,7 @@ else if (view.Groups.Count > 0)
                     @foreach (var group in view.Groups)
                     {
                         <tr>
-                            <td class="mat-table__primary" data-label="Job oder Gast"><div class="mat-table__name matbu-name"><span><a asp-page="/Objects/Repository" asp-route-id="@Model.Id" asp-route-group="@group.Key" asp-fragment="versions">@group.Name</a>@if (!group.HasRule) { <small>Wird nicht automatisch gelöscht</small> }</span></div></td>
+                            <td class="mat-table__primary" data-label="Job oder Gast"><div class="mat-table__name matbu-name"><span>@if (group.Key.Length == 0) { @group.Name } else { <a asp-page="/Objects/Repository" asp-route-id="@Model.Id" asp-route-group="@group.Key" asp-fragment="versions">@group.Name</a> }@if (!group.HasRule) { <small>Wird nicht automatisch gelöscht</small> }</span></div></td>
                             <td data-label="Versionen" class="mat-num">@group.Versions.Count</td>
                             <td data-label="Neueste" class="mat-mono">@When(group.Newest.CreateDate)</td>
                             <td data-label="Größe" class="mat-num mat-mono mat-hide-sm">@RunFormat.Bytes(group.Newest.Bytes)</td>
