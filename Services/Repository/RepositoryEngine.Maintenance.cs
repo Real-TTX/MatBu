@@ -179,14 +179,11 @@ public sealed partial class RepositoryEngine
             {
                 // Someone may have heard "present" since the list was made; from here on the answer is "missing".
                 if (now && _sessions.Any(session => session.Request.Purpose == SessionPurpose.Backup)) break;
-                unused = [.. group.Where(pack => pack.TouchedDay < unusedSince)];
+                unused = [.. group.Where(pack => IsUnused(pack, unusedSince))];
                 _index.RemovePacks([.. unused.Select(pack => pack.No)]);
             }
             foreach (var pack in unused.Where(pack => pack.State != PackState.Missing))
-            {
-                await RemovePackFileAsync(pack, now, cancellationToken);
-                bytes += pack.Size;
-            }
+                if (await RemovePackFileAsync(pack, now, cancellationToken)) bytes += pack.Size;
             count += unused.Length;
         }
         if (count > 0) _index.PruneChunks();
@@ -195,8 +192,21 @@ public sealed partial class RepositoryEngine
         return (count, bytes);
     }
 
-    private Task RemovePackFileAsync(PackInfo pack, bool now, CancellationToken cancellationToken) => RetryAsync(
-        () => now ? _storage.DeleteFileAsync(pack.Path, cancellationToken) : _storage.MoveAsync(pack.Path, TrashPath($"{pack.Id}.pack"), cancellationToken), cancellationToken);
+    /// <summary>Under <c>_gate</c>. Asks the index again: a damaged pack that was written anew since the list was made has a new entry under the same number.</summary>
+    private bool IsUnused(PackInfo pack, int unusedSince) => _index.FindPack(pack.No) is { } current && current.TouchedDay < unusedSince;
+
+    /// <summary>Removes the file of a pack the index has forgotten; false when the same pack was written again meanwhile.</summary>
+    private async Task<bool> RemovePackFileAsync(PackInfo pack, bool now, CancellationToken cancellationToken)
+    {
+        var isRemoved = false;
+        await WithPackFileAsync(pack.Id, async () =>
+        {
+            if (_index.FindPack(pack.Id) is not null) return;
+            await RetryAsync(() => now ? _storage.DeleteFileAsync(pack.Path, cancellationToken) : _storage.MoveAsync(pack.Path, TrashPath($"{pack.Id}.pack"), cancellationToken), cancellationToken);
+            isRemoved = true;
+        }, cancellationToken);
+        return isRemoved;
+    }
 
     private async Task<long> EmptyTrashAsync(bool now, CancellationToken cancellationToken)
     {
@@ -308,7 +318,7 @@ public sealed partial class RepositoryEngine
         {
             if (builder.Count == 0) return;
             var (content, id, length) = builder.Finish();
-            await StorePackAsync(content, id, length, cancellationToken);
+            await StorePackAsync(content, id, length, stored: null, cancellationToken);
             written.Add((id, builder.Kind, length, builder.Entries));
             builder = new PackBuilder(unit[0].Kind);
         }
@@ -341,12 +351,11 @@ public sealed partial class RepositoryEngine
         lock (_gate)
         {
             // A pack someone has relied on meanwhile keeps its place with all of its blocks; the copy of the needed ones does no harm.
-            old = [.. unit.Where(pack => pack.TouchedDay < unusedSince)];
+            old = [.. unit.Where(pack => IsUnused(pack, unusedSince))];
             _index.ReplacePacks(written, [.. old.Select(pack => pack.No)], Now);
         }
-        foreach (var pack in old)
-            // The same blocks in the same order give the same file: then there is nothing to remove.
-            if (written.All(item => item.Id != pack.Id)) await RemovePackFileAsync(pack, now, cancellationToken);
+        // The same blocks in the same order give the same file: then the index still knows it, and there is nothing to remove.
+        foreach (var pack in old) await RemovePackFileAsync(pack, now, cancellationToken);
         return old.Sum(pack => pack.Size) - written.Sum(pack => pack.Size);
     }
 

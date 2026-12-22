@@ -50,6 +50,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private readonly SemaphoreSlim _writerSlots = new(PacksInWork, PacksInWork);
     private readonly Dictionary<ChunkKind, PackBuilder> _open = [];
     private readonly Dictionary<PackBuilder, Task> _writing = [];
+    /// <summary>The packs whose files are being written or removed right now.</summary>
+    private readonly Dictionary<ChunkId, Task> _packFiles = [];
     private readonly HashSet<Session> _sessions = [];
     private readonly CancellationTokenSource _closing = new();
     private readonly string _startId = Guid.NewGuid().ToString("N");
@@ -285,8 +287,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             try
             {
                 var (content, id, length) = pack.Finish();
-                await StorePackAsync(content, id, length, _closing.Token);
-                _index.AddPack(id, pack.Kind, length, pack.Entries, Now);
+                await StorePackAsync(content, id, length, () => _index.AddPack(id, pack.Kind, length, pack.Entries, Now), _closing.Token);
             }
             finally { _writerSlots.Release(); }
             lock (_gate) _writing.Remove(pack);
@@ -302,10 +303,34 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         }
     }
 
-    private async Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, CancellationToken cancellationToken)
+    private Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, Action? stored, CancellationToken cancellationToken) => WithPackFileAsync(id, async () =>
     {
         await EnsureSpaceAsync(length, cancellationToken);
         await RetryAsync(() => _storage.WriteAsync(PackInfo.PathOf(id), content, id, TrashPath($"{id}.damaged"), cancellationToken), cancellationToken);
+        stored?.Invoke();
+    }, cancellationToken);
+
+    /// <summary>
+    /// One at a time for the file of a pack. It is named after its content: the same blocks, sent again while cleanup removes the old pack, make a file with the same
+    /// name, and what is removed then must not be the new one.
+    /// </summary>
+    private async Task WithPackFileAsync(ChunkId id, Func<Task> action, CancellationToken cancellationToken)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        while (true)
+        {
+            Task? other;
+            lock (_gate)
+                if (!_packFiles.TryGetValue(id, out other)) _packFiles.Add(id, done.Task);
+            if (other is null) break;
+            await other.WaitAsync(cancellationToken);
+        }
+        try { await action(); }
+        finally
+        {
+            lock (_gate) _packFiles.Remove(id);
+            done.SetResult();
+        }
     }
 
     /// <summary>The session's blocks are at the target, or the session has failed.</summary>
