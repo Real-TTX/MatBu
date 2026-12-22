@@ -1,8 +1,13 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using SMBLibrary;
 using SMBLibrary.Client;
+
+// The tests put connections of their own into the pool: ones that break at a chosen step, and a share in memory.
+[assembly: InternalsVisibleTo("MatBu.Tests")]
 
 namespace MatBu.Services;
 
@@ -20,19 +25,25 @@ internal readonly record struct SmbSessionKey(string Server, string ShareName, s
 /// <summary>One signed-in connection to a share. SMBLibrary's client is not made for parallel use, so whoever rents a session has it alone.</summary>
 internal sealed class SmbSession : IDisposable
 {
-    private readonly SMB2Client _client;
+    private readonly Func<bool> _isConnected;
+    private readonly Action _signOut;
+    private readonly Action _disconnect;
     private long _returnedAt = Stopwatch.GetTimestamp();
 
-    private SmbSession(SmbSessionKey key, SMB2Client client, ISMBFileStore store)
+    private SmbSession(SmbSessionKey key, SMB2Client client, ISMBFileStore store) : this(key, store, () => client.IsConnected, () => client.Logoff(), client.Disconnect) { }
+
+    internal SmbSession(SmbSessionKey key, ISMBFileStore store, Func<bool> isConnected, Action signOut, Action disconnect)
     {
         Key = key;
-        _client = client;
         Store = store;
+        _isConnected = isConnected;
+        _signOut = signOut;
+        _disconnect = disconnect;
     }
 
     public SmbSessionKey Key { get; }
     public ISMBFileStore Store { get; }
-    public bool IsConnected => _client.IsConnected;
+    public bool IsConnected => _isConnected();
     public TimeSpan Idle => Stopwatch.GetElapsedTime(_returnedAt);
     public void MarkReturned() => _returnedAt = Stopwatch.GetTimestamp();
 
@@ -83,14 +94,14 @@ internal sealed class SmbSession : IDisposable
     public void Dispose()
     {
         try { Store.Disconnect(); } catch { }
-        try { _client.Logoff(); } catch { }
+        try { _signOut(); } catch { }
         Abandon();
     }
 
     /// <summary>Closes a connection that no longer answers, without the sign-out that would only wait for the next timeout.</summary>
     public void Abandon()
     {
-        try { _client.Disconnect(); } catch { }
+        try { _disconnect(); } catch { }
     }
 }
 
@@ -109,7 +120,8 @@ internal static class SmbStatus
 }
 
 /// <summary>
-/// Keeps a connection for a few seconds after an operation, so a backup of thousands of small files does not sign in for every single step.
+/// Keeps a connection for a few seconds after an operation, so a backup of thousands of small files does not sign in for every single step. Counts per
+/// share how often a connection broke: a server that restarted may have another state than before.
 /// </summary>
 internal sealed class SmbSessionPool : IDisposable
 {
@@ -117,8 +129,12 @@ internal sealed class SmbSessionPool : IDisposable
     private static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(5);
     private readonly object _gate = new();
     private readonly List<SmbSession> _idle = [];
+    private readonly ConcurrentDictionary<(string Server, string ShareName), long> _losses = new();
     private readonly Timer _sweep;
     private bool _disposed;
+
+    /// <summary>How a connection is made; replaced only by tests.</summary>
+    internal Func<SmbSessionKey, SmbSession> Open { get; set; } = SmbSession.Open;
 
     public SmbSessionPool() => _sweep = new Timer(_ => Sweep(), null, Timeout.Infinite, Timeout.Infinite);
 
@@ -136,8 +152,35 @@ internal sealed class SmbSessionPool : IDisposable
                 stale = session;
             }
         }
-        stale?.Abandon();
-        return SmbSession.Open(key);
+        if (stale is not null)
+        {
+            CountIfBroken(stale);
+            stale.Abandon();
+        }
+        try { return Open(key); }
+        catch
+        {
+            CountLoss(key);
+            throw;
+        }
+    }
+
+    /// <summary>Takes back a connection on which an operation failed; it is not used again.</summary>
+    public void Discard(SmbSession session)
+    {
+        CountLoss(session.Key);
+        session.Abandon();
+    }
+
+    /// <summary>How many connections to this share broke, or could not be made, since the start. One that was closed because nobody needed it does not count.</summary>
+    public long LossesOf(string server, string shareName) => _losses.GetValueOrDefault((server.ToLowerInvariant(), shareName.ToLowerInvariant()));
+
+    private void CountLoss(SmbSessionKey key) => _losses.AddOrUpdate((key.Server.ToLowerInvariant(), key.ShareName.ToLowerInvariant()), 1, (_, count) => count + 1);
+
+    /// <summary>A connection that broke while nobody used it: the server or the line went away.</summary>
+    private void CountIfBroken(SmbSession session)
+    {
+        if (!session.IsConnected) CountLoss(session.Key);
     }
 
     public void Return(SmbSession session)
@@ -165,7 +208,11 @@ internal sealed class SmbSessionPool : IDisposable
             _idle.RemoveAll(expired.Contains);
             if (_idle.Count > 0) _sweep.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
         }
-        foreach (var session in expired) session.Dispose();
+        foreach (var session in expired)
+        {
+            CountIfBroken(session);
+            session.Dispose();
+        }
     }
 
     public void Dispose()
