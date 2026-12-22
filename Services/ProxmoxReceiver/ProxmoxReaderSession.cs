@@ -45,7 +45,7 @@ internal sealed class ProxmoxReaderSession(ReceiverContext context, IRepositoryS
             if (!_allowed.Contains(id)) throw new ReceiverException($"Der Block {id} gehört zu keinem Archiv, das in dieser Sitzung geöffnet wurde.");
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(Work, request.Aborted);
         // A quarter for all readers together: a restore must not take the memory away from guests that are being backed up.
-        using var memory = await Context.Memory.AcquireAsync(this, MemoryOwner, ProxmoxIndex.FixedBlockLength, Context.Options.MemoryLimit / 4, ended.Token);
+        using var memory = await AcquireMemoryAsync(MemoryOwner, ProxmoxIndex.FixedBlockLength, Context.Options.MemoryLimit / 4, ended.Token);
         var chunk = (await Repository.ReadAsync([id], ended.Token)).FirstOrDefault();
         if (chunk is null || chunk.Id != id) throw new RepositoryException("Das Repository hat einen anderen Block geliefert als verlangt.");
         try { ProxmoxBlob.Check(chunk); }

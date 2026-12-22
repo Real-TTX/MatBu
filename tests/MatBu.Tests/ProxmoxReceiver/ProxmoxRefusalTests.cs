@@ -330,12 +330,41 @@ public sealed class ProxmoxRefusalTests
     }
 
     [Fact]
+    public async Task A_client_that_dies_in_the_middle_of_its_blocks_does_not_take_the_others_with_it()
+    {
+        await using var fixture = await ReceiverFixture.CreateAsync(options => options with { StallTimeout = TimeSpan.FromMilliseconds(300), ReceiveTimeout = TimeSpan.FromMilliseconds(1500), MemoryLimit = 32 * MiB });
+        await using var dead = await fixture.BackupAsync("666");
+        var writer = await dead.CreateFixedAsync("disk.fidx", 100 * Block);
+        // Everything it can get: the four blocks at the start, those with memory, and some that wait for it.
+        var never = new TaskCompletionSource();
+        var sending = Enumerable.Range(0, 12).Select(index => Record.ExceptionAsync(() => dead.SendSlowlyAsync(writer, RepositoryFixture.Random(Block, index), never.Task))).ToArray();
+        await Task.Delay(100);
+        await fixture.SaveDiskAsync(RepositoryFixture.Random(10 * Block, 50));
+        var reports = new[] { await fixture.NextReportAsync(), await fixture.NextReportAsync() }.ToDictionary(report => report.Guest);
+        Assert.NotNull(reports["vm/100"].Snapshot);
+        // Its own fault and not that of the target.
+        Assert.Equal("Der Proxmox-Host hat mitten in einem Block aufgehört zu senden.", reports["vm/666"].Error);
+        never.SetResult();
+        await Task.WhenAll(sending);
+    }
+
+    [Fact]
+    public async Task A_slow_line_is_no_target_that_hangs()
+    {
+        await using var fixture = await ReceiverFixture.CreateAsync(options => options with { StallTimeout = TimeSpan.FromMilliseconds(200), MemoryLimit = 16 * MiB });
+        await using var client = await fixture.BackupAsync();
+        var writer = await client.CreateFixedAsync("disk.fidx", 100 * Block);
+        await Task.WhenAll(Enumerable.Range(0, 10).Select(index => client.SendSlowlyAsync(writer, RepositoryFixture.Random(Block, index), Task.Delay(700))));
+    }
+
+    [Fact]
     public async Task A_guest_that_writes_nothing_is_no_target_that_hangs()
     {
         await using var fixture = await ReceiverFixture.CreateAsync(options => options with { StallTimeout = TimeSpan.FromMilliseconds(100) });
         await using var client = await fixture.BackupAsync();
         await client.SendFileAsync("a.conf.blob", Small);
-        await Task.Delay(400);
+        // Longer than the web server needs to look after its connections (once a second): with a wrong limit it would close one on which nothing happens.
+        await Task.Delay(2500);
         await client.FinishAsync();
         Assert.Single(await fixture.Repository.VersionsAsync());
     }

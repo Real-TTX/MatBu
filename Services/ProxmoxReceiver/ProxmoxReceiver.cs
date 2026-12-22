@@ -153,7 +153,8 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
             limits.MinRequestBodyDataRate = null;
             limits.MinResponseDataRate = null;
             // A mounted backup may lie still for days. Dead connections are found by the questions below, and outside every connection has to say soon what it wants.
-            limits.KeepAliveTimeout = Timeout.InfiniteTimeSpan;
+            // Not "infinite": with that Kestrel's own calculation overflows, and it closes every connection on which nothing happens for a second.
+            limits.KeepAliveTimeout = TimeSpan.FromDays(365);
             // A Proxmox host that lost its power never says goodbye; without the question its session would block the guest until MatBu restarts.
             limits.Http2.KeepAlivePingDelay = TimeSpan.FromSeconds(30);
             limits.Http2.KeepAlivePingTimeout = TimeSpan.FromSeconds(60);
@@ -218,8 +219,10 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
         catch (Exception exception)
         {
             var (status, message) = Describe(exception, session);
-            if (session is not null && http.Request.Path != "/previous") session.NoteError(message);
-            if (status >= 500) _context.Logger.LogWarning(exception, "Proxmox receiver: {Method} {Path} failed", http.Request.Method, http.Request.Path);
+            // That there is no last version is an ordinary answer.
+            var isConsequence = session is not null && http.Request.Path != "/previous" && !session.NoteError(message);
+            if (isConsequence) _context.Logger.LogDebug(exception, "Proxmox receiver: {Method} {Path} ended as well", http.Request.Method, http.Request.Path);
+            else if (status >= 500) _context.Logger.LogWarning(exception, "Proxmox receiver: {Method} {Path} failed", http.Request.Method, http.Request.Path);
             else _context.Logger.LogInformation("Proxmox receiver: {Method} {Path} refused: {Message}", http.Request.Method, http.Request.Path, message);
             // What has begun cannot turn into an error any more; cut off, it is at least not taken for complete.
             if (http.Response.HasStarted) http.Abort();

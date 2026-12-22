@@ -154,10 +154,10 @@ public sealed class MemoryBudgetTests
     {
         var budget = new MemoryBudget(10);
         object first = new(), second = new();
-        var held = await budget.AcquireAsync(first, "a", 10, 10, default);
-        var a1 = budget.AcquireAsync(first, "a", 10, 10, default);
-        var a2 = budget.AcquireAsync(first, "a", 10, 10, default);
-        var b1 = budget.AcquireAsync(second, "a", 10, 10, default);
+        var held = await budget.AcquireAsync(first, "a", 10, 10, 10, default);
+        var a1 = budget.AcquireAsync(first, "a", 10, 10, 10, default);
+        var a2 = budget.AcquireAsync(first, "a", 10, 10, 10, default);
+        var b1 = budget.AcquireAsync(second, "a", 10, 10, 10, default);
         Assert.Equal(10, budget.Used);
         held.Dispose();
         held.Dispose();
@@ -176,23 +176,37 @@ public sealed class MemoryBudgetTests
     public async Task One_repository_that_hangs_leaves_room_for_the_others()
     {
         var budget = new MemoryBudget(10);
-        await budget.AcquireAsync(new object(), "hangs", 5, 5, default);
-        var waiting = budget.AcquireAsync(new object(), "hangs", 5, 5, default);
+        await budget.AcquireAsync(new object(), "hangs", 5, 5, 5, default);
+        var waiting = budget.AcquireAsync(new object(), "hangs", 5, 5, 5, default);
         Assert.False(waiting.IsCompleted);
-        (await budget.AcquireAsync(new object(), "works", 5, 5, default).WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        (await budget.AcquireAsync(new object(), "works", 5, 5, 5, default).WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
         // Larger than its share: it gets through, alone.
-        (await budget.AcquireAsync(new object(), "works", 100, 5, default).WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        (await budget.AcquireAsync(new object(), "works", 100, 5, 5, default).WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
         Assert.False(waiting.IsCompleted);
+    }
+
+    [Fact]
+    public async Task One_session_that_hangs_leaves_room_for_the_others_of_its_repository()
+    {
+        var budget = new MemoryBudget(16);
+        var dead = new object();
+        await budget.AcquireAsync(dead, "a", 6, 6, 8, default);
+        var more = budget.AcquireAsync(dead, "a", 1, 6, 8, default);
+        Assert.False(more.IsCompleted);
+        var other = await budget.AcquireAsync(new object(), "a", 2, 6, 8, default).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(8, budget.Used);
+        other.Dispose();
+        Assert.False(more.IsCompleted);
     }
 
     [Fact]
     public async Task Who_gives_up_waiting_blocks_nobody()
     {
         var budget = new MemoryBudget(10);
-        var held = await budget.AcquireAsync(new object(), "a", 6, 10, default);
+        var held = await budget.AcquireAsync(new object(), "a", 6, 10, 10, default);
         using var cancel = new CancellationTokenSource();
-        var large = budget.AcquireAsync(new object(), "a", 10, 10, cancel.Token);
-        var small = budget.AcquireAsync(new object(), "a", 4, 10, default);
+        var large = budget.AcquireAsync(new object(), "a", 10, 10, 10, cancel.Token);
+        var small = budget.AcquireAsync(new object(), "a", 4, 10, 10, default);
         Assert.False(small.IsCompleted);
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => large);
