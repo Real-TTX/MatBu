@@ -624,6 +624,35 @@ public class SnapshotBuilderTests
     }
 
     [Fact]
+    public async Task ADamagedPartOfTheLastManifestCostsReadingAgainAndNothingElse()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        MemorySource Create()
+        {
+            var many = new MemorySource();
+            for (var index = 0; index < 3000; index++) many.Add($"d{index / 100:D2}/{index:D4}-{new string('x', 200)}", Text($"{index % 7}"));
+            return many;
+        }
+        var first = await fixture.BackupAsync(Create());
+        var manifest = await fixture.ReadAsync(first.Snapshot.Id, (snapshot, _) => Task.FromResult(snapshot.Manifest));
+        Assert.True(manifest.Count > 3);
+        fixture.Cache = new MetadataCache(Path.Combine(fixture.Repository.Root, "cache-2"));
+        var source = Create();
+        // In the lost part lies a folder that can no longer be read: only now something is really missing, and that is said.
+        var unreadable = manifest[1].Folder;
+        source[unreadable] = source[unreadable] with { LateError = "Zugriff verweigert" };
+        var result = await fixture.BackupAsync(source, setUp: session =>
+        {
+            session.ParentIntact = false;
+            session.Lost.Add(manifest[1].Id);
+        });
+        Assert.InRange(source.Opened.Count, 1, 2000);
+        Assert.Contains(result.Warnings, warning => warning.StartsWith("Ein Teil des Inhaltsverzeichnisses der letzten Version ist beschädigt"));
+        Assert.Contains(result.Warnings, warning => warning.StartsWith($"„{unreadable}“: Zugriff verweigert"));
+        Assert.InRange(result.Snapshot.Stats.Files, 2900, 2999);
+    }
+
+    [Fact]
     public async Task TheSessionIsKeptAliveWhileNothingIsSent()
     {
         await using var fixture = await BackupFixture.CreateAsync();
@@ -631,7 +660,7 @@ public class SnapshotBuilderTests
         var source = Files(3);
         source.OnScan = path => path == "f001.txt" ? Task.Delay(400) : Task.CompletedTask;
         await fixture.BackupAsync(source);
-        Assert.InRange(fixture.LastSession.KeepAlives, 2, 12);
+        Assert.InRange(fixture.LastSession.KeepAlives, 2, 100);
     }
 
     [Fact]

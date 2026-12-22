@@ -10,9 +10,19 @@ public sealed class TarRestoreTarget(Stream output) : IRestoreTarget
 {
     private const int FetchedBefore = 16 * 1024 * 1024;
     private const int BatchCount = 32;
+    private const int OwnerAccess = 0x1C0;
     private readonly TarItemWriter _tar = new(output);
+    private FolderList? _folders;
 
-    public Task WriteFolderAsync(ManifestEntry entry, CancellationToken cancellationToken) => WriteHeaderAsync(entry, TarItem.Folder, cancellationToken);
+    /// <summary>
+    /// Folders come twice: here, so nothing lies in a folder that is more open than it should be, and once more at the end. The content of a folder does not follow
+    /// it directly, and GNU tar sets rights and time as soon as something else comes: what follows later would change the time, or could not be written at all.
+    /// </summary>
+    public async Task WriteFolderAsync(ManifestEntry entry, CancellationToken cancellationToken)
+    {
+        await WriteHeaderAsync(entry with { Mode = entry.Mode | OwnerAccess }, TarItem.Folder, cancellationToken);
+        (_folders ??= new FolderList()).Add(entry);
+    }
 
     public Task WriteLinkAsync(ManifestEntry entry, CancellationToken cancellationToken) => WriteHeaderAsync(entry, entry.Type switch
     {
@@ -120,8 +130,15 @@ public sealed class TarRestoreTarget(Stream output) : IRestoreTarget
         catch (Exception ex) when (ex is IOException or ObjectDisposedException) { throw new RestoreTargetException($"Das Archiv konnte nicht geschrieben werden: {FileErrors.Explain(ex)}.", ex); }
     }
 
-    /// <summary>The folders bring their times with them; whoever unpacks the archive sets them last.</summary>
-    public Task FinishAsync(CancellationToken cancellationToken) => GuardAsync(() => _tar.FinishAsync(cancellationToken));
+    public async Task FinishAsync(CancellationToken cancellationToken)
+    {
+        foreach (var entry in _folders?.Backwards() ?? []) await WriteHeaderAsync(entry, TarItem.Folder, cancellationToken);
+        await GuardAsync(() => _tar.FinishAsync(cancellationToken));
+    }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync()
+    {
+        _folders?.Dispose();
+        return ValueTask.CompletedTask;
+    }
 }

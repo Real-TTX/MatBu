@@ -163,6 +163,7 @@ public static class LinuxFile
     }
 
     public static void SetAttribute(string path, string name, byte[] value) => Check(path, WriteAttribute(path, name, value, value.Length, 0));
+    public static void RemoveAttribute(string path, string name) => Check(path, DeleteAttribute(path, name));
     /// <summary>Null = stays as it is.</summary>
     public static void SetOwner(string path, long? user, long? group) => Check(path, ChangeOwner(path, user is { } id ? (uint)id : uint.MaxValue, group is { } other ? (uint)other : uint.MaxValue));
     /// <summary>Follows symbolic links (they have no rights of their own): only for files and folders.</summary>
@@ -221,6 +222,9 @@ public static class LinuxFile
 
     [DllImport("libc", EntryPoint = "lsetxattr", SetLastError = true)]
     private static extern int WriteAttribute([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nint size, int flags);
+
+    [DllImport("libc", EntryPoint = "lremovexattr", SetLastError = true)]
+    private static extern int DeleteAttribute([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
     [DllImport("libc", EntryPoint = "lchown", SetLastError = true)]
     private static extern int ChangeOwner([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint user, uint group);

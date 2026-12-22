@@ -260,12 +260,19 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             var target = entry.Link ?? "";
             // Both names are kept together: the link stays one.
             if (IsKept(ManifestOrder.Split(target).Folder)) return entry;
-            var file = await _reader.FindAsync(Parent!.Manifest, target, _cancellationToken);
+            var file = await FindInParentAsync(target);
             if (file is not { Type: EntryType.File }) return entry with { Type = EntryType.File, Link = null, Warning = EntryWarnings.WithoutContent("Die letzte Version ist beschädigt") };
             entry = file with { Folder = entry.Folder, Name = entry.Name };
             known = known with { Entry = entry, IsComplete = known.IsComplete && await IsThereAsync(entry) };
         }
         return known.IsComplete ? entry : entry with { Content = [], Lists = [], Warning = EntryWarnings.WithoutContent("Die letzte Version ist beschädigt") };
+    }
+
+    private async Task<ManifestEntry?> FindInParentAsync(string path)
+    {
+        try { return Parent is { } parent ? await _reader.FindAsync(parent.Manifest, path, _cancellationToken) : null; }
+        // This part of the manifest is lost; that is said when the run gets there.
+        catch (RepositoryDamagedException) { return null; }
     }
 
     private async Task<bool> IsThereAsync(ManifestEntry entry)
@@ -278,7 +285,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
 
     private async Task KeepFolderAsync(string path, string error)
     {
-        var isKnown = Parent is { } parent && await _reader.FindAsync(parent.Manifest, path, _cancellationToken) is { Type: EntryType.Folder };
+        var isKnown = await FindInParentAsync(path) is { Type: EntryType.Folder };
         _keptFolders.Add(path);
         Warn(path, isKnown ? EntryWarnings.Kept(error) : EntryWarnings.WithoutContent(error));
     }

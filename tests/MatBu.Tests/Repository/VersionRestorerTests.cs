@@ -234,7 +234,7 @@ public class VersionRestorerTests
         if (OperatingSystem.IsLinux()) Assert.Equal(2u, LinuxFile.GetStatus(Path.Combine(fixture.Restored, "d/c"))!.Value.LinkCount);
 
         var items = await ReadTarAsync(fixture, version.Snapshot.Id, ["d"]);
-        Assert.Equal([("d/", TarItem.Folder, ""), ("d/b", TarItem.File, ""), ("d/c", TarItem.HardLink, "d/b")], items.Select(item => (item.Item.Name, item.Item.Type, item.Item.Link)));
+        Assert.Equal([("d/", TarItem.Folder, ""), ("d/b", TarItem.File, ""), ("d/c", TarItem.HardLink, "d/b"), ("d/", TarItem.Folder, "")], items.Select(item => (item.Item.Name, item.Item.Type, item.Item.Link)));
     }
 
     // ---- Hostile and damaged versions ---------------------------------------------------------------------------------------------
@@ -329,7 +329,7 @@ public class VersionRestorerTests
         report = await fixture.RestoreAsync(version.Snapshot.Id, new TarRestoreTarget(tar), setUp: SetUp);
         Assert.Equal(3, report.ErrorCount);
         var items = await ReadAllAsync(tar);
-        Assert.Equal(["a", "long", "z/", "z/after"], items.Select(item => item.Item.Name));
+        Assert.Equal(["a", "long", "z/", "z/after", "z/"], items.Select(item => item.Item.Name));
         Assert.Equal(size, items[1].Content.Length);
         var expected = NoiseStream.Bytes(size, 1);
         Assert.Equal(expected[..1_000_000], items[1].Content[..1_000_000]);
@@ -378,6 +378,77 @@ public class VersionRestorerTests
             await using var target = new FailingTarget(new LocalRestoreTarget(fixture.Restored), 10, () => new RepositorySessionLostException("Sitzung verloren"));
             return await new VersionRestorer(Microsoft.Extensions.Logging.Abstractions.NullLogger<VersionRestorer>.Instance).RunAsync(snapshot, reader, [], target, null, CancellationToken.None);
         }));
+    }
+
+    [Fact]
+    public async Task ALostSessionEndsTheRestoreAlsoWhileSeveralFilesAreWritten()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var source = new MemorySource();
+        for (var index = 0; index < 50; index++) source.Add($"{index:D2}", Text($"content {index}"));
+        var version = await fixture.BackupAsync(source);
+        await Assert.ThrowsAsync<RepositorySessionLostException>(() => fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored),
+            setUp: session => session.BeforeRead = count => { if (count > 20) throw new RepositorySessionLostException("Sitzung verloren"); }));
+        // What is there is complete.
+        var files = Directory.GetFiles(fixture.Restored);
+        Assert.InRange(files.Length, 10, 25);
+        Assert.All(files, file => Assert.Equal($"content {int.Parse(Path.GetFileName(file))}", File.ReadAllText(file)));
+
+        var report = await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored));
+        Assert.Equal((50, files.Length, 0), (report.Files, report.UnchangedFiles, report.ErrorCount));
+    }
+
+    [Fact]
+    public async Task WhatTheTargetCannotTakeIsSaidOnce()
+    {
+        // Root may do all of this.
+        if (!OperatingSystem.IsLinux() || Environment.UserName == "root") return;
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.CommitAsync(
+            (Entry("device", EntryType.Device) with { Mode = 0x21B6, Device = 1L << 32 | 3 }, null),
+            (Entry("dir", EntryType.Folder) with { Mode = 0x1ED, UserId = 54321, GroupId = 54321 }, null),
+            (Entry("one") with { Mode = 0x9ED, UserId = 54321, GroupId = 54321 }, Text("1")),
+            (Entry("two") with { Mode = 0x1A4, UserId = 54321, GroupId = 54321, ExtendedAttributes = new Dictionary<string, byte[]> { ["user.ok"] = [1], ["trusted.no"] = [2] } }, Text("2")));
+        var report = await fixture.RestoreAsync(version.Id, new LocalRestoreTarget(fixture.Restored));
+        Assert.Equal((2, 1, 1), (report.Files, report.Folders, report.ErrorCount));
+        Assert.Equal(3, report.Errors.Count);
+        Assert.Equal("„device“: Zugriff verweigert", report.Errors[0]);
+        Assert.Single(report.Errors, error => error.StartsWith("Hinweis: Besitzer"));
+        Assert.Single(report.Errors, error => error.StartsWith("Hinweis: Einzelne erweiterte Attribute"));
+        // Now it belongs to someone else: it must not run with his rights.
+        Assert.Equal(0x1ED, LinuxFile.GetStatus(Path.Combine(fixture.Restored, "one"))!.Value.Permissions);
+        Assert.Equal([1], LinuxFile.GetAttributes(Path.Combine(fixture.Restored, "two"))!["user.ok"]);
+    }
+
+    private static byte[] AccessList(params (ushort Tag, ushort Rights, uint Id)[] entries) =>
+        [2, 0, 0, 0, .. entries.SelectMany(entry => (byte[])[.. BitConverter.GetBytes(entry.Tag), .. BitConverter.GetBytes(entry.Rights), .. BitConverter.GetBytes(entry.Id)])];
+
+    [Fact]
+    public async Task AccessListsComeBackAndForeignOnesAreNotInherited()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const uint none = uint.MaxValue;
+        // user::rw-, user:4711:r--, group::r--, mask::r--, other::---
+        var list = AccessList((1, 6, none), (2, 4, 4711), (4, 4, none), (0x10, 4, none), (0x20, 0, none));
+        await using var fixture = await BackupFixture.CreateAsync();
+        LinuxFile.SetAttribute(fixture.Write("dir/with", "w"), "system.posix_acl_access", list);
+        LinuxFile.SetPermissions(fixture.Write("dir/without", "o"), 0x180);
+        var version = await fixture.BackupAsync();
+        // The folder it is restored to passes a list on to everything new in it.
+        Directory.CreateDirectory(Path.Combine(fixture.Restored, "dir"));
+        LinuxFile.SetAttribute(Path.Combine(fixture.Restored, "dir"), "system.posix_acl_default", AccessList((1, 7, none), (2, 7, 4712), (4, 5, none), (0x10, 7, none), (0x20, 5, none)));
+        Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored))).Errors);
+        Assert.Equal(Describe(fixture.Source), Describe(fixture.Restored));
+        Assert.Equal(list, LinuxFile.GetAttributes(Path.Combine(fixture.Restored, "dir/with"))!["system.posix_acl_access"]);
+        Assert.Null(LinuxFile.GetAttributes(Path.Combine(fixture.Restored, "dir/without")));
+    }
+
+    [Fact]
+    public void AFullDiskIsRecognized()
+    {
+        Assert.True(FileErrors.IsFull(new IOException("x", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : LinuxFile.NoSpace)));
+        Assert.False(FileErrors.IsFull(new IOException("x")));
+        Assert.Equal("kein Platz mehr", FileErrors.Explain(new IOException("x", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : LinuxFile.QuotaExceeded)));
     }
 
     private sealed class FailingTarget(IRestoreTarget inner, int from, Func<Exception> error) : IRestoreTarget
@@ -442,7 +513,7 @@ public class VersionRestorerTests
                 if (entry.Name == longName) Assert.Equal((18_000_000, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead), (entry.Length, entry.Mode));
                 if (entry.Name == "null") Assert.Equal((1, 3), (((PosixTarEntry)entry).DeviceMajor, ((PosixTarEntry)entry).DeviceMinor));
             }
-        Assert.Equal([("empty", TarEntryType.RegularFile), ("link", TarEntryType.SymbolicLink), ("null", TarEntryType.CharacterDevice), ("ordner/", TarEntryType.Directory), ("pipe", TarEntryType.Fifo), ("second", TarEntryType.HardLink), (longName, TarEntryType.RegularFile)], names);
+        Assert.Equal([("empty", TarEntryType.RegularFile), ("link", TarEntryType.SymbolicLink), ("null", TarEntryType.CharacterDevice), ("ordner/", TarEntryType.Directory), ("pipe", TarEntryType.Fifo), ("second", TarEntryType.HardLink), (longName, TarEntryType.RegularFile), ("ordner/", TarEntryType.Directory)], names);
         Assert.Equal(0, tar.Length % 512);
 
         tar.Position = 0;
@@ -457,6 +528,39 @@ public class VersionRestorerTests
         Assert.Equal(0x21B6, right[2].Mode);
         Assert.Equal(binary, right[^1].ExtendedAttributes!["user.binary"]);
         Assert.Equal(left[^1].Content, right[^1].Content);
+    }
+
+    private static async Task RunTarAsync(params string[] arguments)
+    {
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("tar", arguments) { RedirectStandardError = true })!;
+        var errors = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, errors);
+    }
+
+    [Theory]
+    [InlineData("gnu")]
+    [InlineData("pax")]
+    public async Task AFileWithHolesInAnArchiveIsAWarningAndNotGarbage(string format)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("a", "a");
+        fixture.Write("z", "z");
+        // Real holes: tar only looks for them when the file needs less space than it is long.
+        using (var sparse = File.OpenHandle(Path.Combine(fixture.Source, "sparse"), FileMode.CreateNew, FileAccess.Write))
+        {
+            RandomAccess.SetLength(sparse, 4_000_000);
+            for (var place = 0; place < 4_000_000; place += 100_000) RandomAccess.Write(sparse, [1], place);
+        }
+        var archive = Path.Combine(fixture.Repository.Root, "sparse.tar");
+        await RunTarAsync("--format=" + format, "-S", "--hole-detection=raw", "-cf", archive, "-C", fixture.Source, "a", "sparse", "z");
+        await using var tar = File.OpenRead(archive);
+        await using var source = await TarSource.OpenAsync(tar, fixture.Work, [], new SnapshotSourceInfo(), CancellationToken.None);
+        var result = await fixture.BackupAsync(source);
+        Assert.Contains("„sparse“: Diese Form von Dateien mit Lücken", Assert.Single(result.Warnings));
+        Assert.Equal(["a", "sparse", "z"], await fixture.PathsAsync(result.Snapshot.Id));
+        Assert.Equal("z", Encoding.UTF8.GetString(await fixture.ContentAsync(result.Snapshot.Id, "z")));
     }
 
     /// <summary>What GNU tar unpacks from our archive, and what we read from one of GNU tar, is the tree itself.</summary>
@@ -474,11 +578,11 @@ public class VersionRestorerTests
             var ours = Path.Combine(fixture.Repository.Root, "ours.tar");
             await using (var output = File.Create(ours)) Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new TarRestoreTarget(output))).Errors);
             Directory.CreateDirectory(unpacked);
-            await RunAsync("tar", "--xattrs", "--xattrs-include=*", "-xpf", ours, "-C", unpacked);
+            await RunTarAsync("--xattrs", "--xattrs-include=*", "-xpf", ours, "-C", unpacked);
             Assert.Equal(expected, Describe(unpacked));
 
             var theirs = Path.Combine(fixture.Repository.Root, "theirs.tar");
-            await RunAsync("tar", "--format=pax", "--xattrs", "-cf", theirs, "-C", fixture.Source, ".");
+            await RunTarAsync("--format=pax", "--xattrs", "-cf", theirs, "-C", fixture.Source, ".");
             await using var tar = File.OpenRead(theirs);
             await using var source = await TarSource.OpenAsync(tar, fixture.Work, [], new SnapshotSourceInfo(), CancellationToken.None);
             var again = await fixture.BackupAsync(source, group: "task/tar");
@@ -491,14 +595,6 @@ public class VersionRestorerTests
             MakeDeletable(fixture.Source);
             MakeDeletable(fixture.Restored);
             MakeDeletable(unpacked);
-        }
-
-        static async Task RunAsync(string program, params string[] arguments)
-        {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program, arguments) { RedirectStandardError = true })!;
-            var errors = await process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-            Assert.True(process.ExitCode == 0, errors);
         }
     }
 

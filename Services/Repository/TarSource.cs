@@ -68,7 +68,7 @@ public sealed class TarSource : ISnapshotSource
                 await new Importer(entries, transaction, content, selection, topFolder).RunAsync(tar, cancellationToken);
                 transaction.Commit();
             }
-            return new TarSource(info, folder, entries, content ?? tar, ownsContent: content is not null);
+            return new TarSource(info with { Selection = selection }, folder, entries, content ?? tar, ownsContent: content is not null);
         }
         catch (Exception exception)
         {
