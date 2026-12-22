@@ -154,6 +154,18 @@ public sealed class SmbFilesTests
     }
 
     [Fact]
+    public async Task Files_of_a_folder_without_a_name_of_its_own_do_not_get_into_the_other_one()
+    {
+        await using var share = new SmbTestShare(isReal: false);
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.BackupAsync(new MemorySource().Add("Fotos/a.jpg", [1]).Add("fotos/a.jpg", [2]).Add("fotos/tief/b.jpg", [3]));
+        var report = await RestoreAsync(fixture.Repository, share, version.Snapshot.Id, share.Location, "zurück");
+        Assert.Equal(["fotos", "fotos/a.jpg", "fotos/tief", "fotos/tief/b.jpg"], report.Errors.Select(VersionRestorerTests.PathOf).Order(StringComparer.Ordinal));
+        Assert.Equal([1], await ReadAsync(share, share.Location + @"\zurück", "Fotos/a.jpg", 1));
+        Assert.Single(share.Memory.Files("a.jpg"));
+    }
+
+    [Fact]
     public async Task A_full_share_ends_the_restore_with_the_reason()
     {
         await using var share = new SmbTestShare(isReal: false);

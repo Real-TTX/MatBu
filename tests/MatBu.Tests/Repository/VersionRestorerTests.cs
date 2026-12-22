@@ -263,6 +263,30 @@ public class VersionRestorerTests
         Assert.Equal(["good", "x/ok"], items.Select(item => item.Item.Name));
     }
 
+    [Fact]
+    public async Task NamesThatOnlyDifferInCaseDoNotReplaceEachOther()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        var version = await fixture.BackupAsync(new MemorySource().Add("Bild.jpg", Text("1")).Add("bild.jpg", Text("2"), id: 7, device: 1).Add("link.jpg", Text("2"), id: 7, device: 1)
+            .Add("Fotos/a.jpg", Text("3")).Add("fotos/a.jpg", Text("4")).Add("fotos/tief/b.jpg", Text("5")));
+        var report = await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored));
+        Assert.Equal("1", Encoding.UTF8.GetString(fixture.ReadRestored("Bild.jpg")));
+        Assert.Equal("2", Encoding.UTF8.GetString(fixture.ReadRestored("link.jpg")));
+        Assert.Equal("3", Encoding.UTF8.GetString(fixture.ReadRestored("Fotos/a.jpg")));
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.Empty(report.Errors);
+            Assert.Equal("4", Encoding.UTF8.GetString(fixture.ReadRestored("fotos/a.jpg")));
+            return;
+        }
+        Assert.Equal(["bild.jpg", "fotos", "fotos/a.jpg", "fotos/tief", "fotos/tief/b.jpg"], report.Errors.Select(PathOf).Order(StringComparer.Ordinal));
+        Assert.Equal((3, 5), (report.Files, report.ErrorCount));
+        Assert.Equal(3, Directory.GetFiles(fixture.Restored, "*", SearchOption.AllDirectories).Length);
+    }
+
+    /// <summary>The path a line of a report begins with.</summary>
+    internal static string PathOf(string error) => error[1..error.IndexOf('“')];
+
     [Theory]
     [InlineData("C:")]
     [InlineData("a:stream")]
