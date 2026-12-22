@@ -29,6 +29,9 @@ public static class BackupObjectLogic
     /// <summary>The kinds that log in with a user and a secret (SMB user, Proxmox API token).</summary>
     public static bool UsesCredentials(ObjectKind kind) => kind is ObjectKind.Smb or ObjectKind.Proxmox or ObjectKind.ProxmoxBackupServer;
 
+    /// <summary>For everything that raises an alarm: an object nobody has tested yet is not unreachable.</summary>
+    public static bool HasFailedTest(BackupObject item) => item.Status != ObjectStatus.Healthy && item.LastTestDate is not null;
+
     public static IReadOnlyList<BackupObjectRow> List(Biz biz, string? search = null, ObjectKind? kind = null, string? sort = null)
     {
         biz.RequireSignedIn();

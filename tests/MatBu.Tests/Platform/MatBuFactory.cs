@@ -236,7 +236,7 @@ public sealed class SeededFactory : MatBuFactory
             {
                 var now = DateTimeOffset.UtcNow;
                 data.Objects.Add(new BackupObject { Id = 101, Name = "Daten", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Source, Location = "/source", Status = ObjectStatus.Healthy, InstanceId = 1, CreateDate = now, UpdateDate = now });
-                data.Objects.Add(new BackupObject { Id = 102, Name = "Archiv", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = "/archive", Status = ObjectStatus.Warning, InstanceId = 1, CreateDate = now, UpdateDate = now });
+                data.Objects.Add(new BackupObject { Id = 102, Name = "Archiv", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = "/archive", Status = ObjectStatus.Warning, LastTestDate = now, InstanceId = 1, CreateDate = now, UpdateDate = now });
                 data.Tasks.Add(new BackupTask { Id = 201, Token = "task-201", Name = "Nachtsicherung", SourceId = 101, TargetId = 102, Enabled = true, State = "Bereit", NextRunDate = NextRun, CreateDate = now, UpdateDate = now });
                 data.Tasks.Add(new BackupTask { Id = 202, Token = "task-202", Name = "Alt", SourceId = 101, TargetId = 102, Enabled = false, State = "Deaktiviert", CreateDate = now, UpdateDate = now });
                 data.TransferJobs.Add(new TransferJob { Id = 301, TaskId = 201, TaskToken = "task-201", TaskName = "Nachtsicherung", State = "Completed", SourceObjectKind = "LocalFolder", ResolvedDestination = "/archive/1.tar", SourceBytes = StoredBytes, CreateDate = SucceededAt.AddMinutes(-5), UpdateDate = SucceededAt });
