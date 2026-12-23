@@ -183,8 +183,13 @@ public sealed class PersistentStoreConcurrencyTests
         }
     }
 
-    [Fact]
-    public void AnOlderDatabaseIsCopiedOnceBeforeItsTablesChange()
+    /// <summary>What the tables of an earlier release do not have yet, newest first: every release that changes them gets a line here.</summary>
+    private const string Before23December = "ALTER TABLE BackupObject DROP COLUMN OwnerUserId; ALTER TABLE BackupTask DROP COLUMN OwnerUserId; ALTER TABLE TransferJob DROP COLUMN OwnerUserId; DROP TABLE DesktopProfile; DROP TABLE DesktopDevice;";
+    private const string Before22December = Before23December + "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE BackupTask DROP COLUMN CopyTargetId; ALTER TABLE BackupTask DROP COLUMN CopyRetention; ALTER TABLE TransferJob DROP COLUMN WarningCount; ALTER TABLE MatBuInstance DROP COLUMN Version; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; ALTER TABLE MatBuInstance DROP COLUMN TimeMachinePort; DROP TABLE Repository; DROP TABLE ProxmoxAccess; DROP TABLE TimeMachineAccess;";
+
+    [Theory]
+    [InlineData(Before23December), InlineData(Before22December)]
+    public void AnOlderDatabaseIsCopiedOnceBeforeItsTablesChange(string without)
     {
         var directory = Path.Combine(Path.GetTempPath(), "matbu-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -200,7 +205,7 @@ public sealed class PersistentStoreConcurrencyTests
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
-                command.CommandText = "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; ALTER TABLE MatBuInstance DROP COLUMN TimeMachinePort; DROP TABLE Repository; DROP TABLE ProxmoxAccess; DROP TABLE TimeMachineAccess;";
+                command.CommandText = without;
                 command.ExecuteNonQuery();
             }
             SqliteConnection.ClearAllPools();
@@ -213,6 +218,9 @@ public sealed class PersistentStoreConcurrencyTests
                 Assert.Empty(data.Repositories);
                 Assert.Empty(data.ProxmoxAccesses);
                 Assert.Empty(data.TimeMachineAccesses);
+                Assert.Empty(data.DesktopProfiles);
+                Assert.Empty(data.DesktopDevices);
+                Assert.All(data.Objects, item => Assert.Equal(0, item.OwnerUserId));
                 Assert.All(data.Instances, item => Assert.Equal(445, item.TimeMachinePort));
                 Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(file)!, "db-backups"), "*.db"));
             }

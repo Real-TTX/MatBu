@@ -114,9 +114,6 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS BackupTaskLabel (Id INTEGER NOT NULL CONSTRAINT PK_BackupTaskLabel PRIMARY KEY AUTOINCREMENT, BackupTaskId INTEGER NOT NULL, JobLabelId INTEGER NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_BackupTaskLabel_BackupTaskId_JobLabelId ON BackupTaskLabel (BackupTaskId, JobLabelId)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS MatBuInstance (Id INTEGER NOT NULL CONSTRAINT PK_MatBuInstance PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Role TEXT NOT NULL, Endpoint TEXT NOT NULL, ProtectedToken TEXT NOT NULL, Enabled INTEGER NOT NULL, Status TEXT NOT NULL, LastSeenDate TEXT NULL, LastMessage TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
-        var staleTestDetails = db.Objects.AsEnumerable().Where(x => x.Detail.StartsWith("SMB-Verbindung fehlgeschlagen", StringComparison.OrdinalIgnoreCase)).ToList();
-        foreach (var item in staleTestDetails) { item.LastTestMessage = item.Detail; item.LastTestDate ??= item.UpdateDate; item.Detail = ""; }
-        if (staleTestDetails.Count > 0) db.SaveChanges();
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS SmbCredential (Id INTEGER NOT NULL CONSTRAINT PK_SmbCredential PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Username TEXT NOT NULL, ProtectedPassword TEXT NOT NULL, UpdateDate TEXT NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS NotificationDelivery (Id INTEGER NOT NULL CONSTRAINT PK_NotificationDelivery PRIMARY KEY AUTOINCREMENT, TransferJobId INTEGER NOT NULL, Event TEXT NOT NULL, Channel TEXT NOT NULL, State TEXT NOT NULL, Attempt INTEGER NOT NULL, NextAttemptDate TEXT NULL, SentDate TEXT NULL, Error TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_NotificationDelivery_TransferJobId_Event_Channel ON NotificationDelivery (TransferJobId, Event, Channel)");
@@ -188,6 +185,10 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_DesktopProfile_UserId ON DesktopProfile (UserId)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS DesktopDevice (Id INTEGER NOT NULL CONSTRAINT PK_DesktopDevice PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL, ObjectId INTEGER NOT NULL, TaskId INTEGER NOT NULL, Name TEXT NOT NULL, Platform TEXT NOT NULL, SystemVersion TEXT NOT NULL, AppVersion TEXT NOT NULL, TokenHash TEXT NOT NULL, LastSeenDate TEXT NULL, DisconnectedDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_DesktopDevice_UserId ON DesktopDevice (UserId)");
+        // Only from here on all columns are there: what reads whole rows comes after every change of a table.
+        var staleTestDetails = db.Objects.AsEnumerable().Where(x => x.Detail.StartsWith("SMB-Verbindung fehlgeschlagen", StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var item in staleTestDetails) { item.LastTestMessage = item.Detail; item.LastTestDate ??= item.UpdateDate; item.Detail = ""; }
+        if (staleTestDetails.Count > 0) db.SaveChanges();
         if (!db.Users.Any()) ImportOrSeed(db);
         if (!db.Instances.Any())
         {
@@ -217,7 +218,7 @@ public sealed class PersistentStore
     /// </summary>
     private static void KeepCopyBeforeChange(MatBuDbContext db, string folder)
     {
-        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast")) return;
+        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast") && HasColumn(db, "BackupObject", "OwnerUserId")) return;
         Directory.CreateDirectory(folder);
         db.Database.ExecuteSqlRaw("VACUUM INTO {0}", Path.Combine(folder, $"matbu-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.db"));
         foreach (var old in Directory.EnumerateFiles(folder, "matbu-*.db").OrderDescending(StringComparer.Ordinal).Skip(3)) File.Delete(old);

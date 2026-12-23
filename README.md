@@ -123,7 +123,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Monitoring-Health-Endpunkt mit persistentem Admin-Token
 - deduplizierende Backups in einen gemeinsamen Blockspeicher (Repository) mit zweiter Kopie, laufender Prüfung und eigener Seite je Ziel
 - Empfang von Proxmox VE wie ein Proxmox Backup Server: laufende VMs schicken nur geänderte Blöcke
-- Computer von Personen: im Browser verbinden, jede Person sieht nur ihre eigenen Dateien, Speicherplatz je Person (Serverteil; das Programm für den Rechner fehlt noch)
+- Computer von Personen: im Browser verbinden, jede Person sieht nur ihre eigenen Dateien, Speicherplatz je Person (mit [MatBu Desktop](https://github.com/Real-TTX/MatBuDesktop) für Windows und Mac)
 - Time-Machine-Server für Macs mit eigener Platzgrenze je Zugang, auf der Primary und an jeder Secondary
 - Kommandozeile zum Auflisten, Prüfen und Wiederherstellen ohne MatBu-Server
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
@@ -298,7 +298,7 @@ Time Machine hält seine Stände in einem einzigen Image. Gegen einen Ausfall de
 
 ## Computer von Personen
 
-Personen sichern die Dateien ihres eigenen Rechners (Windows, Mac) zu MatBu, ohne Freigabe auf dem Rechner und ohne Admin. Der Teil im Server ist fertig; das Programm für den Rechner gibt es noch nicht.
+Personen sichern die Dateien ihres eigenen Rechners (Windows, Mac) zu MatBu, ohne Freigabe auf dem Rechner und ohne Admin. Dafür brauchen sie [MatBu Desktop](https://github.com/Real-TTX/MatBuDesktop/releases/tag/release-channel).
 
 ### Einrichten
 
