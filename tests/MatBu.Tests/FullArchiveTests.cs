@@ -91,6 +91,36 @@ public sealed class FullArchiveTests : IDisposable
         Assert.True(File.Exists(archive));
     }
 
+    /// <summary>The runs before were cancelled or not continued. Only the Secondary reaches what lies at its target, and it hears of them with the next run.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_Secondary_removes_what_nobody_continues_before_it_takes_the_next_archive(long sourceInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Full, sourceInstance: sourceInstance);
+        File.WriteAllText(Path.Combine(rig.Source, "a.txt"), "eins");
+        Directory.CreateDirectory(rig.TargetFolder);
+        var cache = rig.OnSecondary<ArchiveService>().CacheDirectory;
+        // From the oldest: before the last finished one, cancelled, not continued, and one that is no run of this job.
+        string[] transfers = [.. Enumerable.Range(0, 5).Select(_ => Guid.NewGuid().ToString("N"))];
+        string[] states = ["Fehler", "Completed", "Abgebrochen", "Fehler"];
+        rig.Store.Update(data =>
+        {
+            for (var index = 0; index < states.Length; index++)
+                data.TransferJobs.Add(new TransferJob { Id = index + 1, TaskId = rig.Task.Id, TransferId = transfers[index], State = states[index], Method = BackupMethod.Full, Compression = index == 2 ? BackupCompression.Fast : BackupCompression.None });
+        });
+        // The job was changed since, so the last one is not continued.
+        rig.Store.UpdateJob(4, run => run.SourceLocation = "/anderswo");
+        string PartialOf(int index) => Path.Combine(rig.TargetFolder, $"task-{rig.Task.Id}-{transfers[index]}{(index == 2 ? ".tar.br" : ".tar")}.partial");
+        for (var index = 0; index < transfers.Length; index++) File.WriteAllText(PartialOf(index), "halb");
+        File.WriteAllText(Path.Combine(cache, $"stream-target-{transfers[3]}.partial"), "halb");
+
+        await rig.RunSuccessfullyAsync();
+
+        Assert.Equal([true, true, false, false, true], Enumerable.Range(0, transfers.Length).Select(index => File.Exists(PartialOf(index))));
+        Assert.False(File.Exists(Path.Combine(cache, $"stream-target-{transfers[3]}.partial")));
+    }
+
     [Fact]
     public async Task What_the_target_has_of_another_archive_costs_no_attempt()
     {

@@ -485,6 +485,7 @@ public sealed partial class SecondaryConnectionWorker(
         // Reset any stale target checkpoint from a previous failed attempt: with the sparse cache the source
         // archive is rebuilt from scratch on retry and may differ byte-for-byte, so resuming onto an old
         // target partial would splice mismatched content. Always restart the target from offset 0.
+        await RemoveObsoleteAsync(payload.Target, cancellationToken);
         await transfers.ResetStreamingTargetAsync(command.TransferId, payload.Target, cancellationToken);
         using var build = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         transfers.ResetBackpressure(command.TransferId);
@@ -902,6 +903,7 @@ public sealed partial class SecondaryConnectionWorker(
         SecondaryStreamingImportPayload payload,
         CancellationToken cancellationToken)
     {
+        await RemoveObsoleteAsync(payload.Target, cancellationToken);
         var partial = Path.Combine(archiveService.CacheDirectory, $"stream-target-{command.TransferId}.partial");
         // Which archive the bytes here are from.
         var originPath = partial + ".origin";
@@ -987,8 +989,21 @@ public sealed partial class SecondaryConnectionWorker(
             ?? throw new IOException("Primary antwortete ohne Streaming-Status.");
     }
 
+    /// <summary>Before the new archive needs the room that the unfinished ones before it still take up.</summary>
+    private async Task RemoveObsoleteAsync(GatewayTargetRequest target, CancellationToken cancellationToken)
+    {
+        foreach (var transfer in target.Obsolete ?? [])
+        {
+            await transfers.ResetStreamingTargetAsync(transfer.TransferId, target with { Compression = transfer.Compression }, cancellationToken);
+            foreach (var name in new[] { $"stream-target-{transfer.TransferId}.partial", $"stream-target-{transfer.TransferId}.partial.origin", $"gateway-upload-{transfer.TransferId}.tar", $"gateway-upload-{transfer.TransferId}.tar.partial", $"gateway-upload-{transfer.TransferId}.tar.partial.sha256" })
+                try { File.Delete(Path.Combine(archiveService.CacheDirectory, name)); }
+                catch (IOException ex) { logger.LogWarning(ex, "{File} of an earlier transfer could not be removed", name); }
+        }
+    }
+
     private async Task<string> PullTargetAsync(HttpClient client, SecondaryCommandEnvelope command, SecondaryImportPayload payload, CancellationToken cancellationToken)
     {
+        await RemoveObsoleteAsync(payload.Target, cancellationToken);
         var final = await PullArchiveAsync(client, command, payload.Target.TaskId, payload.TotalBytes, payload.Sha256, cancellationToken);
         try
         {

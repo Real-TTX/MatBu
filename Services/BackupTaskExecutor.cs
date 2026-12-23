@@ -661,7 +661,8 @@ public sealed partial class BackupTaskExecutor(
             target.Location,
             targetCredential?.Username,
             targetCredential?.Password,
-            task.Compression);
+            task.Compression,
+            Obsolete: FindObsoleteTransfers(job));
         var payload = new SecondaryLocalStreamingPayload(sourceRequest, targetRequest, job.Id, BackupConsistencySettings.FromTask(task));
 
         AppendStep(job.Id, "Streaming", "Started", "Die Secondary liest die Quelle und schreibt jeden fertigen Block direkt ins Ziel; die Primary koordiniert und protokolliert.", instance.Name, target.Location);
@@ -706,7 +707,8 @@ public sealed partial class BackupTaskExecutor(
             target.Location,
             targetCredential?.Username,
             targetCredential?.Password,
-            task.Compression);
+            task.Compression,
+            Obsolete: FindObsoleteTransfers(job));
 
         // The archive of an earlier attempt may still lie here. With its checksum the target would take it before the source has said whether it is still the same.
         store.UpdateJob(job.Id, current => current.ArchiveSha256 = "");
@@ -973,7 +975,7 @@ public sealed partial class BackupTaskExecutor(
     {
         var transferId = EnsureTransferId(job);
         var credential = target.Kind == ObjectKind.Smb ? store.GetSmbCredential(target.Id) : null;
-        var targetRequest = new GatewayTargetRequest(task.Id, target.Kind, target.Location, credential?.Username, credential?.Password, task.Compression, archiveSha256);
+        var targetRequest = new GatewayTargetRequest(task.Id, target.Kind, target.Location, credential?.Username, credential?.Password, task.Compression, archiveSha256, FindObsoleteTransfers(job));
         var commandId = commands.Queue(instance.Id, SecondaryCommandKind.ImportTarget, transferId, new SecondaryImportPayload(targetRequest, job.Id, totalBytes, archiveSha256));
         AppendStep(
             job.Id,
@@ -1026,7 +1028,7 @@ public sealed partial class BackupTaskExecutor(
             if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned)
                 (isFurtherAttempt, planned.NextRetryDate, planned.State, planned.UpdateDate) = (planned.NextRetryDate is not null, null, waitingPhase is null ? "Läuft" : "Geplant", now);
             hasWaited = previous?.State == "Queued";
-            if (hasWaited && waitingPhase is null && BackupScheduler.StartsAnew(task, source.Kind) && now - previous!.UpdateDate > TimeSpan.FromDays(1))
+            if (hasWaited && !isFurtherAttempt && waitingPhase is null && BackupScheduler.StartsAnew(task, source.Kind) && now - previous!.UpdateDate > TimeSpan.FromDays(1))
             {
                 // The guests it saved before it had to wait are due again. Counted from there and not from its start: a first backup may take days itself.
                 (previous.State, previous.Phase, previous.Error, previous.UpdateDate) = ("Abgebrochen", JobPhase.Cancelled, "Der Standort war lange nicht erreichbar; ein neuer Lauf sichert alle Gäste.", now);
@@ -1226,7 +1228,13 @@ public sealed partial class BackupTaskExecutor(
         logger.LogInformation("Task {TaskId} ({TaskName}) job {JobId} was cancelled by the user", current.TaskId, current.TaskName, job.Id);
     }
 
-    /// <summary>What a run that nobody continues has left in the cache and at the target.</summary>
+    /// <summary>The runs since the last finished one: they were cancelled, or not continued because the job was changed. The Secondary removes what it has of them.</summary>
+    private List<ObsoleteTransfer> FindObsoleteTransfers(TransferJob job) => store.Query(data => data.TransferJobs
+        .Where(run => run.TaskId == job.TaskId && run.Id < job.Id).OrderByDescending(run => run.Id)
+        .TakeWhile(run => run.State is "Abgebrochen" or "Fehler").Where(run => run.Method == BackupMethod.Full && Guid.TryParse(run.TransferId, out _))
+        .Take(10).Select(run => new ObsoleteTransfer(run.TransferId, run.Compression)).ToList());
+
+    /// <summary>What a run that nobody continues has left in the cache and at a target of the Primary. A Secondary is told with the next run.</summary>
     private async Task RemoveTracesAsync(TransferJob job)
     {
         if (Guid.TryParse(job.TransferId, out _))

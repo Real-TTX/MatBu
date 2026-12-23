@@ -6,7 +6,9 @@ using MatBu.Models;
 namespace MatBu.Services;
 
 public sealed record GatewaySourceRequest(string TransferId, ObjectKind Kind, string Location, string? SmbUsername, string? SmbPassword, long Offset = 0, BackupCompression Compression = BackupCompression.None, IReadOnlyList<string>? IncludedPaths = null);
-public sealed record GatewayTargetRequest(long TaskId, ObjectKind Kind, string Location, string? SmbUsername, string? SmbPassword, BackupCompression Compression = BackupCompression.None, string Sha256 = "");
+public sealed record GatewayTargetRequest(long TaskId, ObjectKind Kind, string Location, string? SmbUsername, string? SmbPassword, BackupCompression Compression = BackupCompression.None, string Sha256 = "", IReadOnlyList<ObsoleteTransfer>? Obsolete = null);
+/// <summary>An earlier transfer of the job that nobody continues. What has arrived of it only takes up room at the target.</summary>
+public sealed record ObsoleteTransfer(string TransferId, BackupCompression Compression);
 /// <summary>What the Primary says to a block. <c>Pending</c>: a long check still runs, ask again with the same request.</summary>
 public sealed record GatewayUploadResult(bool Success, long Offset, bool Completed, string Message, bool Pending = false);
 public sealed record GatewayResumeRequest(long Offset, string Sha256);
