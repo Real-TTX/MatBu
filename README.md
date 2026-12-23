@@ -339,6 +339,7 @@ Große VM-Archive laufen so auf LocalFolder- **und** SMB-Zielen auch dann durch,
 
 - **Leitung oder Primary kurz weg:** Die Secondary wiederholt den betroffenen Block bis zu 10 Minuten lang. Kam er schon an, erkennt die Primary das am Offset; nichts wird doppelt geschrieben.
 - **Neustart von Secondary, Primary oder NAS:** Der Lauf geht am Stand des Ziels weiter. Die Secondary archiviert die Quelle neu und vergleicht den Anfang per SHA-256 mit dem, was schon am Ziel liegt. Nur wenn beides gleich ist, wird fortgesetzt; hat sich die Quelle geändert, beginnt der Transfer von vorn (steht im Protokoll als „Fortsetzen“). Liegen Quelle und Ziel an derselben Secondary, beginnt der Lauf nach deren Neustart immer von vorn; dabei geht nichts über die Leitung.
+- **Stromausfall:** „Abgeschlossen“ heißt, dass das Archiv auf dem Datenträger liegt; erst danach werden alte Versionen gelöscht. Ein unvollständiges Archiv im Zwischenspeicher wird neu erstellt, ein unlesbarer Katalog kommt aus `.matbu/manifests` am Ziel. Unlesbare Einstellungen gelten als nicht eingerichtet, das Dashboard nennt sie. Eine unlesbare Schlüsseldatei in `/data/keys` heißt danach `….unreadable`; ist es die einzige, müssen die Passwörter neu eingegeben werden.
 - **Ein Lauf ohne Lebenszeichen** endet nach dem Idle-Timeout. Meldet sich die Secondary danach wieder, bricht sie das alte Kommando ab, statt neben dem neuen Versuch weiterzuarbeiten.
 - **Endprüfung großer Archive:** Sie läuft auf der Primary im Hintergrund, die Secondary fragt nach. Kein HTTP-Request bleibt dafür länger als 20 Sekunden offen, auch nicht hinter einem Reverse-Proxy.
 
@@ -427,7 +428,7 @@ Unter **Einstellungen → Benachrichtigungen** (im Menü unter **Verwaltung**) k
 
 ## Anwendungskonsistente Docker-Backups
 
-Full-Jobs können optional Docker-Container nur während der lokalen Quellaufnahme pausieren oder Pre-/Post-Kommandos über `/bin/sh -c` innerhalb eines Containers ausführen. Bei einer Quelle auf einer Secondary wird die Konsistenzsteuerung dort lokal ausgeführt; die Anwendung ist vor der anschließenden Übertragung bereits wieder freigegeben. Jeder Schritt erscheint im Jobprotokoll. Aktive Leases werden verschlüsselt im jeweiligen Datenvolume gespeichert und nach einem Worker- oder Secondary-Neustart automatisch bereinigt, damit pausierte Anwendungen und Post-Hooks wieder freigegeben werden. Die Konfiguration ist Administratoren vorbehalten; Kommandotexte werden nicht in die Jobhistorie kopiert.
+Full-Jobs können optional Docker-Container nur während der lokalen Quellaufnahme pausieren oder Pre-/Post-Kommandos über `/bin/sh -c` innerhalb eines Containers ausführen. Bei einer Quelle auf einer Secondary wird die Konsistenzsteuerung dort lokal ausgeführt; die Anwendung ist vor der anschließenden Übertragung bereits wieder freigegeben. Jeder Schritt erscheint im Jobprotokoll. Aktive Leases werden verschlüsselt im jeweiligen Datenvolume gespeichert und nach einem Worker- oder Secondary-Neustart automatisch bereinigt, damit pausierte Anwendungen und Post-Hooks wieder freigegeben werden. Gelingt eine Freigabe nicht, versucht MatBu sie jede Minute wieder. Ein Container, der schon vor dem Backup pausiert war, bleibt pausiert. Die Konfiguration ist Administratoren vorbehalten; Kommandotexte werden nicht in die Jobhistorie kopiert.
 
 ## Zugang und Produktionshinweise
 
