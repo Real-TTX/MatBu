@@ -31,6 +31,9 @@ public sealed class DockerConsistencyService
     private readonly IDataProtector _protector;
     private readonly string _leasePath;
     private readonly object _leaseGate = new();
+    /// <summary>The leases of the backups that run in this process.</summary>
+    private readonly HashSet<string> _inUse = [];
+    private bool _isRepeating;
     private static readonly JsonSerializerOptions LeaseJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     public DockerConsistencyService(ILogger<DockerConsistencyService> logger, IHostEnvironment environment, IDataProtectionProvider protectionProvider)
@@ -42,6 +45,9 @@ public sealed class DockerConsistencyService
         _leasePath = Path.Combine(directory, "consistency-leases.protected");
     }
 
+    /// <summary>When a container that could not be released is tried again; tests shorten it.</summary>
+    internal TimeSpan RepeatAfter { get; set; } = TimeSpan.FromMinutes(1);
+
     public async Task<DockerConsistencyLease> BeginAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
     {
         if (settings.Mode == Models.BackupConsistencyMode.None)
@@ -51,103 +57,163 @@ public sealed class DockerConsistencyService
         timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
         var lease = settings.Mode switch
         {
-            Models.BackupConsistencyMode.DockerPause => await PauseAsync(settings, timeout.Token),
-            Models.BackupConsistencyMode.DockerExec => await RunPreCommandAsync(settings, timeout.Token),
+            Models.BackupConsistencyMode.DockerPause => await PlanPauseAsync(settings, timeout.Token),
+            Models.BackupConsistencyMode.DockerExec => await PlanCommandsAsync(settings, timeout.Token),
             _ => throw new InvalidOperationException("Unbekannter Konsistenzmodus.")
         };
-        lease = lease with { Id = Guid.NewGuid().ToString("N") };
+        // On the disk before the first container stands still: whatever happens from here on, somebody knows that it has to go on.
         Persist(settings, lease);
-        return lease;
+        try
+        {
+            if (lease.Mode == Models.BackupConsistencyMode.DockerPause) await PauseAllAsync(lease.PausedContainerIds, timeout.Token);
+            else if (!string.IsNullOrWhiteSpace(settings.PreCommand)) await ExecAsync(lease.ExecContainer, settings.PreCommand, timeout.Token);
+            return lease;
+        }
+        catch
+        {
+            // Docker may still pause a container although nobody waits for the answer any more, so that lease stays until a second look.
+            var isOver = lease.Mode == Models.BackupConsistencyMode.DockerExec;
+            try { await ReleaseAsync(settings, lease, CancellationToken.None); }
+            catch (Exception exception)
+            {
+                _logger.LogError(exception, "Docker consistency lease {LeaseId} could not be rolled back", lease.Id);
+                isOver = exception is DockerHookException;
+            }
+            if (isOver) RemovePersisted(lease.Id);
+            else ReleaseLater(lease);
+            throw;
+        }
     }
 
     public async Task EndAsync(BackupConsistencySettings settings, DockerConsistencyLease lease, CancellationToken cancellationToken)
     {
         if (lease.Mode == Models.BackupConsistencyMode.None) return;
+        try { await ReleaseAsync(settings, lease, cancellationToken); }
+        catch (DockerHookException)
+        {
+            // It ran. The error is in the job, and the next attempt runs it again.
+            RemovePersisted(lease.Id);
+            throw;
+        }
+        catch
+        {
+            ReleaseLater(lease);
+            throw;
+        }
+        RemovePersisted(lease.Id);
+    }
+
+    /// <summary>Releases what a process that is gone, or a failed attempt, has left. What cannot be released now is tried again every minute.</summary>
+    public async Task RecoverPendingAsync(CancellationToken cancellationToken)
+    {
+        if (!await ReleaseUnusedAsync(cancellationToken)) RepeatLater();
+    }
+
+    /// <summary>False when something is left.</summary>
+    private async Task<bool> ReleaseUnusedAsync(CancellationToken cancellationToken)
+    {
+        foreach (var item in Unused())
+        {
+            try
+            {
+                await ReleaseAsync(item.Settings, item.Lease, cancellationToken);
+                _logger.LogWarning("Recovered unfinished Docker consistency lease {LeaseId} ({Mode})", item.Lease.Id, item.Lease.Mode);
+            }
+            // A command that never succeeds is not repeated for ever; a paused container is.
+            catch (Exception exception) when (item.Lease.Mode == Models.BackupConsistencyMode.DockerExec && item.CreateDate < DateTimeOffset.UtcNow.AddDays(-1))
+            {
+                _logger.LogError(exception, "Docker consistency lease {LeaseId} is given up", item.Lease.Id);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning("Docker consistency lease {LeaseId} could not be released yet: {Message}", item.Lease.Id, exception.Message);
+                continue;
+            }
+            RemovePersisted(item.Lease.Id);
+        }
+        return Unused().Count == 0;
+    }
+
+    private void RepeatLater()
+    {
+        lock (_leaseGate)
+        {
+            if (_isRepeating) return;
+            _isRepeating = true;
+        }
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                await Task.Delay(RepeatAfter);
+                try { await ReleaseUnusedAsync(CancellationToken.None); }
+                catch (Exception exception) { _logger.LogWarning(exception, "Docker consistency leases could not be released yet"); }
+                lock (_leaseGate)
+                {
+                    if (Unused().Count > 0) continue;
+                    _isRepeating = false;
+                    return;
+                }
+            }
+        });
+    }
+
+    private async Task ReleaseAsync(BackupConsistencySettings settings, DockerConsistencyLease lease, CancellationToken cancellationToken)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
         if (lease.Mode == Models.BackupConsistencyMode.DockerPause)
         {
             await UnpauseAllAsync(lease.PausedContainerIds, timeout.Token);
-            RemovePersisted(lease.Id);
             return;
         }
-        if (lease.Mode == Models.BackupConsistencyMode.DockerExec && !string.IsNullOrWhiteSpace(settings.PostCommand))
-            await ExecAsync(lease.ExecContainer, settings.PostCommand, timeout.Token);
-        RemovePersisted(lease.Id);
+        if (string.IsNullOrWhiteSpace(settings.PostCommand)) return;
+        using var client = CreateDockerClient();
+        if (await InspectAsync(client, lease.ExecContainer, timeout.Token) is not null) await ExecAsync(lease.ExecContainer, settings.PostCommand, timeout.Token);
     }
 
-    public async Task RecoverPendingAsync(CancellationToken cancellationToken)
-    {
-        var pending = ReadPersisted();
-        foreach (var item in pending)
-        {
-            try
-            {
-                await EndAsync(item.Settings, item.Lease, cancellationToken);
-                _logger.LogWarning("Recovered unfinished Docker consistency lease {LeaseId} ({Mode})", item.Lease.Id, item.Lease.Mode);
-            }
-            catch (Exception exception)
-            {
-                _logger.LogError(exception, "Failed to recover Docker consistency lease {LeaseId}; it remains queued for the next restart", item.Lease.Id);
-            }
-        }
-    }
-
-    private async Task<DockerConsistencyLease> PauseAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
+    /// <summary>The containers to pause. One that stands still already was paused by somebody else, who also decides when it goes on.</summary>
+    private static async Task<DockerConsistencyLease> PlanPauseAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
     {
         var names = ParseContainers(settings.ContainerNames);
         if (names.Count == 0) throw new InvalidOperationException("Für Docker Pause ist mindestens ein Container erforderlich.");
-        var pausedByMatBu = new List<string>();
-        try
+        var ids = new List<string>();
+        using var client = CreateDockerClient();
+        foreach (var name in names)
         {
-            using var client = CreateDockerClient();
-            foreach (var name in names)
-            {
-                var container = await InspectAsync(client, name, cancellationToken);
-                EnsureNotSelf(container);
-                if (container.State.Paused) continue;
-                if (!container.State.Running) throw new InvalidOperationException($"Container '{name}' läuft nicht und kann nicht pausiert werden.");
-                using var response = await client.PostAsync($"/v1.41/containers/{Uri.EscapeDataString(container.Id)}/pause", null, cancellationToken);
-                response.EnsureSuccessStatusCode();
-                pausedByMatBu.Add(container.Id);
-            }
-            return new("", Models.BackupConsistencyMode.DockerPause, pausedByMatBu, "");
+            var container = await InspectAsync(client, name, cancellationToken) ?? throw NotFound(name);
+            EnsureNotSelf(container);
+            if (container.State.Paused || ids.Contains(container.Id)) continue;
+            if (!container.State.Running) throw new InvalidOperationException($"Container '{name}' läuft nicht und kann nicht pausiert werden.");
+            ids.Add(container.Id);
         }
-        catch
+        return new(Guid.NewGuid().ToString("N"), Models.BackupConsistencyMode.DockerPause, ids, "");
+    }
+
+    private static async Task PauseAllAsync(IReadOnlyList<string> containerIds, CancellationToken cancellationToken)
+    {
+        using var client = CreateDockerClient();
+        foreach (var id in containerIds)
         {
-            try { await UnpauseAllAsync(pausedByMatBu, CancellationToken.None); }
-            catch (Exception cleanupException) { _logger.LogError(cleanupException, "Failed to roll back partially paused Docker containers"); }
-            throw;
+            using var response = await client.PostAsync($"/v1.41/containers/{Uri.EscapeDataString(id)}/pause", null, cancellationToken);
+            response.EnsureSuccessStatusCode();
         }
     }
 
-    private async Task<DockerConsistencyLease> RunPreCommandAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
+    private static async Task<DockerConsistencyLease> PlanCommandsAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
     {
         var names = ParseContainers(settings.ContainerNames);
         if (names.Count != 1) throw new InvalidOperationException("Für Docker Exec muss genau ein Container angegeben werden.");
         using var client = CreateDockerClient();
-        var container = await InspectAsync(client, names[0], cancellationToken);
+        var container = await InspectAsync(client, names[0], cancellationToken) ?? throw NotFound(names[0]);
         EnsureNotSelf(container);
         if (!container.State.Running || container.State.Paused) throw new InvalidOperationException($"Container '{names[0]}' ist nicht ausführbar.");
         if (string.IsNullOrWhiteSpace(settings.PreCommand) && string.IsNullOrWhiteSpace(settings.PostCommand))
             throw new InvalidOperationException("Für Docker Exec ist mindestens ein Pre- oder Post-Kommando erforderlich.");
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(settings.PreCommand)) await ExecAsync(container.Id, settings.PreCommand, cancellationToken);
-            return new("", Models.BackupConsistencyMode.DockerExec, [], container.Id);
-        }
-        catch
-        {
-            if (!string.IsNullOrWhiteSpace(settings.PostCommand))
-            {
-                try { await ExecAsync(container.Id, settings.PostCommand, CancellationToken.None); }
-                catch (Exception cleanupException) { _logger.LogError(cleanupException, "Docker post hook rollback failed for container {ContainerId}", container.Id); }
-            }
-            throw;
-        }
+        return new(Guid.NewGuid().ToString("N"), Models.BackupConsistencyMode.DockerExec, [], container.Id);
     }
 
-    private async Task ExecAsync(string containerId, string command, CancellationToken cancellationToken)
+    private static async Task ExecAsync(string containerId, string command, CancellationToken cancellationToken)
     {
         using var client = CreateDockerClient();
         var createdResponse = await client.PostAsJsonAsync($"/v1.41/containers/{Uri.EscapeDataString(containerId)}/exec", new
@@ -165,10 +231,10 @@ public sealed class DockerConsistencyService
         started.EnsureSuccessStatusCode();
         var inspected = await client.GetFromJsonAsync<DockerExecInspect>($"/v1.41/exec/{created.Id}/json", cancellationToken)
             ?? throw new IOException("Docker lieferte keinen Exec-Status.");
-        if (inspected.ExitCode != 0) throw new InvalidOperationException($"Docker Hook endete mit Exit-Code {inspected.ExitCode}: {Limit(output)}");
+        if (inspected.ExitCode != 0) throw new DockerHookException($"Docker Hook endete mit Exit-Code {inspected.ExitCode}: {Limit(output)}");
     }
 
-    private async Task UnpauseAllAsync(IReadOnlyCollection<string> containerIds, CancellationToken cancellationToken)
+    private static async Task UnpauseAllAsync(IReadOnlyCollection<string> containerIds, CancellationToken cancellationToken)
     {
         if (containerIds.Count == 0) return;
         using var client = CreateDockerClient();
@@ -177,6 +243,8 @@ public sealed class DockerConsistencyService
         {
             try
             {
+                // Removed, restarted or continued by hand in the meantime.
+                if (await InspectAsync(client, id, cancellationToken) is not { State.Paused: true }) continue;
                 using var response = await client.PostAsync($"/v1.41/containers/{Uri.EscapeDataString(id)}/unpause", null, cancellationToken);
                 response.EnsureSuccessStatusCode();
             }
@@ -185,10 +253,13 @@ public sealed class DockerConsistencyService
         if (errors is not null) throw new AggregateException("Mindestens ein Docker-Container konnte nicht fortgesetzt werden.", errors);
     }
 
-    private static async Task<DockerContainerInspect> InspectAsync(HttpClient client, string name, CancellationToken cancellationToken)
+    private static InvalidOperationException NotFound(string name) => new($"Docker-Container '{name}' wurde nicht gefunden.");
+
+    /// <summary>Null when there is no such container.</summary>
+    private static async Task<DockerContainerInspect?> InspectAsync(HttpClient client, string name, CancellationToken cancellationToken)
     {
         using var response = await client.GetAsync($"/v1.41/containers/{Uri.EscapeDataString(name)}/json", cancellationToken);
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) throw new InvalidOperationException($"Docker-Container '{name}' wurde nicht gefunden.");
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<DockerContainerInspect>(cancellationToken: cancellationToken)
             ?? throw new IOException($"Docker lieferte keinen Status für Container '{name}'.");
@@ -214,23 +285,38 @@ public sealed class DockerConsistencyService
             entries.RemoveAll(item => item.Lease.Id == lease.Id);
             entries.Add(new PersistedLease(settings, lease, DateTimeOffset.UtcNow));
             WritePersistedLocked(entries);
+            _inUse.Add(lease.Id);
         }
+    }
+
+    /// <summary>The backup is over, but its lease is not.</summary>
+    private void ReleaseLater(DockerConsistencyLease lease)
+    {
+        lock (_leaseGate) _inUse.Remove(lease.Id);
+        RepeatLater();
     }
 
     private void RemovePersisted(string id)
     {
-        if (string.IsNullOrWhiteSpace(id)) return;
         lock (_leaseGate)
         {
+            _inUse.Remove(id);
             var entries = ReadPersistedLocked().ToList();
             if (entries.RemoveAll(item => item.Lease.Id == id) == 0) return;
-            WritePersistedLocked(entries);
+            try { WritePersistedLocked(entries); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The containers run again, that is what counts; the entry goes with the next look.
+                _logger.LogWarning(exception, "Docker consistency lease {LeaseId} could not be removed yet", id);
+                RepeatLater();
+            }
         }
     }
 
-    private IReadOnlyList<PersistedLease> ReadPersisted()
+    /// <summary>The leases no backup in this process works with.</summary>
+    private IReadOnlyList<PersistedLease> Unused()
     {
-        lock (_leaseGate) return ReadPersistedLocked();
+        lock (_leaseGate) return [.. ReadPersistedLocked().Where(item => !_inUse.Contains(item.Lease.Id))];
     }
 
     private IReadOnlyList<PersistedLease> ReadPersistedLocked()
@@ -252,12 +338,10 @@ public sealed class DockerConsistencyService
     {
         if (entries.Count == 0)
         {
-            try { File.Delete(_leasePath); } catch { }
+            File.Delete(_leasePath);
             return;
         }
-        var temporaryPath = _leasePath + ".tmp";
-        File.WriteAllText(temporaryPath, _protector.Protect(JsonSerializer.Serialize(entries, LeaseJson)));
-        File.Move(temporaryPath, _leasePath, overwrite: true);
+        DurableFile.Write(_leasePath, _protector.Protect(JsonSerializer.Serialize(entries, LeaseJson)));
     }
 
     private static HttpClient CreateDockerClient()
@@ -281,5 +365,8 @@ public sealed class DockerConsistencyService
     private sealed record DockerContainerState(bool Running, bool Paused);
     private sealed record DockerExecCreate(string Id);
     private sealed record DockerExecInspect(bool Running, long ExitCode);
+    /// <summary>The command of the user ran, and failed.</summary>
+    private sealed class DockerHookException(string message) : InvalidOperationException(message);
+
     private sealed record PersistedLease(BackupConsistencySettings Settings, DockerConsistencyLease Lease, DateTimeOffset CreateDate);
 }

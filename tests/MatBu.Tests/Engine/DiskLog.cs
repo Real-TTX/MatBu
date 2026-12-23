@@ -11,7 +11,12 @@ internal sealed class DiskLog : IDisposable
 {
     private readonly ConcurrentQueue<(string Step, string Path)> _steps = new();
 
-    public DiskLog() => DurableFile.Observer = (step, path) => _steps.Enqueue((step, path));
+    /// <param name="onStep">Called at every step, for what is true at that moment.</param>
+    public DiskLog(Action<string, string>? onStep = null) => DurableFile.Observer = (step, path) =>
+    {
+        _steps.Enqueue((step, path));
+        onStep?.Invoke(step, path);
+    };
 
     public IReadOnlyList<(string Step, string Path)> Steps => [.. _steps];
 

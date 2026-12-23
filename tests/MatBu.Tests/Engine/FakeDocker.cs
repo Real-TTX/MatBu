@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Formats.Tar;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -6,7 +7,10 @@ using Microsoft.Extensions.Logging;
 
 namespace MatBu.Tests.Engine;
 
-/// <summary>Plays the Docker engine on a unix socket as far as MatBu reads a volume (a container with the volume, and the archive of its content) or restores to one.</summary>
+/// <summary>
+/// Plays the Docker engine on a unix socket as far as MatBu reads a volume (a container with the volume, and the archive of its content) or restores to one, and as
+/// far as it pauses containers.
+/// </summary>
 internal sealed class FakeDocker : IAsyncDisposable
 {
     private readonly WebApplication _app;
@@ -19,6 +23,21 @@ internal sealed class FakeDocker : IAsyncDisposable
     public string Version { get; set; } = "28.5.1";
     /// <summary>The archive that was sent to be unpacked in the volume.</summary>
     public byte[] Unpacked { get; private set; } = [];
+
+    /// <summary>The containers on this computer by name: "running" or "paused".</summary>
+    public ConcurrentDictionary<string, string> Containers { get; } = new();
+    /// <summary>Called for "pause web", "unpause web" and "exec web", before it happens; false: the engine answers with an error.</summary>
+    public Func<string, bool> Request { get; set; } = _ => true;
+
+    private IResult Change(string action, string name, string? state)
+    {
+        if (!Containers.ContainsKey(name)) return Results.NotFound();
+        if (!Request($"{action} {name}")) return Results.StatusCode(500);
+        if (state is null) return Results.Json(new { Id = "e1" });
+        if (Containers[name] == state) return Results.Conflict();
+        Containers[name] = state;
+        return Results.NoContent();
+    }
 
     /// <param name="files">The content of the volume "daten".</param>
     public static async Task<FakeDocker> StartAsync(SortedDictionary<string, byte[]> files)
@@ -43,6 +62,14 @@ internal sealed class FakeDocker : IAsyncDisposable
         });
         var docker = new FakeDocker(app, socket);
         app.MapGet("/v1.41/version", () => Results.Json(new { docker.Version }));
+        app.MapGet("/v1.41/containers/{name}/json", (string name) => docker.Containers.TryGetValue(name, out var state)
+            ? Results.Json(new { Id = name, Name = "/" + name, State = new { Running = true, Paused = state == "paused" } })
+            : Results.NotFound());
+        app.MapPost("/v1.41/containers/{name}/pause", (string name) => docker.Change("pause", name, "paused"));
+        app.MapPost("/v1.41/containers/{name}/unpause", (string name) => docker.Change("unpause", name, "running"));
+        app.MapPost("/v1.41/containers/{name}/exec", (string name) => docker.Change("exec", name, null));
+        app.MapPost("/v1.41/exec/{id}/start", (string id) => Results.Text(""));
+        app.MapGet("/v1.41/exec/{id}/json", (string id) => Results.Json(new { Running = false, ExitCode = 0 }));
         app.MapPut("/v1.41/containers/c1/archive", async (HttpContext context) =>
         {
             using var content = new MemoryStream();
