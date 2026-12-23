@@ -275,7 +275,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         {
             session.ThrowIfUnusable();
             session.RememberRun();
-            for (var index = 0; index < ids.Count; index++) missing[index] = !IsPresent(session, ids[index], today);
+            var owned = FindOwned(session, ids);
+            for (var index = 0; index < ids.Count; index++) missing[index] = owned is { } mine && !mine[index] || !IsPresent(session, ids[index], today);
         }
         return missing;
     }
@@ -307,6 +308,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private async Task<long> PutAsync(Session session, IReadOnlyList<StoredChunk> chunks, bool verify, CancellationToken cancellationToken)
     {
         if (_options.ReadOnly) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
+        if (session.Request.Owner.Length > 0) return await PutOwnedAsync(session, chunks, cancellationToken);
         long added = 0;
         var today = Today;
         foreach (var chunk in chunks)
@@ -317,15 +319,21 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             {
                 session.ThrowIfUnusable();
                 session.RememberRun();
-                if (IsPresent(session, chunk.Id, today)) continue;
-                if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind));
-                pack.Add(chunk);
-                pack.Contributors.Add(session);
-                added += chunk.Data.Length;
-                if (pack.IsFull) Seal(pack);
+                if (Store(session, chunk, today)) added += chunk.Data.Length;
             }
         }
         return added;
+    }
+
+    /// <summary>Under <c>_gate</c>. False when the block is there already.</summary>
+    private bool Store(Session session, StoredChunk chunk, int today)
+    {
+        if (IsPresent(session, chunk.Id, today)) return false;
+        if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind));
+        pack.Add(chunk);
+        pack.Contributors.Add(session);
+        if (pack.IsFull) Seal(pack);
+        return true;
     }
 
     /// <summary>Under <c>_gate</c>: nothing more goes into the pack, and it is written in the background.</summary>
@@ -589,7 +597,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         if (snapshot.Group.Length == 0 || snapshot.Group != session.Request.Group) throw new RepositoryException("Die Version gehört nicht zu dieser Sicherung.");
         snapshot = snapshot with { RunId = session.Request.RunId };
-        if (!session.Request.IsCopy) snapshot = snapshot with { Id = "", Imported = false };
+        if (!session.Request.IsCopy) snapshot = snapshot with { Id = "", Imported = false, Owner = session.Request.Owner };
         await FlushAsync(session, cancellationToken);
         await EnterAsync(cancellationToken);
         try
@@ -614,7 +622,10 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                 RepositoryId = RepositoryId,
                 CreatedUtc = snapshot.Imported ? snapshot.CreatedUtc : created
             };
-            var packs = await FindPacksAsync(snapshot, seen: null, cancellationToken);
+            // A computer may name any block it knows the hash of; in its version count only those it has sent itself.
+            var claim = snapshot.Owner.Length == 0 ? null : new OwnerClaim(_index, snapshot.Owner, isProven: session.Request.Owner.Length == 0, Today);
+            var packs = await FindPacksAsync(snapshot, seen: null, cancellationToken, claim);
+            claim?.Save();
             var file = EncodeSnapshot(snapshot);
             var fileName = FileNameOf(snapshot);
             await RetryAsync(() => WriteSmallAsync(_storage, "snapshots/" + fileName, file, cancellationToken), cancellationToken);
@@ -630,9 +641,9 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     /// Every pack the version needs. Throws <see cref="RepositoryDamagedException"/> when one of its blocks is not in an intact pack: such a version must not
     /// be called complete.
     /// </summary>
-    private async Task<int[]> FindPacksAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
+    private async Task<int[]> FindPacksAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken, OwnerClaim? claim = null)
     {
-        var (packs, missing, _) = await WalkAsync(snapshot, seen, cancellationToken);
+        var (packs, missing, _) = await WalkAsync(snapshot, seen, cancellationToken, claim);
         return missing.Count == 0 ? packs : throw new RepositoryDamagedException($"Der Version fehlen {missing.Count} Blöcke im Repository.", missing);
     }
 
@@ -641,7 +652,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     /// Blocks that are not in an intact pack are reported (the first 10,000). Parts of the manifest and lists are read all the same if anything is left of them;
     /// where that fails nobody knows what lies behind them, and the walk is incomplete.
     /// </summary>
-    private async Task<(int[] Packs, IReadOnlyList<ChunkId> Missing, bool IsIncomplete)> WalkAsync(SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken)
+    private async Task<(int[] Packs, IReadOnlyList<ChunkId> Missing, bool IsIncomplete)> WalkAsync(
+        SnapshotDocument snapshot, Func<ChunkLocation, bool>? seen, CancellationToken cancellationToken, OwnerClaim? claim = null)
     {
         var packs = new HashSet<int>();
         var missing = new List<ChunkId>();
@@ -660,7 +672,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         {
             lock (_gate)
             {
-                if (_index.Find(id) is not { } found)
+                // A block of somebody else is as good as none, and nothing else is said about it.
+                if (_index.Find(id) is not { } found || claim?.Accepts(id, found.Location) == false)
                 {
                     Miss(id);
                     return (null, true);
@@ -745,6 +758,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         CreatedUtc = snapshot.CreatedUtc,
         Name = snapshot.Proxmox is { } guest ? $"{guest.Type}/{guest.Id}" : snapshot.Task.Name,
         Stats = snapshot.Stats,
+        Owner = snapshot.Owner,
         TokenId = snapshot.Proxmox?.TokenId ?? "",
         BackupTime = snapshot.Proxmox?.BackupTime ?? 0
     };
@@ -771,6 +785,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (request.Group.Length == 0 || request.RunId.Length == 0) throw new ArgumentException("A backup needs a group and a run.", nameof(request));
             if (_options.ReadOnly) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
         }
+        else if (request.Purpose == SessionPurpose.Manage && request.Owner.Length > 0) throw new ArgumentException("An owner only backs up and reads.", nameof(request));
         if (!request.Quick)
         {
             await EnterAsync(cancellationToken);
@@ -778,7 +793,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             finally { _exclusive.Release(); }
         }
 
-        var info = new SessionInfo { RepositoryId = RepositoryId };
+        var info = new SessionInfo { RepositoryId = RepositoryId, OwnerBytes = _index.OwnerBytes(request.Owner), OwnerLimit = request.OwnerLimit };
         var session = new Session(this, request) { OpenedDay = Today };
         lock (_gate)
         {
@@ -793,6 +808,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                     _sessions.Remove(other);
                 }
                 var newest = _index.Snapshots(request.Group);
+                if (!request.IsCopy && newest.Any(item => item.Info.Owner != request.Owner)) throw new RepositoryException("Diese Sicherungen gehören jemand anderem.");
                 if (_index.FindSnapshotOfRun(request.Group, request.RunId) is { } completed) info = info with { Completed = LoadSnapshot(completed) };
                 if (newest.FirstOrDefault(item => item.State == SnapshotState.Ok) is { } parent)
                 {
@@ -847,10 +863,11 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (_isRemembered || request.Purpose != SessionPurpose.Backup || request.Quick) return;
             _isRemembered = true;
             engine.RememberRun(request.Group, request.RunId);
+            if (request.Owner.Length > 0) engine._index.SetMeta(OwnerOfRun + request.Group, request.Owner);
         }
 
         /// <summary>Whoever backs up or restores sees only what belongs to that: such a session may be in the hands of another computer.</summary>
-        private bool MaySee(string id, string group) => request.Purpose switch
+        private bool MaySee(string id, string group, string owner) => (request.Owner.Length == 0 || owner == request.Owner) && request.Purpose switch
         {
             SessionPurpose.Backup => group == request.Group,
             SessionPurpose.Read => request.SnapshotId.Length == 0 || id == request.SnapshotId,
@@ -864,6 +881,13 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (_failure is not null) throw new RepositorySessionLostException($"Ins Repository konnte nicht geschrieben werden: {_failure.Message}", _failure);
         }
 
+        /// <summary>What says something about the whole repository, or changes it, is not for the computer of a person.</summary>
+        private void RequireNoOwner()
+        {
+            if (request.Owner.Length > 0) throw new RepositoryException("Über diese Verbindung ist das im Repository nicht erlaubt.");
+        }
+
+        private Task<T> RunWithoutOwnerAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken) => RunAsync(() => { RequireNoOwner(); return action(); }, cancellationToken);
         private Task<T> RunAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken) => Task.Run(() => engine.WatchIndexAsync(action), cancellationToken);
         private Task<T> RunAsync<T>(Func<T> action, CancellationToken cancellationToken) => RunAsync(() => Task.FromResult(action()), cancellationToken);
 
@@ -871,16 +895,16 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         public Task<long> PutAsync(IReadOnlyList<StoredChunk> chunks, CancellationToken cancellationToken) => RunAsync(() => engine.PutAsync(this, chunks, verify: true, cancellationToken), cancellationToken);
         public Task FlushAsync(CancellationToken cancellationToken) => engine.WatchIndexAsync(async () => { await engine.FlushAsync(this, cancellationToken); return true; });
         public Task<SnapshotInfo> CommitAsync(SnapshotDocument snapshot, CancellationToken cancellationToken) => RunAsync(() => engine.CommitAsync(this, snapshot, cancellationToken), cancellationToken);
-        public Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => RunAsync(() => engine.ReadAsync(ids, cancellationToken), cancellationToken);
+        public Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken) => RunAsync(() => { engine.RequireOwned(this, ids); return engine.ReadAsync(ids, cancellationToken); }, cancellationToken);
         public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(string? group, CancellationToken cancellationToken) =>
-            RunAsync<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info).Where(item => MaySee(item.Id, item.Group))], cancellationToken);
-        public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => RunAsync(engine._index.DeletedSnapshots, cancellationToken);
+            RunAsync<IReadOnlyList<SnapshotInfo>>(() => [.. engine._index.Snapshots(group).Select(item => item.Info).Where(item => MaySee(item.Id, item.Group, item.Owner))], cancellationToken);
+        public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => RunWithoutOwnerAsync(() => Task.FromResult(engine._index.DeletedSnapshots()), cancellationToken);
         public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => 
-            RunAsync(() => engine.LoadSnapshot(snapshotId) is { } snapshot && MaySee(snapshotId, snapshot.Group) ? snapshot : null, cancellationToken);
-        public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => RunAsync(() => engine.DeleteByHandAsync(snapshotIds, cancellationToken), cancellationToken);
-        public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => RunAsync(() => { engine.MarkSnapshot(snapshotId, notes, isProtected); return true; }, cancellationToken);
-        public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => RunAsync(() => engine.GetStatusAsync(cancellationToken), cancellationToken);
-        public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest maintenance, CancellationToken cancellationToken) => RunAsync(() => engine.MaintainAsync(maintenance, cancellationToken), cancellationToken);
+            RunAsync(() => engine.LoadSnapshot(snapshotId) is { } snapshot && MaySee(snapshotId, snapshot.Group, snapshot.Owner) ? snapshot : null, cancellationToken);
+        public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => RunWithoutOwnerAsync(() => engine.DeleteByHandAsync(snapshotIds, cancellationToken), cancellationToken);
+        public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => RunAsync(() => { RequireNoOwner(); engine.MarkSnapshot(snapshotId, notes, isProtected); return true; }, cancellationToken);
+        public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => RunWithoutOwnerAsync(() => engine.GetStatusAsync(cancellationToken), cancellationToken);
+        public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest maintenance, CancellationToken cancellationToken) => RunWithoutOwnerAsync(() => engine.MaintainAsync(maintenance, cancellationToken), cancellationToken);
 
         public Task KeepAliveAsync(CancellationToken cancellationToken)
         {

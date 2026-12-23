@@ -209,6 +209,7 @@ public sealed partial class RepositoryEngine
         foreach (var item in gone)
         {
             changed = true;
+            RememberDeleted(item.Info);
             // In the trash: MatBu has deleted it, and an index that does not know (put back from a backup, or the end of MatBu came in between) must not bring it back.
             if (isTakenOver || trash.Contains(item.FileName)) _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: true);
             else if (_index.SnapshotFile(item.Info.Id) is { Length: > 0 })
@@ -241,6 +242,7 @@ public sealed partial class RepositoryEngine
     /// <summary>A version whose blocks may be affected is walked through completely; the answer is exact, not a guess from the packs.</summary>
     private async Task RefreshSnapshotStatesAsync(CancellationToken cancellationToken)
     {
+        var claims = new Dictionary<string, OwnerClaim>();
         foreach (var item in _index.Snapshots())
         {
             if (item.State == SnapshotState.Ok && item.Packs.All(no => _index.FindPack(no) is { State: PackState.Ok })) continue;
@@ -248,7 +250,11 @@ public sealed partial class RepositoryEngine
             try { snapshot = LoadSnapshot(item.Info.Id); }
             catch (RepositoryDamagedException) { continue; }
             if (snapshot is null) continue;
-            var (packs, missing, isIncomplete) = await WalkAsync(snapshot, seen: null, cancellationToken);
+            // An index that is made anew from the target learns here whose the blocks are.
+            OwnerClaim? claim = null;
+            if (snapshot.Owner.Length > 0 && !claims.TryGetValue(snapshot.Owner, out claim)) claims.Add(snapshot.Owner, claim = new OwnerClaim(_index, snapshot.Owner, isProven: true, Today));
+            var (packs, missing, isIncomplete) = await WalkAsync(snapshot, seen: null, cancellationToken, claim);
+            claim?.Save();
             if (missing.Count == 0)
             {
                 if (item.State != SnapshotState.Ok && item.Packs.Length > 0) _logger.LogInformation("Version {Snapshot} of repository {Repository} is complete again", item.Info.Id, Location);

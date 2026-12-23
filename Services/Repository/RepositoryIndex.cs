@@ -43,7 +43,7 @@ internal sealed class IndexDamagedException(string message, Exception? inner = n
 /// packs, the version files), so a lost or damaged index costs time, never data. Blocks are looked up in SQLite (tens of millions fit); the packs
 /// (about 30,000 per TB) are kept in memory. Thread-safe.
 /// </summary>
-internal sealed class RepositoryIndex : IDisposable
+internal sealed partial class RepositoryIndex : IDisposable
 {
     private const int SchemaVersion = 1;
     /// <summary>
@@ -119,6 +119,8 @@ internal sealed class RepositoryIndex : IDisposable
                 CREATE INDEX IF NOT EXISTS snapshot_group ON snapshot(grp, created);
                 CREATE TABLE IF NOT EXISTS deleted_snapshot(id TEXT PRIMARY KEY, grp TEXT NOT NULL, deleted INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS owner(no INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS owned(owner INTEGER NOT NULL, hash BLOB NOT NULL, stored INTEGER NOT NULL, day INTEGER NOT NULL, PRIMARY KEY(owner, hash)) WITHOUT ROWID;
                 PRAGMA user_version=1;
                 """);
             _find = _connection.CreateCommand();

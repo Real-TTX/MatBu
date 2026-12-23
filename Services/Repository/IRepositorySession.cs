@@ -23,6 +23,13 @@ public sealed record SessionRequest
     public bool Quick { get; init; }
     /// <summary>Backup: brings versions of another repository with their id and time. Without this the repository gives both itself, whatever it is told.</summary>
     public bool IsCopy { get; init; }
+    /// <summary>
+    /// Whose computer this is (desktop client). Such a session sees, reads and is told only what belongs to this owner; for every other block it hears "missing", whether
+    /// somebody else has it or not. Only the server sets it, never the computer. Empty for MatBu itself and its Secondaries.
+    /// </summary>
+    public string Owner { get; init; } = "";
+    /// <summary>With an <see cref="Owner"/>: how many bytes all their versions may occupy; 0 = no limit.</summary>
+    public long OwnerLimit { get; init; }
 }
 
 public sealed record SessionInfo
@@ -34,6 +41,9 @@ public sealed record SessionInfo
     public bool ParentIntact { get; init; }
     /// <summary>The version this very run completed before its answer got lost.</summary>
     public SnapshotDocument? Completed { get; init; }
+    /// <summary>With an owner: what their blocks occupy, as if nobody else had any of them, and the limit (0 = none).</summary>
+    public long OwnerBytes { get; init; }
+    public long OwnerLimit { get; init; }
 }
 
 /// <summary>

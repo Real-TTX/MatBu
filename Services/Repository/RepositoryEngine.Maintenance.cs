@@ -35,6 +35,7 @@ public sealed partial class RepositoryEngine
             if (!_options.ReadOnly && EnsureClock(messages))
             {
                 if (request.Retention.Count > 0) deleted.AddRange(await ApplyRetentionAsync(request.Retention, cancellationToken));
+                await ForgetUnusedOwnedAsync(cancellationToken);
                 if (request.Cleanup || request.FreeNow) (removed, freed) = await CleanUpAsync(request.FreeNow, messages, cancellationToken);
             }
         }
@@ -140,6 +141,7 @@ public sealed partial class RepositoryEngine
     {
         await RetryAsync(() => _storage.MoveAsync("snapshots/" + item.FileName, TrashPath(item.FileName), cancellationToken), cancellationToken);
         _index.RemoveSnapshot(item.Info.Id, item.Info.Group, Now, remember: true);
+        RememberDeleted(item.Info);
         _logger.LogInformation("Version {Snapshot} ({Group}) of repository {Repository} was deleted", item.Info.Id, item.Info.Group, Location);
     }
 
@@ -531,7 +533,8 @@ public sealed partial class RepositoryEngine
             LastCleanupUtc = _index.GetMetaTime("last-cleanup"),
             LastCheckUtc = _index.GetMetaTime("last-check"),
             LastReconcileUtc = _index.GetMetaTime("last-reconcile"),
-            OpenSessions = SessionCount
+            OpenSessions = SessionCount,
+            OwnerBytes = _index.OwnerBytes()
         };
     }
 }

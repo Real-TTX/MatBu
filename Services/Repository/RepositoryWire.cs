@@ -218,6 +218,7 @@ public static class RepositoryWire
             RepositoryOwnershipException => new WireError("ownership", exception.Message),
             RepositoryNotFoundException => new WireError("notFound", exception.Message),
             RepositoryFullException => new WireError("full", exception.Message),
+            RepositoryLimitException => new WireError("limit", exception.Message),
             RepositorySessionLostException => new WireError("sessionLost", exception.Message),
             RepositoryException => new WireError("repository", exception.Message),
             InvalidDataException => new WireError("invalidData", exception.Message),
@@ -244,6 +245,7 @@ public static class RepositoryWire
             "ownership" => new RepositoryOwnershipException(message),
             "notFound" => new RepositoryNotFoundException(message),
             "full" => new RepositoryFullException(message),
+            "limit" => new RepositoryLimitException(message),
             "sessionLost" => new RepositorySessionLostException(message),
             "invalidData" => new InvalidDataException(message),
             _ => new RepositoryException(message)

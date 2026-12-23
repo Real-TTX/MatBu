@@ -32,6 +32,9 @@ public sealed class RepositoryDamagedException(string message, IReadOnlyList<Chu
 /// <summary>The target has no room left (MatBu keeps a reserve).</summary>
 public sealed class RepositoryFullException(string message) : RepositoryException(message);
 
+/// <summary>The owner of the session has used up the space an administrator gave them. Nothing old is deleted for it.</summary>
+public sealed class RepositoryLimitException(string message) : RepositoryException(message);
+
 /// <summary>The session is over (timeout, a failed write, a restart of the other side); the run has to open a new one.</summary>
 public sealed class RepositorySessionLostException(string message, Exception? inner = null) : RepositoryException(message, inner);
 
@@ -151,7 +154,7 @@ public sealed record SnapshotDocument
     public string Group { get; init; } = "";
     public string RunId { get; init; } = "";
     public long RunNumber { get; init; }
-    /// <summary>Reserved for the desktop client: whose version this is.</summary>
+    /// <summary>Desktop client: whose version this is. Empty for everything MatBu backs up itself.</summary>
     public string Owner { get; init; } = "";
     public DateTimeOffset CreatedUtc { get; init; }
     public string Parent { get; init; } = "";
@@ -187,6 +190,8 @@ public sealed record SnapshotInfo
     public bool IsUnreadable { get; init; }
     public bool Protected { get; init; }
     public string Notes { get; init; } = "";
+    /// <summary>Whose version this is (desktop client), else empty.</summary>
+    public string Owner { get; init; } = "";
     public string TokenId { get; init; } = "";
     public long BackupTime { get; init; }
 }
@@ -219,6 +224,8 @@ public sealed record RepositoryStatus
     public DateTimeOffset? LastCheckUtc { get; init; }
     public DateTimeOffset? LastReconcileUtc { get; init; }
     public int OpenSessions { get; init; }
+    /// <summary>What the blocks of each owner occupy (desktop client), each as if they were the only one.</summary>
+    public IReadOnlyDictionary<string, long> OwnerBytes { get; init; } = new Dictionary<string, long>();
 }
 
 public sealed record MaintenanceRequest
