@@ -112,7 +112,8 @@ public sealed partial class SambaServerTests : IAsyncLifetime
             for (var written = 0; written < 200; written++) await content.WriteAsync(block);
         }
         await mac.DoAsync($"put \"{file}\" band");
-        var (_, free) = await mac.UntilAsync(space => space.Free < 850 * 1000 * 1000 / 1024);
+        // It may be counted while the file is still arriving.
+        var (_, free) = await mac.UntilAsync(space => space.Free * 1024 <= 801_000_000);
         Assert.InRange(free * 1024, 780_000_000, 801_000_000);
 
         await ApplyAsync(Share(1, "lisa", 3 * GB));

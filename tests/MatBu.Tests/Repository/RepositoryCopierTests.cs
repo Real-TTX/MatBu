@@ -64,11 +64,21 @@ public sealed class RepositoryCopierTests
         int reads = 0, puts = 0;
         var goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (result, _) = await CopyAsync(source, target,
-            session => session.BeforeRead = _ => { if (Interlocked.Increment(ref reads) > 6 && puts > 2) goesOn.TrySetResult(); },
-            // The first one goes alone. The second arrives when another one is on its way and more has been read.
-            session => session.BeforePut = async _ => { if (Interlocked.Increment(ref puts) == 2) await goesOn.Task.WaitAsync(TimeSpan.FromSeconds(30)); });
+            session => session.BeforeRead = _ => { Interlocked.Increment(ref reads); GoOn(); },
+            // The first one goes alone. The second arrives when another one is on its way and more has been read, in whatever order that happens.
+            session => session.BeforePut = async _ =>
+            {
+                var put = Interlocked.Increment(ref puts);
+                GoOn();
+                if (put == 2) await goesOn.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            });
         Assert.Equal(new CopyResult(1), result);
         Assert.Equal(files.OrderBy(file => file.Key), (await target.ReadAsync(version.Id)).OrderBy(file => file.Key));
+
+        void GoOn()
+        {
+            if (Volatile.Read(ref reads) > 6 && Volatile.Read(ref puts) > 2) goesOn.TrySetResult();
+        }
     }
 
     [Fact]
