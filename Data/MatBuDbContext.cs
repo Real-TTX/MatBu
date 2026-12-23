@@ -25,6 +25,8 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
     public DbSet<RepositoryRecord> Repositories => Set<RepositoryRecord>();
     public DbSet<ProxmoxAccess> ProxmoxAccesses => Set<ProxmoxAccess>();
     public DbSet<TimeMachineAccess> TimeMachineAccesses => Set<TimeMachineAccess>();
+    public DbSet<DesktopProfile> DesktopProfiles => Set<DesktopProfile>();
+    public DbSet<DesktopDevice> DesktopDevices => Set<DesktopDevice>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -48,6 +50,10 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
         modelBuilder.Entity<RepositoryRecord>().ToTable("Repository");
         modelBuilder.Entity<ProxmoxAccess>().ToTable("ProxmoxAccess");
         modelBuilder.Entity<TimeMachineAccess>().ToTable("TimeMachineAccess");
+        modelBuilder.Entity<DesktopProfile>().ToTable("DesktopProfile");
+        modelBuilder.Entity<DesktopDevice>().ToTable("DesktopDevice");
+        modelBuilder.Entity<DesktopProfile>().HasIndex(x => x.UserId).IsUnique();
+        modelBuilder.Entity<DesktopDevice>().HasIndex(x => x.UserId);
         modelBuilder.Entity<RepositoryRecord>().HasIndex(x => x.ObjectId).IsUnique();
         modelBuilder.Entity<ProxmoxAccess>().HasIndex(x => x.Name).IsUnique();
         modelBuilder.Entity<TimeMachineAccess>().HasIndex(x => x.Name).IsUnique();

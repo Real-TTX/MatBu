@@ -180,6 +180,14 @@ public sealed class PersistentStore
         AddColumn(db, "MatBuInstance", "TimeMachinePort INTEGER NOT NULL DEFAULT 445");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TimeMachineAccess (Id INTEGER NOT NULL CONSTRAINT PK_TimeMachineAccess PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Name TEXT NOT NULL, ProtectedHash TEXT NOT NULL, Enabled INTEGER NOT NULL, LimitBytes INTEGER NOT NULL, HasFolder INTEGER NOT NULL, UsedBytes INTEGER NOT NULL, DiskFreeBytes INTEGER NOT NULL, DiskTotalBytes INTEGER NOT NULL, LastBackupDate TEXT NULL, LastWriteDate TEXT NULL, IsConnected INTEGER NOT NULL, IsReady INTEGER NOT NULL, ServerMessage TEXT NOT NULL, ServerDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TimeMachineAccess_Name ON TimeMachineAccess (Name)");
+        // People who back up their own computer (23.12.2026).
+        AddColumn(db, "BackupObject", "OwnerUserId INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "BackupTask", "OwnerUserId INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "TransferJob", "OwnerUserId INTEGER NOT NULL DEFAULT 0");
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS DesktopProfile (Id INTEGER NOT NULL CONSTRAINT PK_DesktopProfile PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL, Token TEXT NOT NULL, Enabled INTEGER NOT NULL, TargetId INTEGER NOT NULL, LimitBytes INTEGER NOT NULL, Retention TEXT NOT NULL, KeepAtLeast INTEGER NOT NULL, CopyTargetId INTEGER NOT NULL, CopyRetention TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_DesktopProfile_UserId ON DesktopProfile (UserId)");
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS DesktopDevice (Id INTEGER NOT NULL CONSTRAINT PK_DesktopDevice PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL, ObjectId INTEGER NOT NULL, TaskId INTEGER NOT NULL, Name TEXT NOT NULL, Platform TEXT NOT NULL, SystemVersion TEXT NOT NULL, AppVersion TEXT NOT NULL, TokenHash TEXT NOT NULL, LastSeenDate TEXT NULL, DisconnectedDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_DesktopDevice_UserId ON DesktopDevice (UserId)");
         if (!db.Users.Any()) ImportOrSeed(db);
         if (!db.Instances.Any())
         {
@@ -243,7 +251,9 @@ public sealed class PersistentStore
                 NotificationDeliveries = tables.Load<NotificationDelivery>(),
                 Repositories = tables.Load<RepositoryRecord>(),
                 ProxmoxAccesses = tables.Load<ProxmoxAccess>(),
-                TimeMachineAccesses = tables.Load<TimeMachineAccess>()
+                TimeMachineAccesses = tables.Load<TimeMachineAccess>(),
+                DesktopProfiles = tables.Load<DesktopProfile>(),
+                DesktopDevices = tables.Load<DesktopDevice>()
             };
         }
     }
@@ -302,7 +312,9 @@ public sealed class PersistentStore
                 BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList(),
                 Repositories = db.Repositories.AsNoTracking().ToList(),
                 ProxmoxAccesses = db.ProxmoxAccesses.AsNoTracking().ToList(),
-                TimeMachineAccesses = db.TimeMachineAccesses.AsNoTracking().ToList()
+                TimeMachineAccesses = db.TimeMachineAccesses.AsNoTracking().ToList(),
+                DesktopProfiles = db.DesktopProfiles.AsNoTracking().ToList(),
+                DesktopDevices = db.DesktopDevices.AsNoTracking().ToList()
             };
         }
     }

@@ -2,7 +2,7 @@ namespace MatBu.Models;
 
 using System.ComponentModel.DataAnnotations.Schema;
 
-public enum ObjectKind { Smb, LocalFolder, MatBuSlave, DockerVolume, Proxmox, ProxmoxBackupServer }
+public enum ObjectKind { Smb, LocalFolder, MatBuSlave, DockerVolume, Proxmox, ProxmoxBackupServer, DesktopClient }
 public enum ObjectDirection { Source, Target, Both }
 public enum ObjectStatus { Healthy, Warning, Offline }
 public enum UserRole { Admin, User, Operator }
@@ -53,6 +53,8 @@ public sealed class BackupObject : AuditedEntity
     public DateTimeOffset? LastTestDate { get; set; }
     public string LastTestMessage { get; set; } = "";
     public long InstanceId { get; set; } = 1;
+    /// <summary>The person whose computer this is (<see cref="ObjectKind.DesktopClient"/>), else 0.</summary>
+    public long OwnerUserId { get; set; }
     [NotMapped] public string? SmbUsername { get; set; }
     [NotMapped] public string? SmbPassword { get; set; }
 }
@@ -87,6 +89,8 @@ public sealed class TransferJob : AuditedEntity
     public string TaskToken { get; set; } = "";
     public string TaskName { get; set; } = "";
     public string LabelSnapshotJson { get; set; } = "[]";
+    /// <summary>The person whose computer was backed up, else 0. Only this person opens the files.</summary>
+    public long OwnerUserId { get; set; }
     public string TransferId { get; set; } = "";
     public int Attempt { get; set; } = 1;
     public string State { get; set; } = "Running";
@@ -164,6 +168,8 @@ public sealed class BackupTask : AuditedEntity
 {
     public string Token { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
+    /// <summary>The person whose computer this job backs up, else 0. Such a job is started by the computer, never by MatBu.</summary>
+    public long OwnerUserId { get; set; }
     public long SourceId { get; set; }
     public long TargetId { get; set; }
     public BackupMethod Method { get; set; } = BackupMethod.Full;
@@ -317,6 +323,8 @@ public sealed class AppData
     private List<RepositoryRecord>? _repositories;
     private List<ProxmoxAccess>? _proxmoxAccesses;
     private List<TimeMachineAccess>? _timeMachineAccesses;
+    private List<DesktopProfile>? _desktopProfiles;
+    private List<DesktopDevice>? _desktopDevices;
 
     public AppData() { }
     internal AppData(Data.IAppTables tables) => _tables = tables;
@@ -341,6 +349,8 @@ public sealed class AppData
     public List<RepositoryRecord> Repositories { get => Get(ref _repositories); set => Set(ref _repositories, value); }
     public List<ProxmoxAccess> ProxmoxAccesses { get => Get(ref _proxmoxAccesses); set => Set(ref _proxmoxAccesses, value); }
     public List<TimeMachineAccess> TimeMachineAccesses { get => Get(ref _timeMachineAccesses); set => Set(ref _timeMachineAccesses, value); }
+    public List<DesktopProfile> DesktopProfiles { get => Get(ref _desktopProfiles); set => Set(ref _desktopProfiles, value); }
+    public List<DesktopDevice> DesktopDevices { get => Get(ref _desktopDevices); set => Set(ref _desktopDevices, value); }
 
     private List<T> Get<T>(ref List<T>? list) where T : class => list ??= _tables?.Load<T>() ?? [];
 
