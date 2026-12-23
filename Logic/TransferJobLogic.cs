@@ -92,7 +92,7 @@ public static class TransferJobLogic
         job is { Method: BackupMethod.Deduplicated, SourceObjectKind: nameof(ObjectKind.Proxmox), TaskId: > 0, SnapshotId: > 0, RetentionExpired: false } &&
         !string.IsNullOrWhiteSpace(job.ResolvedDestination);
 
-    /// <summary>The runs, newest change first; only those of <paramref name="ids"/> and in <paramref name="state"/> when given (the live pages ask for what they show).</summary>
+    /// <summary>The runs, newest change first; only those of <paramref name="ids"/> and in <paramref name="state"/> (several separated by commas) when given (the live pages ask for what they show).</summary>
     public static IReadOnlyList<TransferJob> List(Biz biz, IReadOnlyCollection<long>? ids = null, string? state = null)
     {
         biz.RequireSignedIn();
@@ -105,7 +105,8 @@ public static class TransferJobLogic
 
         if (!string.IsNullOrWhiteSpace(state))
         {
-            query = query.Where(job => job.State.Equals(state.Trim(), StringComparison.OrdinalIgnoreCase));
+            var states = state.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            query = query.Where(job => states.Contains(job.State));
         }
 
         return query.OrderByDescending(job => job.UpdateDate).ToList();

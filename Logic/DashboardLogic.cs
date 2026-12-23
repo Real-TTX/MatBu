@@ -22,8 +22,9 @@ public sealed record DashboardInstance(MatBuInstance Instance, bool Online);
 public sealed record DashboardTask(BackupTask Task, BackupStorageMetrics Storage, bool CanBrowse);
 
 /// <summary>Everything the dashboard shows, read at one moment.</summary>
+/// <param name="ActiveJobs">The runs that are at work and those that wait for a Secondary.</param>
 public sealed record DashboardOverview(
-    IReadOnlyList<TransferJob> RunningJobs,
+    IReadOnlyList<TransferJob> ActiveJobs,
     IReadOnlyList<TransferJob> RecentJobs,
     IReadOnlyList<DashboardActivityDay> ActivityDays,
     IReadOnlyList<DashboardInstance> Instances,
@@ -95,7 +96,7 @@ public static class DashboardLogic
 
         var runs = data.TransferJobs;
         return new DashboardOverview(
-            runs.Where(item => item.State == TransferJobLogic.Running).OrderByDescending(item => item.UpdateDate).ToList(),
+            runs.Where(item => TransferJobLogic.IsActive(item.State)).OrderByDescending(item => item.UpdateDate).ToList(),
             runs.OrderByDescending(item => item.UpdateDate).Take(RecentRunCount).ToList(),
             Activity(runs, now),
             instances,

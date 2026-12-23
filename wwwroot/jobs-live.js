@@ -1,7 +1,7 @@
 /* Live rows of runs (dashboard, history). Every element with data-jobs-live is a live area of its own, with rows tr[data-job-id] that carry
    their state in data-job-status; a page may hold several areas, none touches the rows of another.
-   - data-jobs-live="running" (dashboard): the area lists every running run, so a run that starts or ends reloads the page (its figures
-     and lists change with it). Otherwise only the rows of runs that are not finished are asked for (?ids=); a page of finished runs
+   - data-jobs-live="running" (dashboard): the area lists every run that runs or waits, so one that starts, waits or ends reloads the page (its
+     figures and lists change with it). Otherwise only the rows of runs that are not finished are asked for (?ids=); a page of finished runs
      polls nothing.
    - No poll in a hidden tab or while the connection is down (window.MatBuConnection); at once when the tab or the connection is back.
    - 401: the session has ended, to the sign-in. Any other failure marks the area as not current (is-stale) until the next answer. */
@@ -158,10 +158,11 @@
     const runningMode = area.dataset.jobsLive === 'running';
     let busy = false;
     let leaving = false;
+    let changed = false;
     const rows = () => Array.from(area.querySelectorAll('tr[data-job-id]'));
 
     const address = () => {
-      if (runningMode) return '/api/transfer-jobs?state=Running';
+      if (runningMode) return '/api/transfer-jobs?state=Running,Queued';
       const ids = rows().filter(row => !FINAL.has(row.dataset.jobStatus)).map(row => row.dataset.jobId);
       return ids.length > 0 ? `/api/transfer-jobs?ids=${ids.map(encodeURIComponent).join(',')}` : null;
     };
@@ -174,9 +175,9 @@
     function apply(jobs) {
       const byId = new Map(jobs.map(job => [String(job.id), job]));
       if (runningMode) {
-        const shown = rows().map(row => row.dataset.jobId);
-        const changed = shown.length !== byId.size || shown.some(id => !byId.has(id));
-        // A run started or ended: the figures, the chart and the lists of the page are no longer right.
+        const shown = rows();
+        changed ||= shown.length !== byId.size || shown.some(row => byId.get(row.dataset.jobId)?.state !== row.dataset.jobStatus);
+        // A run started, waits or ended: the figures, the chart and the lists of the page are no longer right.
         if (changed && Date.now() - loadedAt >= MIN_RELOAD_GAP) { leave(); return; }
       }
       for (const row of rows()) {

@@ -7,7 +7,9 @@
     ViewData["Heading"] = $"{Model.Greeting}, {Model.CurrentUser!.UserName}";
     ViewData["Sub"] = "Laufzeitstatus deiner Jobs, Backupversionen, Instanzen und Restore-Ausführungen.";
     var overview = Model.Overview;
-    var running = overview.RunningJobs.Count;
+    var active = overview.ActiveJobs.Count;
+    var running = overview.ActiveJobs.Count(job => job.State == TransferJobLogic.Running);
+    var waiting = active - running;
     // The share of a day's bar in the chart (of the busiest day of the week): the script of the toolkit sets the width from data-value.
     string Share(int value) => (value * 100d / overview.MaxActivityValue).ToString("0.##", CultureInfo.InvariantCulture);
 }
@@ -30,7 +32,7 @@
         @Ui.Icon("activity", "mat-stat__icon")
         <span class="mat-stat__label">Laufend</span>
         <span class="mat-stat__value">@running</span>
-        <span class="mat-stat__delta">@(running == 0 ? "Aktuell keine Übertragung" : $"{running} Übertragung(en) aktiv")</span>
+        <span class="mat-stat__delta">@(running == 0 ? "Aktuell keine Übertragung" : $"{running} Übertragung(en) aktiv")@(waiting == 0 ? "" : $" · {waiting} wartend")</span>
     </a>
     <a class="mat-stat @(overview.CompletedBackups24Hours > 0 ? "mat-stat--success" : "")" asp-page="/Jobs" asp-route-StatusFilter="@TransferJobLogic.Completed">
         @Ui.Icon("check-circle", "mat-stat__icon")
@@ -52,14 +54,14 @@
     </a>
 </section>
 
-@* data-jobs-live="running": jobs-live.js keeps the rows up to date and reloads the page when a run starts or ends (figures and lists change). *@
+@* data-jobs-live="running": jobs-live.js keeps the rows up to date and reloads the page when a run starts, waits or ends (figures and lists change). *@
 <section class="mat-card" data-jobs-live="running" aria-labelledby="running-title">
     <div class="mat-card__head">
         @Ui.Icon("activity")
         <h2 class="mat-card__title" id="running-title">Aktive Ausführungen</h2>
         <a class="mat-btn mat-btn--ghost mat-btn--sm mat-ms-auto" asp-page="/Jobs"><span>Historie</span>@Ui.Icon("chevron-right")</a>
     </div>
-    @if (running == 0)
+    @if (active == 0)
     {
         <div class="mat-card__body mat-row mat-row--nowrap">
             @Ui.Icon("check-circle", "mat-text-success")
@@ -70,10 +72,10 @@
     {
         <div class="mat-table-wrap">
             <table class="mat-table">
-                <caption class="mat-sr-only">Laufende Ausführungen</caption>
+                <caption class="mat-sr-only">Laufende und wartende Ausführungen</caption>
                 <thead><tr><th scope="col">Job und Weg</th><th scope="col">Status und Fortschritt</th><th scope="col" class="mat-hide-sm">Live</th><th scope="col"><span class="mat-sr-only">Aktionen</span></th></tr></thead>
                 <tbody>
-                @foreach (var job in overview.RunningJobs)
+                @foreach (var job in overview.ActiveJobs)
                 {
                     var progress = RunFormat.Progress(job);
                     <tr data-job-id="@job.Id" data-job-status="@job.State">

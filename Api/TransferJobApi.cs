@@ -14,7 +14,7 @@ public static class TransferJobApi
 
     public static void MapTransferJobApi(this WebApplication app)
     {
-        // ?ids=1,2,3 and ?state=Running narrow the list to what a live page shows; without them every run.
+        // ?ids=1,2,3 and ?state=Running,Queued narrow the list to what a live page shows; without them every run.
         app.MapGet("/api/transfer-jobs", ([FromServices] Biz biz, string? ids, string? state) =>
             Results.Ok(TransferJobLogic.List(biz, ParseIds(ids), state)));
 

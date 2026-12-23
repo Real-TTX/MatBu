@@ -89,7 +89,7 @@ public sealed class RunsLogicTests : IDisposable
         Assert.Equal(3, TransferJobLogic.History(Viewer, new TransferJobFilter()).Rows.Count);
         Assert.NotNull(TransferJobLogic.Get(Viewer, 100));
         Assert.Equal(3, ProtocolLogic.List(Viewer, new ProtocolFilter()).Entries.Count);
-        Assert.Single(DashboardLogic.Overview(Viewer).RunningJobs);
+        Assert.Single(DashboardLogic.Overview(Viewer).ActiveJobs);
     }
 
     [Fact]
@@ -238,7 +238,7 @@ public sealed class RunsLogicTests : IDisposable
     public void Dashboard_CountsTheLastDay()
     {
         var overview = DashboardLogic.Overview(Viewer);
-        Assert.Equal([102], overview.RunningJobs.Select(job => job.Id));
+        Assert.Equal([102], overview.ActiveJobs.Select(job => job.Id));
         Assert.Equal(1, overview.CompletedBackups24Hours);
         Assert.Equal(1, overview.FailedJobs24Hours);
         Assert.Equal(7, overview.ActivityDays.Count);
@@ -247,6 +247,16 @@ public sealed class RunsLogicTests : IDisposable
         Assert.Equal(1, overview.OnlineInstances);
         Assert.All(overview.Tasks, task => Assert.True(task.CanBrowse));
         Assert.True(overview.Tasks.Single(task => task.Task.Id == 20).Storage.HasBackup);
+    }
+
+    /// <summary>The page asks for exactly the runs it lists; it would reload again and again otherwise.</summary>
+    [Fact]
+    public void Dashboard_AlsoListsARunThatWaits()
+    {
+        Viewer.Store.UpdateJob(101, job => job.State = TransferJobLogic.Waiting);
+
+        Assert.Equal([102, 101], DashboardLogic.Overview(Viewer).ActiveJobs.Select(job => job.Id).OrderDescending());
+        Assert.Equal([102, 101], TransferJobLogic.List(Viewer, state: "Running,Queued").Select(job => job.Id).OrderDescending());
     }
 
     [Fact]
