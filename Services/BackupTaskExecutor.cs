@@ -996,6 +996,12 @@ public sealed partial class BackupTaskExecutor(
             if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned)
                 (isFurtherAttempt, planned.NextRetryDate, planned.State, planned.UpdateDate) = (planned.NextRetryDate is not null, null, waitingPhase is null ? "Läuft" : "Geplant", now);
             hasWaited = previous?.State == "Queued";
+            if (hasWaited && waitingPhase is null && BackupScheduler.StartsAnew(task, source.Kind) && now - previous!.CreateDate > TimeSpan.FromDays(1))
+            {
+                // The guests it saved before it had to wait are due again.
+                (previous.State, previous.Phase, previous.Error, previous.UpdateDate) = ("Abgebrochen", JobPhase.Cancelled, "Der Standort war lange nicht erreichbar; ein neuer Lauf sichert alle Gäste.", now);
+                hasWaited = false;
+            }
             // "Running" is one whose end could not be written.
             if (previous is not null && !string.IsNullOrWhiteSpace(previous.TransferId) &&
                 (hasWaited || previous.State is "Fehler" or "Running" && (isFurtherAttempt || !BackupScheduler.StartsAnew(task, source.Kind))))

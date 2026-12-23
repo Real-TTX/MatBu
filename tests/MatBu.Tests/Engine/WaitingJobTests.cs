@@ -126,6 +126,24 @@ public sealed class WaitingJobTests : IAsyncDisposable
         Assert.Equal((1, "Abgebrochen"), (_rig.Store.Query(data => data.TransferJobs.Count), Run.State));
     }
 
+    /// <summary>A run of Proxmox that goes on leaves out the guests it has saved already.</summary>
+    [Theory]
+    [InlineData(1, "Fehler", 1)]
+    [InlineData(48, "Abgebrochen", 2)]
+    public async Task Proxmox_starts_anew_after_a_long_wait(int hours, string expected, int runs)
+    {
+        _rig.Store.Update(data =>
+        {
+            var source = data.Objects.Single(item => item.Id == 1);
+            (source.InstanceId, source.Kind, source.Location) = (1, ObjectKind.Proxmox, "https://127.0.0.1:1/pve");
+            data.TransferJobs.Add(new TransferJob { Id = 5, TaskId = 3, TransferId = Guid.NewGuid().ToString("N"), State = "Queued", CreateDate = DateTimeOffset.UtcNow.AddHours(-hours) });
+        });
+
+        await _rig.RunAsync();
+
+        Assert.Equal((expected, runs), (_rig.Store.FindJob(5)!.State, _rig.Store.Query(data => data.TransferJobs.Count)));
+    }
+
     [Theory]
     [InlineData(true, 4)]
     [InlineData(false, 1)]
