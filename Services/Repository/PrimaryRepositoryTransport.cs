@@ -25,19 +25,20 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
     private readonly RepositoryConnectionOptions _options;
     private readonly PutPacer _pacer;
 
-    public PrimaryRepositoryTransport(HttpClient client, string primaryEndpoint, string instanceToken, string sessionId, ILogger logger, RepositoryConnectionOptions? options = null)
+    public PrimaryRepositoryTransport(HttpClient client, string primaryEndpoint, string instanceToken, string sessionId, ILogger logger, RepositoryConnectionOptions? options = null, bool isComputer = false)
     {
         _options = options ?? new RepositoryConnectionOptions();
-        _primary = new PrimaryRepositoryConnection(client, primaryEndpoint, instanceToken, _options);
+        _primary = new PrimaryRepositoryConnection(client, primaryEndpoint, instanceToken, _options, isComputer);
         _sessionId = sessionId;
         _logger = logger;
         _pacer = new PutPacer(_options.PutTime);
     }
 
     /// <summary>Uses the session with this id: asks the Primary for its <see cref="SessionInfo"/> and returns it ready for a run.</summary>
-    public static async Task<IRepositorySession> OpenAsync(HttpClient client, string primaryEndpoint, string instanceToken, string sessionId, ILogger logger, CancellationToken cancellationToken, RepositoryConnectionOptions? options = null)
+    /// <param name="isComputer">Not a Secondary but the computer of a person, with the token it got when it was connected (<c>Api/DesktopApi.cs</c>).</param>
+    public static async Task<IRepositorySession> OpenAsync(HttpClient client, string primaryEndpoint, string instanceToken, string sessionId, ILogger logger, CancellationToken cancellationToken, RepositoryConnectionOptions? options = null, bool isComputer = false)
     {
-        var transport = new PrimaryRepositoryTransport(client, primaryEndpoint, instanceToken, sessionId, logger, options);
+        var transport = new PrimaryRepositoryTransport(client, primaryEndpoint, instanceToken, sessionId, logger, options, isComputer);
         return new RemoteRepositorySession(transport, RepositoryWire.FromJson<SessionInfo>(await transport.RepeatAsync(HttpMethod.Get, "", default, cancellationToken)), options);
     }
 
@@ -156,9 +157,9 @@ internal static class RepositoryHeaders
 internal sealed class PrimaryUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>Single requests to the Primary, with the token of this Secondary, that end only when nothing moves any more.</summary>
-internal sealed class PrimaryRepositoryConnection(HttpClient client, string endpoint, string token, RepositoryConnectionOptions options)
+internal sealed class PrimaryRepositoryConnection(HttpClient client, string endpoint, string token, RepositoryConnectionOptions options, bool isComputer = false)
 {
-    private readonly string _base = endpoint.TrimEnd('/') + "/api/secondary/repository/v1/";
+    private readonly string _base = endpoint.TrimEnd('/') + (isComputer ? "/api/desktop/v1/" : "/api/secondary/repository/v1/");
 
     /// <summary><see cref="PrimaryUnavailableException"/> for everything that may be over in a moment. Every other answer is the caller's to judge.</summary>
     public async Task<PrimaryResponse> SendAsync(HttpMethod method, string path, ReadOnlyMemory<byte> body, IEnumerable<(string Name, string Value)> headers, CancellationToken cancellationToken)
@@ -168,7 +169,8 @@ internal sealed class PrimaryRepositoryConnection(HttpClient client, string endp
         try
         {
             using var request = new HttpRequestMessage(method, _base + path);
-            request.Headers.TryAddWithoutValidation(RepositoryHeaders.Token, token);
+            if (isComputer) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            else request.Headers.TryAddWithoutValidation(RepositoryHeaders.Token, token);
             foreach (var (name, value) in headers) request.Headers.TryAddWithoutValidation(name, value);
             if (method != HttpMethod.Get) request.Content = new PacedContent(body, guard.Moved);
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, guard.Token);
