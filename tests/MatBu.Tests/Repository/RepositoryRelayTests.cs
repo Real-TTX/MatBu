@@ -709,6 +709,33 @@ public sealed class RepositoryRelayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Behind_a_Secondary_too_nobody_hears_of_the_blocks_of_somebody_else()
+    {
+        await using var site = StartSite();
+        Task<IRepositorySession> OpenAs(string owner, SessionPurpose purpose, long limit = 0) => _primary.Relay.OpenAsync(SiteB, new SessionRequest
+        {
+            Purpose = purpose, Group = purpose == SessionPurpose.Backup ? "task/" + owner : "", RunId = purpose == SessionPurpose.Backup ? "run-" + owner : "", Owner = owner, OwnerLimit = limit
+        }, "{\"target\":\"nas-b\"}", default);
+
+        string id;
+        await using (var anna = await OpenAs("anna", SessionPurpose.Backup)) id = (await RepositoryFixture.SaveAsync(anna, Files(), "task/anna", "run-anna")).Id;
+        var block = ChunkId.Of(RepositoryFixture.Cut(Files().Values.MaxBy(content => content.Length)!).First().Span);
+        await using (var ben = await OpenAs("ben", SessionPurpose.Backup, limit: 1))
+        {
+            Assert.True((await ben.MissingAsync([block], default))[0]);
+            Assert.Null(await ben.GetSnapshotAsync(id, default));
+            Assert.Empty(await ben.ListSnapshotsAsync(null, default));
+            await Assert.ThrowsAnyAsync<RepositoryException>(() => ben.ReadAsync([block], default));
+            // The limit arrives there as well.
+            await Assert.ThrowsAnyAsync<RepositoryException>(() => RepositoryFixture.SaveAsync(ben, Files(), "task/ben", "run-ben"));
+        }
+
+        await using var reader = await OpenAs("anna", SessionPurpose.Read);
+        Assert.True(reader.Info.OwnerBytes > 0);
+        AssertSame(Files(), await RestoreAsync(reader, id));
+    }
+
+    [Fact]
     public async Task Tokens_and_what_names_the_target_appear_in_no_log_and_no_message()
     {
         await using var site = StartSite();
