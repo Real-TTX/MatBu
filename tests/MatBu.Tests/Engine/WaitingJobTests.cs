@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace MatBu.Tests.Engine;
@@ -80,12 +81,20 @@ public sealed class WaitingJobTests : IAsyncDisposable
     [Fact]
     public async Task A_run_shows_an_outage_bridges_it_and_waits_when_it_lasts_without_using_an_attempt()
     {
+        _rig.Get<BackupTaskExecutor>().LineCheck = TimeSpan.FromMilliseconds(300);
         _isUp = true;
         await _worker.StartAsync(CancellationToken.None);
         await UntilAsync(() => !_given.IsEmpty, "It does not begin.");
         var phase = Run.Phase;
 
         _isUp = false;
+        // On a busy disk the run looks at the line again before it could write down what it saw.
+        await using (var busy = new SqliteConnection($"Data Source={Path.Combine(_rig.DataPath, "matbu.db")}"))
+        {
+            await busy.OpenAsync();
+            await using var transaction = busy.BeginTransaction(deferred: false);
+            await Task.Delay(1900);
+        }
         await UntilAsync(() => Run.Phase == WaitsForB, "The outage is not shown.");
         Assert.Equal("Running", Run.State);
         _isUp = true;

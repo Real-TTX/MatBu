@@ -55,7 +55,14 @@ public sealed partial class BackupTaskExecutor(
         var route = $"{source.Name} auf {sourceInstance.Name} → {target.Name} auf {targetInstance.Name}";
         var begin = DateTimeOffset.UtcNow;
         string? phaseBefore = null;
-        using var line = new Timer(_ => phaseBefore = ShowLine(job.Id, [sourceInstance, targetInstance], phaseBefore), null, LineCheck, LineCheck);
+        var looking = new Lock();
+        using var line = new Timer(_ =>
+        {
+            // On a busy disk the next look begins before this one is through, and would forget what the run showed before.
+            if (!looking.TryEnter()) return;
+            try { phaseBefore = ShowLine(job.Id, [sourceInstance, targetInstance], phaseBefore); }
+            finally { looking.Exit(); }
+        }, null, LineCheck, LineCheck);
 
         try
         {
