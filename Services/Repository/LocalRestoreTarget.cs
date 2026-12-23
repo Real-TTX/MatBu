@@ -25,6 +25,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
     private FolderList? _folders;
     private readonly RestoreNames _names = new();
     private bool? _ignoresCase;
+    private string? _startingFolder;
+    private readonly HashSet<string> _unswept = new(StringComparer.Ordinal);
 
     /// <summary>Every file is forced onto the disk before it counts. A disk does that for many files in the time it takes for one, so many are on their way at once.</summary>
     public int Parallelism => 32;
@@ -56,7 +58,14 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
         return isFolder ? Existing.Folder : Existing.File;
     }
 
-    public void Starting(ManifestEntry entry) => _names.Add(entry);
+    public void Starting(ManifestEntry entry)
+    {
+        _names.Add(entry);
+        // The entries of a folder follow each other, so each folder is noted once.
+        if (_startingFolder == entry.Folder) return;
+        _startingFolder = entry.Folder;
+        lock (_gate) _unswept.Add(entry.Folder);
+    }
 
     /// <summary>The place of an entry, after every folder above it was looked at and created where it was missing.</summary>
     private string Prepare(ManifestEntry entry)
@@ -68,6 +77,8 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             EnsurePresent();
             if (_ignoresCase ??= IgnoresCase()) _names.EnsureFree(entry);
             EnsureFolders(entry.Folder);
+            // Before anything of this run has such a name in there.
+            if (_unswept.Remove(entry.Folder)) RemoveLeftovers(FullPath(entry.Folder));
         }
         return FullPath(entry.Path);
     }
@@ -75,7 +86,7 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
     /// <summary>Not a question of the system: a share or a disk of Windows may be mounted here on Linux.</summary>
     private bool IgnoresCase()
     {
-        var name = $".matbu-{Guid.NewGuid():N}.partial";
+        var name = RestoreContent.NewPartialName();
         var path = FullPath(name);
         try
         {
@@ -117,7 +128,31 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
     private RestoreTargetException Gone(Exception? inner = null) => new($"Das Ziel „{root}“ ist nicht mehr da. Ist der Datenträger oder die Freigabe eingehängt?", inner);
 
     /// <summary>A new, unused name in the folder of the entry; short, so it fits wherever the real name does.</summary>
-    private static string PartialOf(string path) => Path.Join(Path.GetDirectoryName(path), $".matbu-{Guid.NewGuid():N}.partial");
+    private static string PartialOf(string path) => Path.Join(Path.GetDirectoryName(path), RestoreContent.NewPartialName());
+
+    /// <summary>Half written files of a restore that a power loss cut off. They are only in the way, so an error here is none of the restore.</summary>
+    private static void RemoveLeftovers(string folder)
+    {
+        try
+        {
+            var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true };
+            foreach (var path in Directory.GetFileSystemEntries(folder, "*" + RestoreContent.PartialEnding, options))
+                if (RestoreContent.IsPartialName(Path.GetFileName(path)) && IsAbandoned(path)) Remove(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>A file that another restore is still writing cannot be opened for oneself alone.</summary>
+    private static bool IsAbandoned(string path)
+    {
+        if (Look(path) is var kind and not Existing.File) return kind != Existing.Folder;
+        try
+        {
+            using var alone = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
 
     private static void Remove(string path)
     {

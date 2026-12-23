@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using MatBu.Logic;
 
 namespace MatBu.Services.Repository;
@@ -13,6 +14,7 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
     private readonly SmbFolderCache _folders = SmbClientService.FoldersOf(location);
     private readonly List<ManifestEntry> _written = [];
     private readonly RestoreNames _names = new();
+    private readonly ConcurrentDictionary<string, Lazy<Task>> _swept = new(StringComparer.Ordinal);
     private long _links;
 
     private SmbClientService Smb => smb;
@@ -54,6 +56,7 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
     {
         var path = PathOf(entry);
         _names.EnsureFree(entry);
+        await _swept.GetOrAdd(entry.Folder, folder => new Lazy<Task>(() => RemoveLeftoversAsync(folder, cancellationToken))).Value;
         Action<long>? advanced = Advanced is { } report ? position => report(entry, position) : null;
         var existing = await AskAsync(() => smb.FindSourceAsync(location, path, credential, cancellationToken));
         if (existing is { IsFolder: false } file && file.Size == entry.Size && await RestoreContent.IsSameAsync(entry, reader, new PieceReader(this, path, entry.Size).ReadAsync, advanced, cancellationToken))
@@ -62,7 +65,7 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
             return true;
         }
 
-        var partial = $"{path}.{Guid.NewGuid().ToString("N")[..8]}.partial";
+        var partial = PathOf(entry with { Name = RestoreContent.NewPartialName() });
         var (writing, readingBack) = RestoreContent.InHalves(entry.Size, advanced);
         try
         {
@@ -76,6 +79,20 @@ public sealed class SmbRestoreTarget(SmbClientService smb, string location, stri
             try { await smb.DeleteFileAsync(location, partial, credential, CancellationToken.None, repeats: 0); }
             catch (IOException) { /* the message of what went wrong is the one that counts */ }
             throw;
+        }
+    }
+
+    /// <summary>Half written files of a restore that was cut off, before this one writes its first file into the folder. They are only in the way, so an error here is none of the restore.</summary>
+    private async Task RemoveLeftoversAsync(string folder, CancellationToken cancellationToken)
+    {
+        var path = folder.Length == 0 ? folderName : folderName + "/" + folder;
+        List<SmbEntry>? entries;
+        try { entries = await AskAsync(() => smb.ListSourceAsync(location, path, credential, cancellationToken)); }
+        catch (SmbOperationException) { return; }
+        foreach (var entry in entries?.Where(entry => !entry.IsFolder && RestoreContent.IsPartialName(entry.Name)) ?? [])
+        {
+            try { await smb.DeleteFileAsync(location, path + "/" + entry.Name, credential, cancellationToken, repeats: 0); }
+            catch (SmbOperationException) { }
         }
     }
 

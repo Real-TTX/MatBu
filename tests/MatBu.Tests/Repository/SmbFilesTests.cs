@@ -272,6 +272,24 @@ public sealed class SmbFilesTests
         Assert.Single(share.Memory.Files("a.jpg"));
     }
 
+    [Theory, Shares, RealShare]
+    public async Task Half_written_files_of_a_restore_that_was_cut_off_are_removed(bool isReal)
+    {
+        await using var share = new SmbTestShare(isReal);
+        await using var repository = await RepositoryFixture.CreateAsync();
+        var saved = await repository.SaveAsync(new Dictionary<string, byte[]> { ["a.txt"] = [1], ["tief/b.txt"] = [2], ["tief/c.txt"] = [3] });
+        var target = share.Location + @"\zurück";
+        string[] gone = [RestoreContent.NewPartialName(), "tief/" + RestoreContent.NewPartialName(), "tief/" + RestoreContent.NewPartialName()];
+        string[] kept = ["tief/film.partial", "fremd/" + RestoreContent.NewPartialName()];
+        foreach (var path in gone.Concat(kept)) await WriteAsync(share, target, path, [9], Summer);
+
+        var report = await RestoreAsync(repository, share, saved.Id, share.Location, "zurück");
+        Assert.Equal((3, 0), (report.Files, report.ErrorCount));
+        foreach (var path in gone) Assert.Null(await share.Smb.FindSourceAsync(target, path, share.Credential, default));
+        foreach (var path in kept) Assert.NotNull(await share.Smb.FindSourceAsync(target, path, share.Credential, default));
+        Assert.Equal([3], await ReadAsync(share, target, "tief/c.txt", 1));
+    }
+
     [Fact]
     public async Task A_full_share_ends_the_restore_with_the_reason()
     {

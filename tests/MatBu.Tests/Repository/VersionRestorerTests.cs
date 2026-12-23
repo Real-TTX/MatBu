@@ -191,6 +191,57 @@ public class VersionRestorerTests
     }
 
     [Fact]
+    public async Task HalfWrittenFilesOfARestoreThatWasCutOffAreRemoved()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("a.txt", "a");
+        fixture.Write("dir/same.txt", "same");
+        fixture.Write("dir/deep/b.txt", "b");
+        // The backed up folder has such a file as well: it belongs to the version and comes back.
+        var saved = "dir/" + RestoreContent.NewPartialName();
+        fixture.Write(saved, "saved");
+        var version = await fixture.BackupAsync();
+
+        string Leftover(string folder) => BackupFixture.WriteBelow(fixture.Restored, folder + RestoreContent.NewPartialName(), Text("half"));
+        string[] gone = [Leftover(""), Leftover("dir/"), Leftover("dir/"), Leftover("dir/deep/")];
+        BackupFixture.WriteBelow(fixture.Restored, "dir/same.txt", Text("same"));
+        string[] kept = [Leftover("other/"), .. new[] { "dir/.matbu-1.partial", "dir/film.partial", $"dir/.matbu-{new string('x', 32)}.partial" }.Select(name => BackupFixture.WriteBelow(fixture.Restored, name, Text("foreign")))];
+        var folder = Path.Combine(fixture.Restored, "dir", RestoreContent.NewPartialName());
+        Directory.CreateDirectory(folder);
+        // Another restore is still writing this one.
+        var busy = Path.Combine(fixture.Restored, "dir", RestoreContent.NewPartialName());
+        await using var writing = new FileStream(busy, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+
+        for (var run = 0; run < 2; run++)
+        {
+            var report = await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored));
+            Assert.Empty(report.Errors);
+            Assert.Equal(4, report.Files);
+            Assert.All(gone, path => Assert.False(File.Exists(path), path));
+            Assert.All([.. kept, busy], path => Assert.True(File.Exists(path), path));
+            Assert.True(Directory.Exists(folder));
+            Assert.Equal("saved", Encoding.UTF8.GetString(fixture.ReadRestored(saved)));
+        }
+    }
+
+    [Fact]
+    public async Task ALinkThatWasLeftOverIsRemovedButNotWhatItLeadsTo()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Write("a.txt", "a");
+        var version = await fixture.BackupAsync();
+        var precious = BackupFixture.WriteBelow(fixture.Restored, "precious/p.txt", Text("p"));
+        string[] left = [.. Enumerable.Range(0, 3).Select(_ => Path.Combine(fixture.Restored, RestoreContent.NewPartialName()))];
+        File.CreateSymbolicLink(left[0], "precious");
+        File.CreateSymbolicLink(left[1], precious);
+        LinuxFile.CreatePipe(left[2], 0x180);
+        Assert.Empty((await fixture.RestoreAsync(version.Snapshot.Id, new LocalRestoreTarget(fixture.Restored))).Errors);
+        Assert.All(left, path => Assert.Null(LinuxFile.GetStatus(path)));
+        Assert.Equal("p", File.ReadAllText(precious));
+    }
+
+    [Fact]
     public async Task FilesFoldersAndLinksReplaceEachOther()
     {
         await using var fixture = await BackupFixture.CreateAsync();

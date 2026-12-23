@@ -11,6 +11,16 @@ public static class RestoreContent
     // The longest block of nothing but zeros, as files with holes consist of.
     private static readonly ChunkId ZeroBlock = ChunkId.Of(new byte[FastCdc.Maximum]);
 
+    private const string PartialStart = ".matbu-";
+    public const string PartialEnding = ".partial";
+
+    /// <summary>The name of a file until it is complete: short, so it fits wherever the real one does, and one that nobody else gives, so what was left over can be removed.</summary>
+    public static string NewPartialName() => $"{PartialStart}{Guid.NewGuid():N}{PartialEnding}";
+
+    public static bool IsPartialName(string name) =>
+        name.Length == PartialStart.Length + 32 + PartialEnding.Length && name.StartsWith(PartialStart, StringComparison.Ordinal) && name.EndsWith(PartialEnding, StringComparison.Ordinal)
+        && name.AsSpan(PartialStart.Length, 32).IndexOfAnyExcept("0123456789abcdef") < 0;
+
     /// <summary>Reads exactly this many bytes at this place of the file that is there.</summary>
     public delegate ValueTask ReadPiece(long offset, Memory<byte> buffer, CancellationToken cancellationToken);
     public delegate ValueTask WritePiece(long offset, ReadOnlyMemory<byte> content, CancellationToken cancellationToken);
