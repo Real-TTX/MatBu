@@ -132,7 +132,9 @@ public sealed class WaitingJobTests : IAsyncDisposable
         await UntilAsync(() => Run.State != "Running", "It does not end.");
 
         Assert.Equal((expected, 1, job), (Run.State, Run.Attempt, Job.State));
-        Assert.Equal(expected == "Queued" ? reached : 50, Steps("Verbindung").Max(step => step.BytesTransferred));
+        // The step of a waiting run is written right after its state.
+        var furthest = expected == "Queued" ? reached : 50;
+        await UntilAsync(() => Steps("Verbindung").Max(step => step.BytesTransferred) == furthest, "The step does not say how far it got.");
     }
 
     [Theory]
