@@ -120,7 +120,7 @@
                         var sent = item.State == "Sent";
                         <tr>
                             <td data-label="Job"><a href="/Jobs/Details?id=@item.JobId"><span class="mat-mono">#@item.JobId</span> @item.JobName</a></td>
-                            <td data-label="Ereignis">@(item.Event.EndsWith("Succeeded", StringComparison.Ordinal) ? "Erfolgreich" : "Fehlgeschlagen")</td>
+                            <td data-label="Ereignis">@(item.Event.EndsWith("Succeeded", StringComparison.Ordinal) ? "Erfolgreich" : item.Event.EndsWith("Waiting", StringComparison.Ordinal) ? "Standort nicht erreichbar" : "Fehlgeschlagen")</td>
                             <td data-label="Kanal">@item.Channel</td>
                             <td data-label="Status">
                                 <span class="mat-pill @(sent ? "mat-pill--ok" : "mat-pill--error")">@(sent ? "Gesendet" : "Fehler")</span>

@@ -261,6 +261,8 @@ public sealed class PersistentStore
 
     public bool HasCommand(long instanceId, string transferId) => WithDatabase(db => db.SecondaryCommands.Any(command => command.InstanceId == instanceId && command.TransferId == transferId));
 
+    public List<JobStep> FindSteps(long jobId, string stage) => WithDatabase(db => db.JobSteps.AsNoTracking().Where(step => step.TransferJobId == jobId && step.Stage == stage).ToList());
+
     public List<TransferJob> FindJobs(string state) => WithDatabase(db => db.TransferJobs.AsNoTracking().Where(job => job.State == state).ToList());
 
     /// <summary>The commands that wait for a Secondary or run on one.</summary>
