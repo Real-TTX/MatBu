@@ -207,11 +207,12 @@ public sealed class GatewayTransferService(
         var partial = final + ".partial";
         var path = File.Exists(final) ? final : partial;
         var available = File.Exists(path) ? new FileInfo(path).Length : 0;
-        var completed = File.Exists(final);
         var job = store.FindJobByTransferId(transferId);
+        // Without the checksum the archive is one of an earlier attempt: the source has not confirmed yet that it is still the same.
+        var completed = File.Exists(final) && ArchiveIntegrity.IsSha256(job?.ArchiveSha256);
         var total = completed ? available : Math.Max(0, job?.TotalBytes ?? 0);
         var failed = job?.State is "Fehler" or "Failed";
-        return new GatewayStreamStatus(available, completed, total, completed ? job?.ArchiveSha256 ?? "" : "", failed, failed ? job?.Error ?? "Streaming source failed." : "");
+        return new GatewayStreamStatus(available, completed, total, completed ? job!.ArchiveSha256 : "", failed, failed ? job?.Error ?? "Streaming source failed." : "");
     }
 
     public Stream OpenIncomingSourceRange(string transferId, long offset, long maxBytes)

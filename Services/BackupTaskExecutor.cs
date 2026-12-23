@@ -626,7 +626,8 @@ public sealed partial class BackupTaskExecutor(
             targetCredential?.Password,
             task.Compression);
 
-
+        // The archive of an earlier attempt may still lie here. With its checksum the target would take it before the source has said whether it is still the same.
+        store.UpdateJob(job.Id, current => current.ArchiveSha256 = "");
         AppendStep(job.Id, "Streaming", "Started", "Quelle, Primary-Relay und Ziel laufen als gemeinsame Pipeline mit fortsetzbaren Checkpoints.", $"{sourceInstance.Name} -> Primary -> {targetInstance.Name}", target.Location);
         var targetCommandId = commands.Queue(targetInstance.Id, SecondaryCommandKind.ImportStreamingTarget, transferId, new SecondaryStreamingImportPayload(targetRequest, job.Id));
         var sourceCommandId = commands.Queue(sourceInstance.Id, SecondaryCommandKind.ExportSource, transferId, new SecondaryExportPayload(sourceRequest, job.Id, BackupConsistencySettings.FromTask(task)));

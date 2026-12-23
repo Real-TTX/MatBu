@@ -125,6 +125,70 @@ public sealed class FullArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task Between_two_secondaries_the_archive_of_an_earlier_attempt_is_not_taken_for_the_new_one()
+    {
+        using var services = MatBuHost.Create(Path.Combine(_root, "data"));
+        var store = services.GetRequiredService<PersistentStore>();
+        var transfers = services.GetRequiredService<GatewayTransferService>();
+        var task = new BackupTask { Id = 3, Name = "Prüfjob", SourceId = 1, TargetId = 2, Method = BackupMethod.Full, MaxRetryAttempts = 20 };
+        store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
+            data.Instances.Add(new MatBuInstance { Id = 3, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true });
+            data.Objects.Add(new BackupObject { Id = 1, InstanceId = 2, Name = "Quelle", Kind = ObjectKind.LocalFolder, Location = "/quelle" });
+            data.Objects.Add(new BackupObject { Id = 2, InstanceId = 3, Name = "Ziel", Kind = ObjectKind.LocalFolder, Location = "/ziel" });
+            data.Tasks.Add(task);
+        });
+        using var stop = new CancellationTokenSource();
+        var first = RunUntilQueuedAsync(1);
+        var transferId = await first.Queued;
+        await SendAsync(RandomNumberGenerator.GetBytes(MiB), transferId);
+        var old = transfers.GetIncomingSourceStatus(transferId);
+        Assert.True(old.Completed);
+        store.Update(data =>
+        {
+            foreach (var command in data.SecondaryCommands) (command.State, command.Error) = ("Failed", "Standort C ist ausgefallen.");
+        });
+        await first.Run;
+        Assert.Equal("Fehler", store.ReadOverview().TransferJobs.Single().State);
+
+        var second = RunUntilQueuedAsync(2);
+        Assert.Equal(transferId, await second.Queued);
+        Assert.False(transfers.GetIncomingSourceStatus(transferId).Completed);
+
+        // The source archived its folder again, and it has changed: what lies here is dropped, and only the new archive counts.
+        var content = RandomNumberGenerator.GetBytes(MiB);
+        var resume = await transfers.CheckResumeAsync(transferId, new GatewayResumeRequest(MiB, Hash(content)), default);
+        Assert.Equal((false, 0L), (resume.Success, resume.Offset));
+        await SendAsync(content, transferId);
+        var status = transfers.GetIncomingSourceStatus(transferId);
+        Assert.Equal((true, Hash(content)), (status.Completed, status.Sha256));
+
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.Run);
+
+        (Task<string> Queued, Task Run) RunUntilQueuedAsync(int attempt)
+        {
+            var run = services.GetRequiredService<BackupTaskExecutor>().ExecuteAsync(task, stop.Token);
+            return (WaitForCommandsAsync(attempt), run);
+        }
+
+        async Task<string> WaitForCommandsAsync(int attempt)
+        {
+            for (var end = DateTime.UtcNow.AddSeconds(20); DateTime.UtcNow < end; await Task.Delay(20))
+                if (store.Query(data => data.SecondaryCommands.Where(item => item.State == "Queued").ToList()) is { Count: 2 } queued) return queued[0].TransferId;
+            throw new TimeoutException($"Attempt {attempt} did not ask the Secondaries.");
+        }
+
+        async Task SendAsync(byte[] content, string id)
+        {
+            var jobId = store.ReadOverview().TransferJobs.Single().Id;
+            Assert.True((await transfers.ReceiveSourceChunkAsync(id, 0, false, jobId, -1, "", new MemoryStream(content), default)).Success);
+            Assert.True((await transfers.ReceiveSourceChunkAsync(id, content.Length, true, jobId, content.Length, Hash(content), Stream.Null, default)).Success);
+        }
+    }
+
+    [Fact]
     public async Task An_archive_that_did_not_survive_a_power_failure_is_sent_again()
     {
         using var services = MatBuHost.Create(Path.Combine(_root, "data"));
