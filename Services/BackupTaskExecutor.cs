@@ -1271,6 +1271,7 @@ public sealed partial class BackupTaskExecutor(
             File.Delete(partialPath);
             offset = 0;
         }
+        var isContinued = offset > 0;
 
         var started = System.Diagnostics.Stopwatch.StartNew();
         await using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4 * 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -1288,7 +1289,12 @@ public sealed partial class BackupTaskExecutor(
             }
             await output.FlushAsync(cancellationToken);
         }
-        await ArchiveIntegrity.PublishAsync(partialPath, destinationPath, expectedSha256, cancellationToken);
+        try { await ArchiveIntegrity.PublishAsync(partialPath, destinationPath, expectedSha256, cancellationToken); }
+        catch (InvalidDataException) when (isContinued)
+        {
+            // What was there belonged to another archive, or never reached the disk. It is gone now: once more from the start.
+            await CopyFileResumableAsync(sourcePath, destinationPath, jobId, totalBytes, expectedSha256, cancellationToken);
+        }
     }
 
     private static void TryDelete(string path)

@@ -48,6 +48,37 @@ public sealed class FullArchiveTests : IDisposable
         Assert.Contains(rig.Store.Read().JobSteps, step => step.TransferJobId == job.Id && step.State == "Resumed");
     }
 
+    [Fact]
+    public async Task What_the_target_has_of_another_archive_costs_no_attempt()
+    {
+        using var rig = new BackupRig(BackupMethod.Full);
+        rig.Task.Compression = BackupCompression.None;
+        rig.Write("a.bin", RandomNumberGenerator.GetBytes(MiB));
+        await RunWithoutTargetAsync(rig);
+        // Of an archive that was made again since, or zeros where the content did not reach the disk.
+        await rig.Target.WriteAsync($"task-3-{rig.Store.ReadOverview().TransferJobs.Single().Id}.tar.partial", new byte[MiB / 2]);
+
+        var job = await rig.RunSuccessfullyAsync();
+
+        BackupRig.AssertSame(rig.SourceContent(), await rig.RestoreAsync(job));
+    }
+
+    [Fact]
+    public async Task What_the_target_of_a_secondary_has_of_another_archive_costs_no_attempt()
+    {
+        using var services = MatBuHost.Create(Path.Combine(_root, "data"));
+        var (archive, target, content) = (Path.Combine(_root, "archive"), Directory.CreateDirectory(Path.Combine(_root, "target")).FullName, RandomNumberGenerator.GetBytes(MiB));
+        await File.WriteAllBytesAsync(archive, content);
+        var transferId = Guid.NewGuid().ToString("N");
+        await File.WriteAllBytesAsync(Path.Combine(target, $"task-3-{transferId}.tar.partial"), new byte[MiB / 2]);
+
+        var stored = await services.GetRequiredService<GatewayTransferService>().ApplyTargetArchiveAsync(archive, transferId,
+            new GatewayTargetRequest(3, ObjectKind.LocalFolder, target, null, null, BackupCompression.None, Hash(content)), default);
+
+        Assert.Equal(content, await File.ReadAllBytesAsync(stored));
+        Assert.Single(Directory.GetFiles(target));
+    }
+
     /// <summary>A run that ends with the archive in the cache and nothing at the target.</summary>
     private static async Task<string> RunWithoutTargetAsync(BackupRig rig)
     {

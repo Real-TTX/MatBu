@@ -958,6 +958,7 @@ public sealed class GatewayTransferService(
             File.Delete(partialPath);
             offset = 0;
         }
+        var isContinued = offset > 0;
 
         await using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4 * 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
         await using (var output = new FileStream(partialPath, offset > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 4 * 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -966,7 +967,12 @@ public sealed class GatewayTransferService(
             await input.CopyToAsync(output, 4 * 1024 * 1024, cancellationToken);
             await output.FlushAsync(cancellationToken);
         }
-        await ArchiveIntegrity.PublishAsync(partialPath, destinationPath, expectedSha256, cancellationToken);
+        try { await ArchiveIntegrity.PublishAsync(partialPath, destinationPath, expectedSha256, cancellationToken); }
+        catch (InvalidDataException) when (isContinued)
+        {
+            // What was there belonged to another archive, or never reached the disk. It is gone now: once more from the start.
+            await CopyFileResumableAsync(sourcePath, destinationPath, expectedSha256, cancellationToken);
+        }
     }
 
     private sealed class RangeReadStream(Stream inner, long start, long length) : Stream
