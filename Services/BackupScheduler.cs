@@ -60,7 +60,13 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
                 {
                     // A further attempt of the last start is still at it: this one follows as soon as it is through.
                     if (task.State == "Läuft" && data.TransferJobs.Where(job => job.TaskId == task.Id).MaxBy(job => job.Id) is { Attempt: > 1 }) continue;
-                    if (task.NextRetryDate is not null) (task.State, task.NextRetryDate) = ("Bereit", null);
+                    if (task.NextRetryDate is not null)
+                    {
+                        (task.State, task.NextRetryDate) = ("Bereit", null);
+                        // Cut off by a restart it still waits to go on, and would leave out what it has saved before.
+                        if (data.TransferJobs.Where(job => job.TaskId == task.Id).MaxBy(job => job.Id) is { State: "Queued" } cutOff)
+                            (cutOff.State, cutOff.Phase, cutOff.Error, cutOff.UpdateDate) = ("Abgebrochen", JobPhase.Cancelled, "MatBu wurde neu gestartet; der nächste geplante Lauf sichert alle Gäste.", now);
+                    }
                 }
                 else if (task.State == RetryWaitingState)
                 {

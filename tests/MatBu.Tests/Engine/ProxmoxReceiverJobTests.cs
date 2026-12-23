@@ -199,8 +199,30 @@ public sealed class ProxmoxReceiverJobTests
         Assert.Equal("Geplant", TaskOf(rig).State);
 
         proxmox.Exits.Remove(102);
+        // However long it had to wait for its turn; no site was away.
+        rig.Store.UpdateJob(interrupted.Id, job => job.UpdateDate = DateTimeOffset.UtcNow.AddDays(-2));
         Assert.Equal(interrupted.Id, (await rig.RunSuccessfullyAsync()).Id);
         Assert.Equal([101, 102, 102], proxmox.Started);
+    }
+
+    [Fact]
+    public async Task When_the_next_start_is_due_before_a_run_goes_on_after_a_restart_it_saves_every_guest()
+    {
+        var (proxmox, rig) = await CreateAsync(1, 1);
+        await using var _ = proxmox;
+        using var __ = rig;
+        proxmox.Exits[102] = "job errors";
+        var interrupted = await rig.RunAsync();
+        rig.Store.UpdateJob(interrupted.Id, job => (job.State, job.Attempt) = ("Running", 2));
+        rig.Store.UpdateTask(rig.Task.Id, task => (task.State, task.NextRetryDate, task.NextRunDate) = ("Läuft", null, DateTimeOffset.UtcNow.AddSeconds(-1)));
+        ActivatorUtilities.CreateInstance<DockerVolumeBackupWorker>(rig.OnPrimary<IServiceProvider>()).RecoverInterruptedJobs();
+
+        new BackupScheduler(rig.Store, NullLogger<BackupScheduler>.Instance, rig.OnPrimary<GeneralSettingsStore>()).ScheduleDueTasks();
+        proxmox.Exits.Remove(102);
+
+        Assert.NotEqual(interrupted.Id, (await rig.RunSuccessfullyAsync()).Id);
+        Assert.Equal([101, 102, 101, 102], proxmox.Started);
+        Assert.Equal("Abgebrochen", rig.Store.FindJob(interrupted.Id)!.State);
     }
 
     [Fact]
