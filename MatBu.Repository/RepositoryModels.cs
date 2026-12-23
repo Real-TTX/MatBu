@@ -194,6 +194,21 @@ public sealed record SnapshotInfo
     public string Owner { get; init; } = "";
     public string TokenId { get; init; } = "";
     public long BackupTime { get; init; }
+
+    internal static SnapshotInfo Of(SnapshotDocument snapshot) => new()
+    {
+        Id = snapshot.Id,
+        Kind = snapshot.Kind,
+        Group = snapshot.Group,
+        RunId = snapshot.RunId,
+        RunNumber = snapshot.RunNumber,
+        CreatedUtc = snapshot.CreatedUtc,
+        Name = snapshot.Proxmox is { } guest ? $"{guest.Type}/{guest.Id}" : snapshot.Task.Name,
+        Stats = snapshot.Stats,
+        Owner = snapshot.Owner,
+        TokenId = snapshot.Proxmox?.TokenId ?? "",
+        BackupTime = snapshot.Proxmox?.BackupTime ?? 0
+    };
 }
 
 /// <summary>How many versions of a group stay.</summary>

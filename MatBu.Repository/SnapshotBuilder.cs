@@ -43,7 +43,7 @@ public sealed class SnapshotBuilder(ILogger<SnapshotBuilder> logger)
     /// <summary>The version is there, only the answer never arrived. The warnings and the guard against a shrunken source must not get lost with it.</summary>
     private static async Task<SnapshotBuildResult> FindCompletedAsync(SnapshotDocument completed, IRepositorySession session, SnapshotBuildRequest request, CancellationToken cancellationToken)
     {
-        var result = new SnapshotBuildResult { Snapshot = RepositoryEngine.Describe(completed), WasCompletedBefore = true, WarningCount = completed.Stats.Warnings };
+        var result = new SnapshotBuildResult { Snapshot = SnapshotInfo.Of(completed), WasCompletedBefore = true, WarningCount = completed.Stats.Warnings };
         if (BuildCheckpoint.Load(request.StateFolder) is { } checkpoint && checkpoint.RunId == request.RunId && checkpoint.Group == request.Group)
         {
             BuildCheckpoint.Delete(request.StateFolder);

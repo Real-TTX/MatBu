@@ -191,7 +191,7 @@ public sealed partial class RepositoryEngine
                 if (snapshot.Id != id) throw new InvalidDataException("Die Datei der Version trägt einen falschen Namen.");
                 if (!isUnread) continue;
                 // RefreshSnapshotStatesAsync finds its packs.
-                _index.AddSnapshot(Describe(snapshot) with { Notes = item?.Info.Notes ?? "", Protected = item?.Info.Protected ?? false }, file.Name, content, [], SnapshotState.Damaged);
+                _index.AddSnapshot(SnapshotInfo.Of(snapshot) with { Notes = item?.Info.Notes ?? "", Protected = item?.Info.Protected ?? false }, file.Name, content, [], SnapshotState.Damaged);
                 changed = true;
             }
             catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)

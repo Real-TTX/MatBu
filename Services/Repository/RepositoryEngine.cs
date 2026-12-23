@@ -629,7 +629,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             var file = EncodeSnapshot(snapshot);
             var fileName = FileNameOf(snapshot);
             await RetryAsync(() => WriteSmallAsync(_storage, "snapshots/" + fileName, file, cancellationToken), cancellationToken);
-            var info = Describe(snapshot);
+            var info = SnapshotInfo.Of(snapshot);
             _index.AddSnapshot(info, fileName, file, packs, SnapshotState.Ok);
             ForgetRun(snapshot.Group);
             return info;
@@ -747,21 +747,6 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         var end = file.IndexOf((byte)'\n');
         return end > 0 && Encoding.ASCII.GetString(file[(end + 1)..]).Trim().Equals(Convert.ToHexStringLower(SHA256.HashData(file[..end])), StringComparison.OrdinalIgnoreCase);
     }
-
-    internal static SnapshotInfo Describe(SnapshotDocument snapshot) => new()
-    {
-        Id = snapshot.Id,
-        Kind = snapshot.Kind,
-        Group = snapshot.Group,
-        RunId = snapshot.RunId,
-        RunNumber = snapshot.RunNumber,
-        CreatedUtc = snapshot.CreatedUtc,
-        Name = snapshot.Proxmox is { } guest ? $"{guest.Type}/{guest.Id}" : snapshot.Task.Name,
-        Stats = snapshot.Stats,
-        Owner = snapshot.Owner,
-        TokenId = snapshot.Proxmox?.TokenId ?? "",
-        BackupTime = snapshot.Proxmox?.BackupTime ?? 0
-    };
 
     private SnapshotDocument? LoadSnapshot(string id)
     {

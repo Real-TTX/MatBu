@@ -13,6 +13,7 @@ WORKDIR /src
 
 # Restore first (better layer caching).
 COPY ["MatBu.csproj", "."]
+COPY ["MatBu.Repository/MatBu.Repository.csproj", "MatBu.Repository/"]
 RUN dotnet restore "MatBu.csproj"
 
 COPY . .

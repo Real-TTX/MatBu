@@ -1,6 +1,6 @@
 # Aufbau eines MatBu-Repositorys
 
-Diese Beschreibung reicht aus, um eine Sicherung ohne MatBu zu lesen. Sie gilt für `formatVersion` 1. Der Code dazu liegt in [`Services/Repository`](../Services/Repository).
+Diese Beschreibung reicht aus, um eine Sicherung ohne MatBu zu lesen. Sie gilt für `formatVersion` 1. Der Code dazu liegt in [`MatBu.Repository`](../MatBu.Repository) und [`Services/Repository`](../Services/Repository).
 
 Ein Repository liegt im Ziel unter `MatBu/repository/`. Zahlen in Binärdateien sind Little Endian, Texte UTF-8, Zeiten UTC. `SHA-256` steht in Texten als 64 kleine Hex-Zeichen.
 

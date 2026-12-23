@@ -61,12 +61,13 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.10" />
     <PackageReference Include="SMBLibrary" Version="1.5.7.1" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
-    <!-- Compresses the blocks of the deduplicating repository; Proxmox sends its blocks in the same format. -->
-    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="tests\**\*.cs" />
-    <Content Remove="tests\**\*" />
-    <None Remove="tests\**\*" />
+    <ProjectReference Include="MatBu.Repository\MatBu.Repository.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="tests\**\*.cs;MatBu.Repository\**\*.cs" />
+    <Content Remove="tests\**\*;MatBu.Repository\**\*" />
+    <None Remove="tests\**\*;MatBu.Repository\**\*" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Reads a source, cuts it into blocks and talks to a repository somewhere else. Used by MatBu (Primary and Secondary) and by the desktop client, so that both
+       cut a file at the same places. Nothing in here knows ASP.NET or the database of MatBu. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>MatBu.Services.Repository</RootNamespace>
+    <Company>Matthias Schmoldt</Company>
+    <Authors>Matthias Schmoldt</Authors>
+    <Product>MatBu</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Microsoft.Extensions.Logging" />
+    <InternalsVisibleTo Include="MatBu" />
+    <InternalsVisibleTo Include="MatBu.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.10" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.10" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
+    <!-- Compresses the blocks; Proxmox sends its blocks in the same format. -->
+    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
+  </ItemGroup>
+</Project>

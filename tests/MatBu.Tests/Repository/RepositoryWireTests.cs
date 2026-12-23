@@ -78,7 +78,9 @@ public sealed class RepositoryWireTests
         var state = await manager.GetStatusAsync(default);
         Assert.True(state.FreeBytes > 0);
         // Others write to the same disk between the two questions.
-        Assert.Equal((await direct.GetStatusAsync(default)) with { FreeBytes = state.FreeBytes }, state);
+        var there = await direct.GetStatusAsync(default);
+        Assert.Equal(there.OwnerBytes, state.OwnerBytes);
+        Assert.Equal(there with { FreeBytes = state.FreeBytes, OwnerBytes = state.OwnerBytes }, state);
         Assert.Equal(1, await manager.DeleteSnapshotsAsync([second.Id], default));
         Assert.Equal([second.Id], await manager.ListDeletedSnapshotsAsync(default));
         var result = await manager.MaintainAsync(new MaintenanceRequest { Retention = new Dictionary<string, RetentionRule> { ["task/a"] = new(30, 1) { Hold = true } }, Cleanup = true, CheckPart = 1 }, default);
