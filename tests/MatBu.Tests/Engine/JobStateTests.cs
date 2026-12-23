@@ -56,6 +56,26 @@ public sealed class JobStateTests
     }
 
     [Fact]
+    public async Task A_run_cut_off_by_a_restart_waits_to_go_on_and_has_not_failed()
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated);
+        rig.Write("a.txt", "eins"u8.ToArray());
+        Directory.CreateDirectory(rig.Target.Location);
+        rig.Store.Update(data =>
+        {
+            data.Tasks[0].State = "Läuft";
+            data.TransferJobs.Add(new TransferJob { Id = 5, TaskId = rig.Task.Id, TransferId = Guid.NewGuid().ToString("N"), State = "Running", Phase = JobPhase.WaitingFor("Standort B"), Attempt = 1 });
+        });
+
+        ActivatorUtilities.CreateInstance<DockerVolumeBackupWorker>(rig.Get<IServiceProvider>()).RecoverInterruptedJobs();
+
+        Assert.Equal(("Geplant", "Queued"), States(rig));
+        Assert.Equal((JobPhase.Queued, ""), (rig.Store.FindJob(5)!.Phase, rig.Store.FindJob(5)!.Error));
+        var done = await rig.RunSuccessfullyAsync();
+        Assert.Equal((5, 2), (done.Id, done.Attempt));
+    }
+
+    [Fact]
     public async Task A_start_asked_for_during_a_run_is_still_to_come_when_it_is_through()
     {
         using var rig = new BackupRig(BackupMethod.Deduplicated);

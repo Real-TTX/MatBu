@@ -71,7 +71,7 @@ public sealed partial class BackupTaskExecutor(
                 job.Id,
                 "Start",
                 start.Resumed ? "Resumed" : "Started",
-                start.HasWaited ? "Die Verbindung ist wieder da; der Lauf geht weiter."
+                start.HasWaited ? $"Der Lauf geht weiter (Versuch {job.Attempt})."
                     : start.Resumed ? $"Job wird als Versuch {job.Attempt} vom Checkpoint fortgesetzt." : $"Backup-Job wurde gestartet: {route}.",
                 "Primary",
                 cachePath);

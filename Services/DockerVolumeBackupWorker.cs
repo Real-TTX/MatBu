@@ -197,12 +197,20 @@ public sealed class DockerVolumeBackupWorker(
                     continue;
                 }
 
-                job.State = "Fehler";
-                job.Error = task is null
-                    ? "Worker wurde neu gestartet; die zugehörige Job-Konfiguration wurde inzwischen gelöscht und der Lauf kann nicht fortgesetzt werden."
-                    : running is null
-                    ? "Worker wurde neu gestartet; der Lauf wird automatisch vom vorhandenen Checkpoint fortgesetzt."
-                    : "Das Ergebnis des Laufs konnte nicht gespeichert werden. Bitte prüfen, ob der Datenträger von MatBu voll ist.";
+                if (task is not null && running is null)
+                {
+                    // It has not failed, it goes on at once or when its Secondary has called again. Waiting costs no attempt, so the one that was cut off is counted here.
+                    (job.State, job.Phase, job.Error) = ("Queued", JobPhase.Queued, "");
+                    job.Attempt = Math.Max(1, job.Attempt) + 1;
+                    job.SpeedBytesPerSecond = job.ReadSpeedBytesPerSecond = job.WriteSpeedBytesPerSecond = 0;
+                }
+                else
+                {
+                    job.State = "Fehler";
+                    job.Error = task is null
+                        ? "Worker wurde neu gestartet; die zugehörige Job-Konfiguration wurde inzwischen gelöscht und der Lauf kann nicht fortgesetzt werden."
+                        : "Das Ergebnis des Laufs konnte nicht gespeichert werden. Bitte prüfen, ob der Datenträger von MatBu voll ist.";
+                }
                 job.UpdateDate = now;
 
                 // This one ran to its end, so it was an attempt like any other.
