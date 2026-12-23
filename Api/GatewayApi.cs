@@ -85,8 +85,7 @@ public static class GatewayApi
             var report = RepositoryJson.FromBytes<ReceiverReport>(body.ToArray());
             // A Secondary speaks only for the repositories that lie at it.
             var isItsOwn = store.Query(data => data.ProxmoxAccesses.Any(access => access.Name == report.Datastore && data.Objects.Any(item => item.Id == access.ObjectId && item.InstanceId == instance.Id)));
-            if (isItsOwn) runs.Record(report);
-            return Results.NoContent();
+            return isItsOwn && !runs.Record(report) ? Results.StatusCode(StatusCodes.Status503ServiceUnavailable) : Results.NoContent();
         });
         app.MapPost("/api/secondary/time-machine-report", async (HttpContext context, SecondaryCommandService commands, PersistentStore store, CancellationToken cancellationToken) =>
         {

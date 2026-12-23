@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
@@ -202,7 +203,9 @@ public sealed class ProxmoxReceiverHost(
 /// </summary>
 public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactory clients, string dataPath, ILogger<ReceiverReports> logger)
 {
-    private static readonly TimeSpan GiveUpAfter = TimeSpan.FromHours(24);
+    // A failure is told nowhere else; a complete version is found by the daily care anyway.
+    private static readonly TimeSpan GiveUpFailuresAfter = TimeSpan.FromDays(30), GiveUpVersionsAfter = TimeSpan.FromHours(24);
+    internal TimeSpan FirstPause { get; set; } = TimeSpan.FromSeconds(5);
     internal string Folder { get; } = Path.Combine(dataPath, "proxmox-receiver", "reports");
     private readonly Channel<ReceiverReport> _waiting = Channel.CreateUnbounded<ReceiverReport>();
     private readonly bool _isSecondary = MatBuRole.IsSecondary;
@@ -214,8 +217,13 @@ public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactor
         try
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllBytes(PathOf(report) + ".new", RepositoryJson.ToBytes(report));
+            using (var file = File.Create(PathOf(report) + ".new"))
+            {
+                file.Write(RepositoryJson.ToBytes(report));
+                file.Flush(flushToDisk: true);
+            }
             File.Move(PathOf(report) + ".new", PathOf(report), overwrite: true);
+            PosixFile.FlushFolder(Folder);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogWarning(ex, "The report about {Guest} could not be kept", report.Guest); }
         _waiting.Writer.TryWrite(report);
@@ -230,56 +238,82 @@ public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactor
         var kept = new List<ReceiverReport>();
         foreach (var file in Directory.GetFiles(Folder, "*.json"))
             try { kept.Add(RepositoryJson.FromBytes<ReceiverReport>(File.ReadAllBytes(file))); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException) { logger.LogWarning(ex, "The report {File} cannot be read", file); }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidDataException)
+            {
+                logger.LogWarning("The report {File} is damaged and is removed: {Reason}", file, ex.Message);
+                Delete(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogWarning(ex, "The report {File} cannot be read", file); }
         foreach (var report in kept.OrderBy(item => item.Date)) _waiting.Writer.TryWrite(report);
     }
 
-    private void Drop(ReceiverReport report)
+    private void Delete(string file)
     {
-        try { File.Delete(PathOf(report)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogDebug(ex, "The report about {Guest} stays on the disk", report.Guest); }
+        try { File.Delete(file); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogDebug(ex, "The report {File} stays on the disk", file); }
     }
 
     public async Task RunAsync(CancellationToken stopping)
     {
+        var open = new List<ReceiverReport>();
+        var pause = FirstPause;
         try
         {
             AddKept();
-            await foreach (var report in _waiting.Reader.ReadAllAsync(stopping))
-                for (var pause = TimeSpan.FromSeconds(5); ; pause = TimeSpan.FromSeconds(Math.Min(300, pause.TotalSeconds * 2)))
+            while (true)
+            {
+                using (var next = CancellationTokenSource.CreateLinkedTokenSource(stopping))
                 {
-                    try
-                    {
-                        await DeliverAsync(report, stopping);
-                        Drop(report);
-                        break;
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !stopping.IsCancellationRequested)
-                    {
-                        // A complete version is found by the daily care anyway.
-                        logger.LogWarning(ex, "The report about {Guest} could not be delivered", report.Guest);
-                        if (DateTimeOffset.UtcNow - report.Date > GiveUpAfter)
-                        {
-                            Drop(report);
-                            break;
-                        }
-                    }
-                    await Task.Delay(pause, stopping);
+                    if (open.Count > 0) next.CancelAfter(pause);
+                    try { await _waiting.Reader.WaitToReadAsync(next.Token); }
+                    catch (OperationCanceledException) when (!stopping.IsCancellationRequested) { }
                 }
+                pause = open.Count == 0 ? FirstPause : TimeSpan.FromSeconds(Math.Min(300, pause.TotalSeconds * 2));
+                while (_waiting.Reader.TryRead(out var report))
+                    if (open.All(item => item.Id != report.Id)) open.Add(report);
+                await DeliverAsync(open, stopping);
+            }
         }
         catch (OperationCanceledException) { }
     }
 
-    private async Task DeliverAsync(ReceiverReport report, CancellationToken cancellationToken)
+    /// <summary>Takes out of the list what the Primary has now, and what nobody needs any more.</summary>
+    private async Task DeliverAsync(List<ReceiverReport> open, CancellationToken stopping)
     {
-        if (!_isSecondary)
+        var isAway = false;
+        foreach (var report in open.ToList())
         {
-            services.GetRequiredService<ProxmoxRuns>().Record(report);
-            return;
+            var isDone = false;
+            if (!isAway)
+                try { isDone = await DeliverAsync(report, stopping); }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stopping.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "The report about {Guest} could not be delivered", report.Guest);
+                    // An answer about this one says nothing about the others; no answer does.
+                    isAway = _isSecondary && ex is not HttpRequestException { StatusCode: not null };
+                }
+            if (!isDone && DateTimeOffset.UtcNow - report.Date <= (report.Snapshot is null ? GiveUpFailuresAfter : GiveUpVersionsAfter)) continue;
+            Delete(PathOf(report));
+            open.Remove(report);
         }
+    }
+
+    /// <returns>False when the Primary has it only in its memory, until the job ends that runs over the same access.</returns>
+    private async Task<bool> DeliverAsync(ReceiverReport report, CancellationToken stopping)
+    {
+        if (!_isSecondary) return services.GetRequiredService<ProxmoxRuns>().Record(report);
         using var request = new HttpRequestMessage(HttpMethod.Post, _primaryEndpoint + "/api/secondary/proxmox-report") { Content = new ByteArrayContent(RepositoryJson.ToBytes(report)) };
         request.Headers.TryAddWithoutValidation("X-MatBu-Instance-Token", _token);
-        using var response = await clients.CreateClient("PrimaryConnection").SendAsync(request, cancellationToken);
+        // A few KB are answered at once or not at all; the client it shares with the transfers waits for minutes.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await clients.CreateClient("PrimaryConnection").SendAsync(request, limit.Token);
+        if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+        {
+            logger.LogInformation("The Primary takes the report about {Guest} later", report.Guest);
+            return false;
+        }
         response.EnsureSuccessStatusCode();
+        return true;
     }
 }

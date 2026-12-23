@@ -14,6 +14,7 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
     private static readonly TimeSpan LateReports = TimeSpan.FromMinutes(5);
     private readonly Lock _gate = new();
     private readonly List<JobRun> _running = [];
+    private readonly HashSet<string> _shownByJobs = [];
 
     /// <summary>A job that has Proxmox back up through one access. What comes in meanwhile waits until the job knows which guests were its own.</summary>
     public sealed class JobRun(string access)
@@ -44,24 +45,29 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
             run.Failed = failed.ToHashSet(StringComparer.Ordinal);
             run.EndedAt = DateTimeOffset.UtcNow;
             others = [.. run.Held.Where(report => !run.Covers(report))];
+            _shownByJobs.UnionWith(run.Held.Where(run.Covers).Select(report => report.Id));
             run.Held.Clear();
         }
         foreach (var report in others) Record(report);
     }
 
-    public void Record(ReceiverReport report)
+    /// <returns>False when it only waits here until the job has ended. Whoever brought it must bring it again, for this MatBu may end before the job does.</returns>
+    public bool Record(ReceiverReport report)
     {
         lock (_gate)
         {
+            if (_shownByJobs.Contains(report.Id)) return true;
             _running.RemoveAll(run => run.EndedAt is { } ended && DateTimeOffset.UtcNow - ended > LateReports);
             foreach (var run in _running.Where(run => run.Access == report.Datastore))
             {
                 if (run.EndedAt is null)
                 {
-                    run.Held.Add(report);
-                    return;
+                    if (run.Held.All(held => held.Id != report.Id)) run.Held.Add(report);
+                    return false;
                 }
-                if (run.Covers(report)) return;
+                if (!run.Covers(report)) continue;
+                _shownByJobs.Add(report.Id);
+                return true;
             }
         }
         long objectId = 0;
@@ -76,6 +82,7 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
             else AddFailure(data, store, access, target, report);
         });
         if (objectId > 0) care.Wake(objectId);
+        return true;
     }
 
     /// <summary>Versions of an access that no run stands for: their report was lost, or the repository was taken over from another MatBu.</summary>

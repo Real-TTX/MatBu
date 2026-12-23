@@ -377,6 +377,32 @@ public sealed class ProxmoxReceiverJobTests
         Assert.Contains("VM 101", job.TaskName);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_report_stays_with_its_sender_until_the_job_over_the_same_access_has_ended(long instance)
+    {
+        var (proxmox, rig) = await CreateAsync(1, instance);
+        await using var _ = proxmox;
+        using var __ = rig;
+        var reports = instance == 1 ? rig.OnPrimary<ReceiverReports>() : rig.OnSecondary<ReceiverReports>();
+        reports.FirstPause = TimeSpan.FromMilliseconds(50);
+        var runs = rig.OnPrimary<ProxmoxRuns>();
+        var run = runs.Begin(rig.Store.Query(data => data.ProxmoxAccesses.First()));
+        var (port, fingerprint) = proxmox.Receiver();
+        await using (var client = await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", "vm", "101", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), $"matbu@pbs!{Name}:{Secret}", Name))
+            await client.SendFileAsync("qemu-server.conf.blob", "name: x"u8.ToArray());
+
+        await UntilAsync(() => run.Held.Count == 1);
+        await Task.Delay(300);
+        Assert.Single(Directory.GetFiles(reports.Folder));
+        Assert.Empty(rig.Store.ReadOverview().TransferJobs);
+
+        runs.End(run, []);
+        await UntilAsync(() => Directory.GetFiles(reports.Folder).Length == 0);
+        Assert.Equal("Fehler", rig.Store.ReadOverview().TransferJobs.Single().State);
+    }
+
     [Fact]
     public async Task Without_an_access_or_a_storage_in_Proxmox_the_job_says_what_to_do()
     {
