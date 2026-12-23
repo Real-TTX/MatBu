@@ -200,7 +200,7 @@ public sealed partial class BackupTaskExecutor
         var saved = $"{RunFormat.Count(stats.Files)} Dateien, {RunFormat.Bytes(stats.Bytes)}. Gelesen: {RunFormat.Bytes(stats.ReadBytes)}, neu gespeichert: {RunFormat.Bytes(stats.StoredBytes)}.";
         AppendStep(job.Id, "Sicherung", "Completed", saved, targetInstance.Name, destination, stats.StoredBytes, stats.Bytes);
         if (result.SourceShrank)
-            AppendStep(job.Id, "Retention", "Warning", $"Die Quelle ist stark geschrumpft (vorher {RunFormat.Count(result.ParentFiles)} Dateien, jetzt {RunFormat.Count(stats.Files)}). Alte Versionen bleiben deshalb erhalten, bis die Aufbewahrung im Job wieder freigegeben wird.", sourceInstance.Name, job.SourceLocation);
+            AppendStep(job.Id, "Retention", "Warning", ExplainShrunkenSource(result), sourceInstance.Name, job.SourceLocation);
 
         if (isTooOld)
         {
@@ -209,6 +209,12 @@ public sealed partial class BackupTaskExecutor
         }
         AppendStep(job.Id, "Abschluss", "Completed", $"Backup erfolgreich und am Ziel geprüft. Weg: {route}.", $"{sourceInstance.Name} → {targetInstance.Name}", destination, stats.StoredBytes, stats.Bytes);
         logger.LogInformation("Task {TaskId} ({TaskName}) saved version {Version} with {Files} files; {Stored} bytes were new", task.Id, task.Name, version.Id, stats.Files, stats.StoredBytes);
+    }
+
+    internal static string ExplainShrunkenSource(SnapshotRunResult result)
+    {
+        var gone = result.GoneFiles > 0 ? $"{RunFormat.Count(result.GoneFiles)} von {RunFormat.Count(result.ParentFiles)} Dateien der letzten Version" : "Viele Dateien der letzten Version";
+        return $"{gone} fehlen oder haben jetzt einen anderen Namen und Inhalt. Alte Versionen bleiben erhalten, bis die Aufbewahrung beim Repository wieder freigegeben wird.";
     }
 
     /// <summary>Writes the progress of a run on the Primary into its job, at most once a second.</summary>

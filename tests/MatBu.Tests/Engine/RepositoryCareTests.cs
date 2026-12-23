@@ -227,6 +227,30 @@ public sealed class RepositoryCareTests
     }
 
     [Fact]
+    public async Task A_version_that_counts_as_deleted_but_is_still_there_is_shown_and_can_be_deleted()
+    {
+        using var rig = CreateRig();
+        var first = await rig.RunSuccessfullyAsync();
+        await rig.RunSuccessfullyAsync();
+        var biz = BizOf(rig);
+        RepositoryLogic.CheckNow(biz, 2);
+        await SettledAsync(biz);
+        var token = rig.Store.Query(data => data.BackupSnapshots.First(item => item.TransferJobId == first.Id).Token);
+        rig.Store.Update(data => RepositoryRules.MarkDeleted(data, [token], DateTimeOffset.UtcNow));
+        Assert.Single(RepositoryLogic.Get(biz, 2)!.Groups.Single().Versions);
+
+        RepositoryLogic.CheckNow(biz, 2);
+        var version = Assert.Single((await SettledAsync(biz)).Groups.Single().Versions, item => item.Id == token);
+        Assert.Equal((first.Id, false), (version.JobId, version.IsDamaged));
+        Assert.False(rig.Store.FindJob(first.Id)!.RetentionExpired);
+
+        await RepositoryLogic.DeleteVersionAsync(biz, 2, token, CancellationToken.None);
+        RepositoryLogic.CheckNow(biz, 2);
+        Assert.DoesNotContain((await SettledAsync(biz)).Groups.Single().Versions, item => item.Id == token);
+        Assert.Equal(1, RepositoryLogic.Get(biz, 2)!.Record!.VersionCount);
+    }
+
+    [Fact]
     public async Task After_the_folder_was_deleted_on_purpose_MatBu_starts_anew_only_when_told()
     {
         using var rig = CreateRig();
@@ -442,6 +466,25 @@ public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBu
             await host.StopAsync(CancellationToken.None);
             try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
         }
+    }
+
+    [Fact]
+    public async Task The_job_form_warns_when_Proxmox_would_send_to_another_site()
+    {
+        site.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 60, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
+            data.Objects.Add(new BackupObject { Id = 60, InstanceId = 60, Name = "pve", Kind = ObjectKind.Proxmox, Location = "https://pve.test:8006" });
+            data.Objects.Add(new BackupObject { Id = 61, InstanceId = 1, Name = "NAS A", Kind = ObjectKind.Smb, Direction = ObjectDirection.Target, Location = @"\\nas-a\backup" });
+            data.Objects.Add(new BackupObject { Id = 62, InstanceId = 60, Name = "NAS B", Kind = ObjectKind.Smb, Direction = ObjectDirection.Target, Location = @"\\nas-b\backup" });
+            foreach (var target in new[] { 61, 62 }) data.Tasks.Add(new BackupTask { Id = target, Name = $"Gäste {target}", SourceId = 60, TargetId = target, Method = BackupMethod.Deduplicated });
+        });
+        var browser = await site.AdminAsync();
+        Assert.Contains("id=\"proxmox-route-warning\" role=\"status\">", await ReadAsync(browser, "/Tasks/Edit?id=61"));
+        var page = await ReadAsync(browser, "/Tasks/Edit?id=62");
+        Assert.Contains("id=\"proxmox-route-warning\" role=\"status\" hidden", page);
+        // What the script goes by when another target is chosen.
+        Assert.Contains("data-kind=\"Smb\" data-instance=\"60\"", page);
     }
 
     private static async Task<string> ReadAsync(HttpClient browser, string url)

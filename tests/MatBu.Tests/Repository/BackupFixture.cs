@@ -139,10 +139,16 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public int Flushes { get; private set; }
     public List<ChunkId> Asked { get; } = [];
     public List<ChunkId> Read { get; } = [];
+    public int Reads => _reads;
+    public bool IsRemote { get; set; }
+    public int PreferredPutLength { get; set; } = int.MaxValue;
+    /// <summary>The way of the answer.</summary>
+    public Func<Task>? DuringRead { get; set; }
     /// <summary>Called with the number of the call, before anything is handed on.</summary>
     public Func<int, Task>? BeforePut { get; set; }
     public Func<Task>? BeforeMissing { get; set; }
     public Action? AfterCommit { get; set; }
+    public Action? BeforeMark { get; set; }
     /// <summary>Called with the number of the call.</summary>
     public Action<int>? BeforeRead { get; set; }
     public bool? ParentIntact { get; set; }
@@ -202,7 +208,9 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public async Task<IReadOnlyList<StoredChunk>> ReadAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
     {
         lock (_gate) Read.AddRange(ids);
-        BeforeRead?.Invoke(Interlocked.Increment(ref _reads));
+        var number = Interlocked.Increment(ref _reads);
+        BeforeRead?.Invoke(number);
+        if (DuringRead is not null) await DuringRead().WaitAsync(cancellationToken);
         // As the engine does it: one missing block spoils the whole answer.
         if (ids.Where(Lost.Contains).ToList() is { Count: > 0 } lost) throw new RepositoryDamagedException("Ein Block fehlt.", lost);
         var chunks = await inner.ReadAsync(ids, cancellationToken);
@@ -219,7 +227,12 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => inner.ListDeletedSnapshotsAsync(cancellationToken);
     public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => inner.GetSnapshotAsync(snapshotId, cancellationToken);
     public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => inner.DeleteSnapshotsAsync(snapshotIds, cancellationToken);
-    public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => inner.MarkSnapshotAsync(snapshotId, notes, isProtected, cancellationToken);
+    public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken)
+    {
+        BeforeMark?.Invoke();
+        return inner.MarkSnapshotAsync(snapshotId, notes, isProtected, cancellationToken);
+    }
+
     public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => inner.GetStatusAsync(cancellationToken);
     public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest request, CancellationToken cancellationToken) => inner.MaintainAsync(request, cancellationToken);
     public ValueTask DisposeAsync() => inner.DisposeAsync();

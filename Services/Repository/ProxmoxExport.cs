@@ -34,10 +34,13 @@ public static class ProxmoxExport
 
     private static async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadBlocksAsync(ProxmoxArchive archive, RepositoryReader reader, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        await foreach (var list in reader.ReadAsync(archive.Lists, isMetadata: true, cancellationToken))
+        await foreach (var (_, chunk, content) in reader.ReadPlacesAsync(PlacesAsync(), cancellationToken)) yield return content ?? throw RepositoryReader.Damaged(chunk.Id);
+
+        async IAsyncEnumerable<(long, ChunkRef)> PlacesAsync()
         {
-            var blocks = ChunkList.Decode(list.Span);
-            await foreach (var block in reader.ReadAsync([.. blocks.Select(item => item.Id)], isMetadata: false, cancellationToken)) yield return block;
+            await foreach (var list in reader.ReadAsync(archive.Lists, isMetadata: true, cancellationToken))
+                foreach (var chunk in ChunkList.Decode(list.Span))
+                    yield return (0, chunk);
         }
     }
 

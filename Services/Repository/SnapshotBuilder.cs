@@ -50,17 +50,18 @@ public sealed class SnapshotBuilder(ILogger<SnapshotBuilder> logger)
             if (checkpoint.Outcome is { } outcome)
             {
                 new LastRun(completed.Id, outcome.Scan).Save(request.StateFolder);
-                return result with { SourceShrank = outcome.SourceShrank, ParentFiles = outcome.ParentFiles, Warnings = outcome.Warnings, WarningCount = outcome.WarningCount };
+                return result with { SourceShrank = outcome.SourceShrank, ParentFiles = outcome.ParentFiles, GoneFiles = outcome.GoneFiles, Warnings = outcome.Warnings, WarningCount = outcome.WarningCount };
             }
         }
         // Without the notes of that run the number of files has to do.
         if (completed.Parent.Length == 0 || await session.GetSnapshotAsync(completed.Parent, cancellationToken) is not { } parent) return result;
-        return result with { ParentFiles = parent.Stats.Files, SourceShrank = HasShrunk(parent.Stats.Files - completed.Stats.Files, completed.Stats.Files, parent.Stats.Files) };
+        var goneFiles = Math.Max(0, parent.Stats.Files - completed.Stats.Files);
+        return result with { ParentFiles = parent.Stats.Files, GoneFiles = goneFiles, SourceShrank = HasShrunk(goneFiles, completed.Stats.Files, parent.Stats.Files) };
     }
 
     /// <summary>
     /// With few files a fifth of them says nothing, so there more than half has to be gone. And what is left has to be less than half: a folder whose few files get a
-    /// new name every night loses all old ones in every run, and has not shrunk.
+    /// new name every night loses all old ones in every run, and has not shrunk. Files that are there under another name with the same content do not count as gone.
     /// </summary>
     internal static bool HasShrunk(long goneFiles, long files, long parentFiles) =>
         goneFiles >= 20 && goneFiles * 5 >= parentFiles || goneFiles * 2 > parentFiles && files * 2 < parentFiles;

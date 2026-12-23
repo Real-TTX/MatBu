@@ -37,7 +37,7 @@ internal sealed partial class SnapshotRun
         catch (FileGoneException)
         {
             if (previous?.Entry.Type is not (EntryType.File or EntryType.HardLink)) return null;
-            _goneFiles++;
+            MarkGone(previous.Entry);
             Warn(original.Path, "Während der Sicherung verschwunden, fehlt in dieser Version");
             return null;
         }

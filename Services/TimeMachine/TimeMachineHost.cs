@@ -403,7 +403,9 @@ public sealed class TimeMachineReports(PersistentStore store, IHttpClientFactory
         }
         using var request = new HttpRequestMessage(HttpMethod.Post, _primaryEndpoint + "/api/secondary/time-machine-report") { Content = new ByteArrayContent(RepositoryJson.ToBytes(state)) };
         request.Headers.TryAddWithoutValidation("X-MatBu-Instance-Token", _token);
-        using var response = await clients.CreateClient("PrimaryConnection").SendAsync(request, cancellationToken);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await clients.CreateClient("PrimaryConnection").SendAsync(request, limit.Token);
         response.EnsureSuccessStatusCode();
     }
 }

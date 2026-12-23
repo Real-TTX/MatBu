@@ -245,12 +245,12 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             try
             {
                 _copying[source.Id] = $"nach „{target.Name}“";
-                var (count, problem) = await copier.RunAsync(group, rule,
+                var (count, problem, marked) = await copier.RunAsync(group, rule,
                     request => access.OpenAsync(source, request, cancellationToken),
                     request => access.OpenAsync(target, request, cancellationToken),
                     new CopyActivity(value => _copying[source.Id] = $"nach „{target.Name}“: Version {value.Version} von {value.Versions}, {Logic.RunFormat.Bytes(value.SentBytes)} gesendet"),
                     cancellationToken);
-                if (count > 0) Wake(target.Id);
+                if (count + marked > 0) Wake(target.Id);
                 if (problem.Length > 0) errors.Add($"Kopie nach „{target.Name}“: {problem}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -273,6 +273,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
     private async Task<int> RefreshAsync(BackupObject target, IRepositorySession session, MaintenanceResult? result, CancellationToken cancellationToken, bool import = false)
     {
         var imported = 0;
+        var asked = DateTimeOffset.UtcNow;
         var status = await session.GetStatusAsync(cancellationToken);
         var versions = await session.ListSnapshotsAsync(null, cancellationToken);
         var states = versions.ToDictionary(item => item.Id, item => item.State, StringComparer.Ordinal);
@@ -300,6 +301,8 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             if (result is not null) record.LastCareDate = now;
             record.UpdateDate = now;
 
+            // One that counts as deleted and is there all the same can only be deleted where it is shown. Not one that somebody deletes at this moment.
+            RepositoryRules.MarkPresent(data, data.BackupSnapshots.Where(item => item.Method == BackupMethod.Deduplicated && item.RootPath == status.Id && item.State == RepositoryRules.Expired && item.UpdateDate < asked && states.ContainsKey(item.Token)).ToList(), now);
             var rows = data.BackupSnapshots.Where(item => item.Method == BackupMethod.Deduplicated && item.RootPath == status.Id && item.State != RepositoryRules.Expired).ToList();
             RepositoryRules.MarkDeleted(data, rows.Where(item => !states.ContainsKey(item.Token)).Select(item => item.Token), now);
             // An object that was deleted and created again for the same folder: the runs of the old one go to the new one, or nothing in them could be opened.

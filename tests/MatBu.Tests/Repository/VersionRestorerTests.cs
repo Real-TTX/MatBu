@@ -360,9 +360,11 @@ public class VersionRestorerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ADamagedBlockCostsOnlyItsFile(bool isLost)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ADamagedBlockCostsOnlyItsFile(bool isLost, bool isRemote)
     {
         await using var fixture = await BackupFixture.CreateAsync();
         const int size = 20_000_000;
@@ -371,6 +373,7 @@ public class VersionRestorerTests
         var blocks = (await fixture.EntryAsync(version.Snapshot.Id, "long")).Content;
         void SetUp(TestSession session)
         {
+            session.IsRemote = isRemote;
             foreach (var id in new[] { ChunkId.Of(Text("bad content")), blocks[^1].Id }) (isLost ? session.Lost : session.Damaged).Add(id);
         }
         BackupFixture.WriteBelow(fixture.Restored, "bad", Text("what was there"));

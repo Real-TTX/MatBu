@@ -101,7 +101,7 @@
                                     <optgroup label="@instance.Name · @instance.Role">
                                         @foreach (var item in items)
                                         {
-                                            <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
+                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @item.Kind</option>
                                         }
                                     </optgroup>
                                 }
@@ -120,7 +120,7 @@
                                     <optgroup label="@instance.Name · @instance.Role">
                                         @foreach (var item in items)
                                         {
-                                            <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
+                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @item.Kind</option>
                                         }
                                     </optgroup>
                                 }
@@ -137,6 +137,8 @@
                             <span class="mat-hint">Ziele sind nach der Instanz gruppiert, die auf das jeweilige Netzwerk zugreift. <a asp-page="/Objects/Index">Objects verwalten</a></span>
                             <span class="mat-error" asp-validation-for="Input.TargetId" aria-live="polite"></span>
                         </div>
+                        @* js/task-form.js shows it by the choice, as BackupRoutePolicy.Warn does. *@
+                        <div class="mat-alert mat-alert--warning mat-field--full" id="proxmox-route-warning" role="status" hidden="@(!Model.HasRouteWarning)">@Ui.Icon("alert")<div class="mat-alert__body">@MatBu.Services.BackupRoutePolicy.ProxmoxOverTheLine</div></div>
                         <div class="mat-field mat-field--full" id="source-selection-field" data-show-if="#source-object" data-show-value="@(browsableSources.Count > 0 ? string.Join(",", browsableSources) : "-")">
                             <span class="mat-label" id="source-selection-label">Zu sichernde Inhalte</span>
                             <div class="mat-row">
@@ -323,7 +325,7 @@
             <div class="mat-stack">
                 @if (Model.HeldRepositoryId is { } held)
                 {
-                    <div class="mat-alert mat-alert--warning">@Ui.Icon("shield")<div class="mat-alert__body"><strong>Alte Versionen werden gerade nicht gelöscht.</strong> Die Quelle hat beim letzten Lauf einen großen Teil ihrer Dateien verloren. Ist das so gewollt, lässt sich die Aufbewahrung <a asp-page="/Objects/Repository" asp-route-id="@held">beim Repository</a> wieder freigeben.</div></div>
+                    <div class="mat-alert mat-alert--warning">@Ui.Icon("shield")<div class="mat-alert__body"><strong>Alte Versionen werden gerade nicht gelöscht.</strong> Viele Dateien der Quelle fehlen oder haben jetzt einen anderen Namen und Inhalt. Ist das so gewollt, lässt sich die Aufbewahrung <a asp-page="/Objects/Repository" asp-route-id="@held">beim Repository</a> wieder freigeben.</div></div>
                 }
                 @* js/task-form.js: Proxmox as the source and the deduplicating method. *@
                 <div class="mat-alert mat-alert--info" id="proxmox-retention-note" hidden>@Ui.Icon("info")<div class="mat-alert__body">Wie lange die Versionen von Proxmox bleiben und wohin eine zweite Kopie geht, steht beim Proxmox-Zugang des Ziels (Objects → Repository). So gilt für alle Backups eines Gastes dieselbe Regel.</div></div>

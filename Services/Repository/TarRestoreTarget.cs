@@ -9,7 +9,6 @@ namespace MatBu.Services.Repository;
 public sealed class TarRestoreTarget(Stream output) : IRestoreTarget, IRestoreTargetDetails
 {
     private const int FetchedBefore = 16 * 1024 * 1024;
-    private const int BatchCount = 32;
     private const int OwnerAccess = 0x1C0;
     private readonly TarItemWriter _tar = new(output);
     private FolderList? _folders;
@@ -56,56 +55,35 @@ public sealed class TarRestoreTarget(Stream output) : IRestoreTarget, IRestoreTa
 
         await WriteHeaderAsync(entry, TarItem.File, cancellationToken);
         long missing = 0;
-        var batch = new List<ChunkRef>(BatchCount);
         try
+        {
+            await foreach (var (place, chunk, content) in reader.ReadPlacesAsync(PlacesAsync(), cancellationToken))
+            {
+                if (content is not { } piece || piece.Length != chunk.Length)
+                {
+                    piece = new byte[chunk.Length];
+                    missing += chunk.Length;
+                }
+                await GuardAsync(() => _tar.WriteDataAsync(piece, cancellationToken));
+                Advanced?.Invoke(entry, place + chunk.Length);
+            }
+        }
+        // A list of blocks is lost, and with it everything that stands in it and behind it.
+        catch (Exception ex) when (ex is RepositoryDamagedException or InvalidDataException) { }
+        await GuardAsync(async () => missing += await _tar.FillAsync(cancellationToken));
+        return missing == 0 ? false : throw new InvalidDataException($"Im Repository fehlen Blöcke der Datei oder sind beschädigt; im Archiv stehen dafür {missing} Byte Nullen");
+
+        async IAsyncEnumerable<(long, ChunkRef)> PlacesAsync()
         {
             long length = 0;
             await foreach (var chunk in reader.ContentAsync(entry, cancellationToken))
             {
                 // More than the header has announced: the version contradicts itself, and what is too much has no place.
-                if ((length += chunk.Length) > entry.Size) throw new InvalidDataException();
-                batch.Add(chunk);
-                if (batch.Count < BatchCount) continue;
-                missing += await WriteBatchAsync(batch, reader, cancellationToken);
-                Advanced?.Invoke(entry, length);
+                if (length + chunk.Length > entry.Size) throw new InvalidDataException();
+                yield return (length, chunk);
+                length += chunk.Length;
             }
         }
-        // A list of blocks is lost, and with it everything that stands in it and behind it.
-        catch (Exception ex) when (ex is RepositoryDamagedException or InvalidDataException) { }
-        missing += await WriteBatchAsync(batch, reader, cancellationToken);
-        await GuardAsync(async () => missing += await _tar.FillAsync(cancellationToken));
-        return missing == 0 ? false : throw new InvalidDataException($"Im Repository fehlen Blöcke der Datei oder sind beschädigt; im Archiv stehen dafür {missing} Byte Nullen");
-    }
-
-    /// <summary>Returns how many bytes had to be replaced by zeros.</summary>
-    private async Task<long> WriteBatchAsync(List<ChunkRef> batch, RepositoryReader reader, CancellationToken cancellationToken)
-    {
-        var done = 0;
-        long missing = 0;
-        try
-        {
-            await foreach (var content in reader.ReadAsync([.. batch.Select(chunk => chunk.Id)], isMetadata: false, cancellationToken))
-            {
-                if (content.Length != batch[done].Length) break;
-                await GuardAsync(() => _tar.WriteDataAsync(content, cancellationToken));
-                done++;
-            }
-        }
-        catch (RepositoryDamagedException) { /* spoils the answer for all blocks behind it: they are asked for one by one */ }
-        for (; done < batch.Count; done++)
-        {
-            ReadOnlyMemory<byte> content = default;
-            try { content = await reader.ReadOneAsync(batch[done].Id, isMetadata: false, cancellationToken); }
-            catch (RepositoryDamagedException) { }
-            if (content.Length != batch[done].Length)
-            {
-                content = new byte[batch[done].Length];
-                missing += content.Length;
-            }
-            await GuardAsync(() => _tar.WriteDataAsync(content, cancellationToken));
-        }
-        batch.Clear();
-        return missing;
     }
 
     private async Task WriteHeaderAsync(ManifestEntry entry, char type, CancellationToken cancellationToken)

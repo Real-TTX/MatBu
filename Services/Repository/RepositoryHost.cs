@@ -60,7 +60,7 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
         var key = KeyOf(target);
         var place = _places.GetOrAdd(key, _ => new Place());
         var credential = target.Username + "\n" + target.Password;
-        if (mode != RepositoryOpenMode.TakeOver && place.Engine is { } open && place.Credential == credential) return open;
+        if (mode != RepositoryOpenMode.TakeOver && place.Engine is { IsIndexLost: false } open && place.Credential == credential) return open;
 
         await place.Gate.WaitAsync(cancellationToken);
         try
@@ -68,9 +68,12 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (place.Engine is { } engine)
             {
-                // New credentials take effect once no run uses the old ones any more.
-                if (mode != RepositoryOpenMode.TakeOver && (place.Credential == credential || engine.IsBusy)) return engine;
-                if (engine.IsBusy) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
+                // New credentials take effect once no run uses the old ones any more. Without its index nobody can work with the engine, so there is nobody to wait for.
+                if (!engine.IsIndexLost)
+                {
+                    if (mode != RepositoryOpenMode.TakeOver && (place.Credential == credential || engine.IsBusy)) return engine;
+                    if (engine.IsBusy) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
+                }
                 place.Engine = null;
                 await engine.DisposeAsync();
             }
@@ -84,7 +87,9 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
     public async Task<IRepositorySession> OpenSessionAsync(RepositoryTarget target, SessionRequest request, CancellationToken cancellationToken)
     {
         var mode = request.Purpose == SessionPurpose.Backup ? RepositoryOpenMode.CreateIfNew : RepositoryOpenMode.Existing;
-        return await (await OpenAsync(target, mode, cancellationToken)).OpenSessionAsync(request, cancellationToken);
+        var engine = await OpenAsync(target, mode, cancellationToken);
+        try { return await engine.OpenSessionAsync(request, cancellationToken); }
+        catch (RepositorySessionLostException) when (engine.IsIndexLost) { return await (await OpenAsync(target, mode, cancellationToken)).OpenSessionAsync(request, cancellationToken); }
     }
 
     /// <summary>The place no longer has a repository, and that is intended: the next backup there starts a new one.</summary>

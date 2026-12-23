@@ -57,6 +57,22 @@ public sealed class BackupRoutePolicyTests
         BackupObject Folder(long id, long instance, string name) => new() { Id = id, InstanceId = instance, Kind = ObjectKind.LocalFolder, Location = Path.Combine(root, name) };
     }
 
+    [Theory]
+    [InlineData(ObjectKind.Proxmox, 2, BackupMethod.Deduplicated, true)]
+    [InlineData(ObjectKind.Proxmox, 1, BackupMethod.Deduplicated, false)]
+    [InlineData(ObjectKind.LocalFolder, 2, BackupMethod.Deduplicated, false)]
+    // The dump goes through the Secondary, which goes on where it was.
+    [InlineData(ObjectKind.Proxmox, 2, BackupMethod.Full, false)]
+    public void ProxmoxHadBetterNotSendOverALine(ObjectKind sourceKind, long sourceInstance, BackupMethod method, bool isWarned)
+    {
+        var source = new BackupObject { Id = 1, Kind = sourceKind, Location = sourceKind == ObjectKind.Proxmox ? "https://pve.test:8006" : Path.Combine(Path.GetTempPath(), "source"), InstanceId = sourceInstance };
+        var target = new BackupObject { Id = 2, Kind = ObjectKind.Smb, Location = @"\\nas\backup", InstanceId = 1 };
+        var task = new BackupTask { Method = method };
+
+        Assert.Null(BackupRoutePolicy.Validate(task, source, target));
+        Assert.Equal(isWarned, BackupRoutePolicy.Warn(task, source, target) is not null);
+    }
+
     [Fact]
     public void AllowsIdenticallyNamedDockerVolumesOnDifferentInstances()
     {

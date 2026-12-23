@@ -69,6 +69,26 @@ public sealed class ProxmoxRunsTests : IDisposable
         Assert.Equal(["pve-buero · VM 200", "pve-buero · VM 201"], Jobs.Select(job => job.TaskName).Order(StringComparer.Ordinal));
     }
 
+    [Fact]
+    public void What_only_waits_for_the_end_of_a_job_is_not_acknowledged_and_counts_once_when_it_comes_again()
+    {
+        var run = Runs.Begin(_access);
+        var (own, other) = (Failure("vm/100"), Failure("vm/200"));
+        for (var time = 0; time < 2; time++) Assert.All([own, other], report => Assert.False(Runs.Record(report)));
+
+        // This MatBu ends before the job does: the sender still has the report.
+        Assert.True(new ProxmoxRuns(_rig.Store, _rig.Get<RepositoryCare>()).Record(Failure("vm/300")));
+        Assert.Equal(["pve-buero · VM 300"], Jobs.Select(job => job.TaskName));
+
+        Runs.End(run, ["vm/100"]);
+        for (var time = 0; time < 2; time++) Assert.All([own, other], report => Assert.True(Runs.Record(report)));
+        Assert.Equal(["pve-buero · VM 200", "pve-buero · VM 300"], Jobs.Select(job => job.TaskName).Order(StringComparer.Ordinal));
+        // Brought long after the job, it still belongs to it.
+        run.EndedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        Assert.True(Runs.Record(own));
+        Assert.Equal(2, Jobs.Count);
+    }
+
     [Theory]
     [InlineData("web (alt) (vm/100)", "vm/100")]
     [InlineData("web (vm/100)", "vm/100")]

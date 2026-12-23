@@ -16,6 +16,10 @@ Ein Repository liegt im Ziel unter `MatBu/repository/`. Zahlen in Binärdateien 
 
 Kein Name wird je mit anderem Inhalt neu verwendet. Jede Datei entsteht unter `incoming/`, wird zurückgelesen, verglichen und erst dann umbenannt. Die Datei der Version kommt zuletzt: Gibt es sie, sind alle Blöcke da, die sie nennt.
 
+Kennt der Index eine Version noch, deren Datei im Papierkorb liegt, gilt sie als gelöscht. Fehlt die Datei auch dort, schreibt MatBu sie aus der Kopie im Index neu.
+
+Notiz und Schutz stehen im Index und im Ziel, jeweils mit der Nummer der Änderung. Bei jedem Öffnen vergleicht MatBu beide: Die höhere Nummer gilt, eine fehlende Datei schreibt es nach. Ohne Datei hat eine Version weder Notiz noch Schutz.
+
 Den Index auf dem Server (`/data`) baut MatBu aus diesen Dateien jederzeit neu auf. Nur eines steht nicht auch im Ziel: welche Versionen jemand absichtlich gelöscht hat. Ging der Index eines zweiten Repositorys verloren, bekommt es solche Versionen beim nächsten Kopieren noch einmal, solange das erste sie hat.
 
 ## Block
@@ -118,7 +122,7 @@ docker run --rm -v /mnt/nas/backup:/ziel:ro -v /mnt/neu:/ausgabe ghcr.io/real-tt
 
 ## Wenn etwas beschädigt ist
 
-- **Index auf dem Server fehlt:** nichts zu tun, MatBu baut ihn aus dem Ziel neu auf.
+- **Index auf dem Server fehlt oder ist beschädigt:** nichts zu tun, MatBu baut ihn aus dem Ziel neu auf. Die Liste der absichtlich gelöschten Versionen übernimmt es aus dem beschädigten, wenn sie noch lesbar ist.
 - **Blockdatei beschädigt oder weg:** Betroffen sind nur die Dateien, deren Blöcke darin lagen. Die nächste Sicherung schickt die Blöcke erneut, solange die Quelle sie noch hat, und die Version wird wieder vollständig.
 - **Datei einer Version beschädigt:** MatBu schreibt sie aus der Kopie in seinem Index neu. Ohne diese Kopie ist nur diese Version verloren.
 - **`repository.json` fehlt:** Sie enthält `{"format":"matbu-repository","formatVersion":1,"minReaderVersion":1,"id":"…","name":"…","createdUtc":"…","chunker":"fastcdc-1"}`. Die `id` steht als `repositoryId` in jeder Version.

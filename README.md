@@ -155,8 +155,9 @@ Backup-Methode **Deduplizierend (empfohlen)** im Job. Quelle kann ein Ordner, ei
 - **Kein Zwischenspeichern:** Gelesen, verglichen, gepackt und übertragen wird im Strom. Weder die Primary noch die Secondary braucht Platz für eine Kopie der Quelle.
 - **Wenig Arbeitsspeicher:** MatBu richtet sich nach dem, was der Container bekommt. Ein Testlauf mit 2,5 GB, darunter 15.000 kleine Dateien, lief auch mit 192 MB je Container fehlerfrei durch; ohne Grenze belegte die Primary höchstens rund 420 MB, die Secondary rund 260 MB.
 - **Unterbrechungen:** Ist die Leitung weg, wartet ein Lauf bis zu 30 Minuten und macht dann an derselben Stelle weiter; dauert es länger, wartet der Job (siehe [Unterbrechungen](#unterbrechungen)). Blöcke, die schon am Ziel liegen, gehen kein zweites Mal über die Leitung. Eine Version erscheint erst, wenn alle ihre Blöcke geschrieben und zurückgelesen sind.
+- **Langsame Leitungen:** Unterwegs ist immer nur, was in etwa einer Minute ankommt, mindestens aber ein Block (bis 4 MB). Ein Reverse-Proxy, der Anfragen nach 60 Sekunden abbricht (bei Traefik `readTimeout`), braucht unter 1 Mbit/s eine höhere Grenze. Eine Wiederherstellung fragt bis zu vier Antworten im Voraus an und holt viele kleine Dateien gemeinsam.
 - **Dateien, die sich nicht lesen lassen,** brechen den Lauf nicht ab. Er endet mit Hinweisen, und der letzte lesbare Stand der Datei bleibt erhalten. Nur wenn eine SMB-Freigabe für 20 Dateien hintereinander nicht antwortet, hält MatBu sie für ausgefallen und beendet den Lauf ohne neue Version.
-- **Verschwindet ein großer Teil der Quelle,** etwa weil eine Festplatte nicht eingehängt ist, hält MatBu die alten Versionen fest, bis jemand das auf der Seite des Repositorys bestätigt.
+- **Verschwindet ein großer Teil der Quelle,** etwa weil eine Festplatte nicht eingehängt ist oder Schadsoftware Dateien verschlüsselt und umbenannt hat, hält MatBu die alten Versionen fest, bis jemand das auf der Seite des Repositorys bestätigt. Dateien, die nur umbenannt oder verschoben wurden, zählen dabei nicht als verschwunden.
 
 Das Verfahren ersetzt die älteren Methoden für neue Jobs. Bestehende Jobs und ihre Versionen bleiben unverändert und wiederherstellbar; ein Job, der umgestellt wird, beginnt im Repository mit einer ersten vollständigen Übertragung.
 
@@ -171,6 +172,8 @@ Eine Secondary, an der nur die Quelle liegt, kann Versionen ihres Jobs hinzufüg
 ### Zweite Kopie
 
 Im Job unter **Aufbewahrung** (bei Proxmox im Zugang) lässt sich ein **zweites Ziel** wählen. Jede Version kommt nach dem Lauf auch dorthin, mit eigener Aufbewahrung und ohne die Quelle noch einmal zu lesen. Übertragen wird nur, was dort fehlt. Schlägt das über Stunden fehl, meldet MatBu es wie einen fehlgeschlagenen Lauf.
+
+Schutz und Notiz einer Version kommen bei jedem Kopieren mit, auch nachträglich. Aufgehoben wird der Schutz an jedem der beiden Ziele für sich: Was am zweiten Ziel gesetzt ist, ändert MatBu dort nicht.
 
 ### Ohne MatBu-Server
 
@@ -208,6 +211,8 @@ Es gibt drei Wege. Empfohlen ist der erste.
 
 MatBu verhält sich gegenüber Proxmox wie ein Proxmox Backup Server. Proxmox liest selbst und schickt von einer laufenden VM nur die Blöcke, die sich seit dem letzten Backup geändert haben (Dirty Bitmap). Nach einem Neustart der VM liest es die Festplatte einmal ganz, schickt aber weiterhin nur Neues. Ein Zwischenspeicher ist nirgends nötig.
 
+**Das Ziel gehört in das Netz von Proxmox.** Proxmox kennt nur die Blöcke der letzten vollständigen Version; reißt die Verbindung ab, schickt es alles seitdem noch einmal. Über eine Leitung, die täglich getrennt wird, kommt ein großes erstes Backup so nie an. Für einen anderen Standort deshalb ein MatBu (Primary oder Secondary) neben Proxmox stellen, dorthin sichern und im Proxmox-Zugang ein zweites Ziel am anderen Standort wählen: Dieses Kopieren setzt nach einer Unterbrechung fort.
+
 1. Den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Zugang gibt; dort einmal neu einspielen.
 2. **Objects → Ziel → Repository → Direkt von Proxmox sichern → Zugang erstellen.** Jeder Cluster und jeder einzelne Proxmox-Server braucht einen eigenen Zugang, damit sich gleiche VM-Nummern nicht vermischen. Aufbewahrung und zweite Kopie stehen im Zugang.
 3. Den angezeigten Befehl (`pvesm add pbs …`) auf einem Proxmox-Server als root ausführen. Er enthält Adresse, Token und Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter.
@@ -219,7 +224,7 @@ Alte Versionen löscht MatBu, nicht Proxmox; der Befehl setzt dafür `keep-all=1
 
 Läuft auf dem Rechner bereits ein Proxmox Backup Server, ist Port 8007 belegt. Dann bekommt MatBu über `MATBU_PROXMOX_PORT` einen anderen, und im Compose steht außen wie innen dieselbe Nummer (z. B. `"8017:8017"`).
 
-Geprüft ist das an einem echten Proxmox-VE-Server (9.2) mit laufenden Gästen: eine VM mit 32 GB (erstes Backup unter zwei Minuten, jedes weitere wenige Sekunden), ein Container, eine Platte mit 1 TB, Fleecing, die Rückholung einzelner Dateien und die Live-Wiederherstellung. Die wiederhergestellten Gäste starten, ihr Inhalt ist unverändert. Bricht ein Backup ab, startet MatBu dabei neu oder ist das Ziel voll, ist nur dieser Lauf verloren: Der Gast läuft weiter, der Grund steht in der Liste der Läufe, und das nächste Backup gelingt. Vor dem Produktiveinsatz trotzdem einmal einen eigenen Gast wiederherstellen.
+Geprüft ist das an einem echten Proxmox-VE-Server (9.2) mit laufenden Gästen: eine VM mit 32 GB (erstes Backup unter zwei Minuten, jedes weitere wenige Sekunden), ein Container, eine Platte mit 1 TB, Fleecing, die Rückholung einzelner Dateien und die Live-Wiederherstellung. Die wiederhergestellten Gäste starten, ihr Inhalt ist unverändert. Bricht ein Backup ab, startet MatBu dabei neu oder ist das Ziel voll, ist nur dieser Lauf verloren: Der Gast läuft weiter, der Grund steht in der Liste der Läufe, und das nächste Backup gelingt. Ist die Primary gerade nicht erreichbar, reicht die Secondary den Grund bis zu 30 Tage lang nach. Vor dem Produktiveinsatz trotzdem einmal einen eigenen Gast wiederherstellen.
 
 ### Über einen gemeinsamen Dump-Ordner
 

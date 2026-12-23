@@ -236,7 +236,7 @@ public sealed class RepositoryDamageTests
         var second = await source.SaveAsync(Files(2));
         await FlipAsync(damaged, (int)(new FileInfo(damaged).Length / 2));
 
-        var (copied, problem) = await CopyAsync(source, target);
+        var (copied, problem, _) = await CopyAsync(source, target);
         Assert.Equal(1, copied);
         Assert.StartsWith("1 von 2 Versionen nicht kopiert, zuerst „", problem);
         Assert.Equal(second.Id, Assert.Single(await target.VersionsAsync()).Id);
@@ -252,9 +252,9 @@ public sealed class RepositoryDamageTests
             using var index = new RepositoryIndex(Path.Combine(folder, "index.db"));
             var info = new SnapshotInfo { Id = new string('a', 32), Group = "task/a", RunId = "r" };
             index.AddSnapshot(info, "a.json", [1], [1, 2], SnapshotState.Ok);
-            index.SetSnapshotInfo(info with { Notes = "wichtig", Protected = true });
+            index.Mark(info.Id, "wichtig", true);
             index.SetSnapshotState(info.Id, SnapshotState.Damaged, [1, 2, 3]);
-            index.SetSnapshotInfo(info with { Notes = "sehr wichtig", Protected = true });
+            index.Mark(info.Id, "sehr wichtig", null);
             index.SetSnapshotState(info.Id, SnapshotState.Damaged);
             var item = Assert.Single(index.Snapshots());
             Assert.Equal(("sehr wichtig", true, SnapshotState.Damaged), (item.Info.Notes, item.Info.Protected, item.State));

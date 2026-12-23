@@ -1,6 +1,7 @@
 using MatBu.Controls;
 using MatBu.Logic;
 using MatBu.Models;
+using MatBu.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Tasks;
@@ -37,6 +38,7 @@ public class EditModel : AppPageModel
     public IReadOnlyList<int> AllowedChunkSizesMiB => BackupTaskLogic.ChunkSizesMiB;
     public IReadOnlyList<string> RetentionChoices => BackupTaskLogic.RetentionChoices;
     public bool CanManageConsistency => Biz.IsAdmin;
+    public bool HasRouteWarning => BackupRoutePolicy.Warn(Input, Options.Sources.FirstOrDefault(item => item.Id == Input.SourceId), Options.Targets.FirstOrDefault(item => item.Id == Input.TargetId)) is not null;
 
     /// <summary>The areas of the form; a panel with a validation error opens by itself (js/matbu.js).</summary>
     public TabsModel Tabs { get; } = new()

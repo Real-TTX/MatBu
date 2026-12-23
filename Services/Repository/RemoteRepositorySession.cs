@@ -10,6 +10,8 @@ public sealed class RemoteRepositorySession(IRepositoryTransport transport, Sess
     private int _closed;
 
     public SessionInfo Info => info;
+    public bool IsRemote => true;
+    public int PreferredPutLength => Math.Min(RepositoryWire.MaximumPutLength, (transport as IPacedTransport)?.PreferredPutLength ?? RepositoryWire.MaximumPutLength);
 
     /// <summary>The way to the repository, to hand the session on to another MatBu without unpacking anything in between.</summary>
     public IRepositoryTransport Transport => transport;
@@ -31,7 +33,7 @@ public sealed class RemoteRepositorySession(IRepositoryTransport transport, Sess
         long stored = 0;
         for (var start = 0; start < chunks.Count;)
         {
-            var limit = Math.Min(RepositoryWire.MaximumPutLength, (transport as IPacedTransport)?.PreferredPutLength ?? RepositoryWire.MaximumPutLength);
+            var limit = PreferredPutLength;
             var end = start;
             var length = 0;
             do length += PackFormat.RecordHeaderLength + chunks[end++].Data.Length;

@@ -6,8 +6,6 @@ namespace MatBu.Services.Repository;
 /// </summary>
 public static class RestoreContent
 {
-    private const int BatchCount = 32;
-    private const long BatchBytes = 8L * 1024 * 1024;
     private static readonly char[] InvalidOnWindows = [.. Path.GetInvalidFileNameChars().Union("\\/:*?\"<>|")];
     private static readonly string[] DevicesOfWindows = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", .. Enumerable.Range(0, 10).SelectMany(number => new[] { "COM" + number, "LPT" + number })];
     // The longest block of nothing but zeros, as files with holes consist of.
@@ -59,47 +57,39 @@ public static class RestoreContent
     /// </summary>
     public static async Task WriteAsync(ManifestEntry entry, RepositoryReader reader, (ReadPiece Read, long Length)? old, WritePiece write, Action<long>? advanced, CancellationToken cancellationToken)
     {
-        var wanted = new List<(long Offset, ChunkRef Chunk)>(BatchCount);
-        var buffer = Array.Empty<byte>();
-        long offset = 0, bytes = 0;
-        await foreach (var chunk in reader.ContentAsync(entry, cancellationToken))
+        long offset = 0;
+        await foreach (var (place, chunk, content) in reader.ReadPlacesAsync(WantedAsync(), cancellationToken))
         {
-            var place = offset;
-            offset += chunk.Length;
-            if (offset > entry.Size) break;
-            if (chunk.Length == FastCdc.Maximum && chunk.Id == ZeroBlock) continue;
-            if (old is { } existing && offset <= existing.Length)
-            {
-                if (buffer.Length < chunk.Length) buffer = new byte[Math.Max(chunk.Length, Math.Min(entry.Size, FastCdc.Normal))];
-                var piece = buffer.AsMemory(0, chunk.Length);
-                await existing.Read(place, piece, cancellationToken);
-                if (ChunkId.Of(piece.Span) == chunk.Id)
-                {
-                    await WriteUnlessZeroAsync(place, piece);
-                    advanced?.Invoke(offset);
-                    continue;
-                }
-            }
-            wanted.Add((place, chunk));
-            bytes += chunk.Length;
-            if (wanted.Count == BatchCount || bytes >= BatchBytes) await FetchAsync();
+            var piece = content ?? throw RepositoryReader.Damaged(chunk.Id);
+            if (piece.Length != chunk.Length) throw new InvalidDataException("Ein Block hat eine andere Länge als in der Version angegeben");
+            await WriteUnlessZeroAsync(place, piece);
+            advanced?.Invoke(place + chunk.Length);
         }
-        await FetchAsync();
         if (offset != entry.Size) throw new InvalidDataException("Die Größe der Datei passt nicht zu ihren Blöcken");
 
-        async Task FetchAsync()
+        async IAsyncEnumerable<(long, ChunkRef)> WantedAsync()
         {
-            if (wanted.Count == 0) return;
-            var index = 0;
-            await foreach (var content in reader.ReadAsync([.. wanted.Select(item => item.Chunk.Id)], isMetadata: false, cancellationToken))
+            var buffer = Array.Empty<byte>();
+            await foreach (var chunk in reader.ContentAsync(entry, cancellationToken))
             {
-                var (place, chunk) = wanted[index++];
-                if (content.Length != chunk.Length) throw new InvalidDataException("Ein Block hat eine andere Länge als in der Version angegeben");
-                await WriteUnlessZeroAsync(place, content);
-                advanced?.Invoke(place + chunk.Length);
+                var place = offset;
+                offset += chunk.Length;
+                if (offset > entry.Size) break;
+                if (chunk.Length == FastCdc.Maximum && chunk.Id == ZeroBlock) continue;
+                if (old is { } existing && offset <= existing.Length)
+                {
+                    if (buffer.Length < chunk.Length) buffer = new byte[Math.Max(chunk.Length, Math.Min(entry.Size, FastCdc.Normal))];
+                    var piece = buffer.AsMemory(0, chunk.Length);
+                    await existing.Read(place, piece, cancellationToken);
+                    if (ChunkId.Of(piece.Span) == chunk.Id)
+                    {
+                        await WriteUnlessZeroAsync(place, piece);
+                        advanced?.Invoke(offset);
+                        continue;
+                    }
+                }
+                yield return (place, chunk);
             }
-            wanted.Clear();
-            bytes = 0;
         }
 
         ValueTask WriteUnlessZeroAsync(long place, ReadOnlyMemory<byte> content) =>

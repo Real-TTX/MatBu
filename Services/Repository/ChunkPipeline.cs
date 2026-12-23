@@ -16,6 +16,7 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
 
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _slots = new(senders, senders);
+
     private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     private readonly Dictionary<List<Item>, Task> _running = [];
     private readonly HashSet<ChunkId> _handled = [];
@@ -24,6 +25,12 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ExceptionDispatchInfo? _failure;
     private long _used, _peak, _newBytes, _sentBytes, _storedBytes;
+
+    /// <summary>The caller has asked already, and adds only what is missing.</summary>
+    public bool IsAsked { get; init; }
+    /// <summary>Called by whoever adds blocks before it waits, and again each time some have arrived: over a slow line that takes minutes, and whoever watches the run must see that it moves.</summary>
+    public Action? Moved { get; init; }
+    internal LineLoad Line { get; init; } = new(session.IsRemote);
 
     /// <summary>One block on its way; either still plain or already in its stored form. <see cref="Reserved"/> is the memory counted for it.</summary>
     private readonly record struct Item(ChunkId Id, ChunkKind Kind, byte[]? Plain, StoredChunk? Stored, long Reserved);
@@ -74,9 +81,10 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
             {
                 _failure?.Throw();
                 if (_running.Count == 0) return;
-                running = [.. _running.Values];
+                running = [.. _running.Values, _changed.Task];
             }
-            await Task.WhenAll(running);
+            Moved?.Invoke();
+            await Task.WhenAny(running);
         }
     }
 
@@ -106,6 +114,7 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
             }
             // What waits for a full batch holds memory too and must get going.
             Dispatch();
+            Moved?.Invoke();
             await changed.WaitAsync(cancellationToken);
         }
     }
@@ -145,30 +154,24 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
             await _slots.WaitAsync(_stop.Token);
             try
             {
-                var missing = await session.MissingAsync([.. batch.Select(item => item.Id)], _stop.Token);
-                if (missing.Length != batch.Count) throw new RepositoryException("Das Repository hat auf eine Frage nach Blöcken unvollständig geantwortet.");
-                var chunks = new List<StoredChunk>();
-                long bytes = 0;
+                var missing = IsAsked ? null : await session.MissingAsync([.. batch.Select(item => item.Id)], _stop.Token);
+                if (missing is not null && missing.Length != batch.Count) throw new RepositoryException("Das Repository hat auf eine Frage nach Blöcken unvollständig geantwortet.");
+                var chunks = new Queue<StoredChunk>();
                 for (var index = 0; index < batch.Count; index++)
                 {
                     var item = batch[index];
                     // The list must not hold on to what is no longer needed.
                     batch[index] = default;
-                    if (!missing[index])
+                    if (missing?[index] == false)
                     {
                         Release(item.Reserved);
                         continue;
                     }
                     var chunk = item.Stored ?? ChunkCodec.Encode(item.Id, item.Kind, item.Plain);
                     if (item.Reserved > chunk.Data.Length) Release(item.Reserved - chunk.Data.Length);
-                    chunks.Add(chunk);
-                    bytes += chunk.Data.Length;
+                    chunks.Enqueue(chunk);
                 }
-                if (chunks.Count == 0) return;
-                Interlocked.Add(ref _storedBytes, await session.PutAsync(chunks, _stop.Token));
-                Interlocked.Add(ref _sentBytes, bytes);
-                Interlocked.Add(ref _newBytes, chunks.Sum(chunk => (long)chunk.RawLength));
-                Release(bytes);
+                while (chunks.Count > 0) await PutAsync(chunks);
             }
             finally { _slots.Release(); }
         }
@@ -182,6 +185,24 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
         {
             lock (_gate) _running.Remove(batch);
         }
+    }
+
+    /// <summary>As many of them as go over in one request, so that what has arrived counts and frees its memory.</summary>
+    private async Task PutAsync(Queue<StoredChunk> chunks)
+    {
+        var piece = new List<StoredChunk>();
+        long bytes = 0;
+        var limit = session.PreferredPutLength;
+        do
+        {
+            piece.Add(chunks.Dequeue());
+            bytes += piece[^1].Data.Length;
+        }
+        while (chunks.Count > 0 && bytes < limit);
+        Interlocked.Add(ref _storedBytes, await Line.RunAsync(bytes, () => session.PutAsync(piece, _stop.Token), _stop.Token));
+        Interlocked.Add(ref _sentBytes, bytes);
+        Interlocked.Add(ref _newBytes, piece.Sum(chunk => (long)chunk.RawLength));
+        Release(bytes);
     }
 
     public async ValueTask DisposeAsync()

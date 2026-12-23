@@ -50,6 +50,7 @@ internal sealed record CheckpointOutcome
     public ScanWindow Scan { get; init; }
     public bool SourceShrank { get; init; }
     public long ParentFiles { get; init; }
+    public long GoneFiles { get; init; }
     public long WarningCount { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }

@@ -53,6 +53,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
         private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
         // Where the first copy of a file lies whose own name is not restored: its other names become links to that copy.
         private readonly Dictionary<string, string> _copies = new(StringComparer.Ordinal);
+        private readonly SmallFilesAhead _ahead = new(reader, SmallFile, cancellationToken);
         private Exception? _fatal;
         private long _files, _folders, _bytes, _unchanged, _written, _position, _errorCount, _totalBytes, _lastReport, _runningBytes;
 
@@ -67,9 +68,9 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
                     _totalBytes = 0;
                     await foreach (var entry in SelectAsync(isCounting: true)) _totalBytes += entry.Type == EntryType.File ? entry.Size : 0;
                 }
-                await foreach (var entry in SelectAsync(isCounting: false))
+                await foreach (var (entry, ahead, group) in _ahead.RunAsync(SelectAsync(isCounting: false)))
                 {
-                    await RestoreAsync(entry);
+                    await RestoreAsync(entry, ahead, group);
                     Report(entry.Path);
                 }
                 await WaitAsync();
@@ -164,7 +165,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
 
         // ---- Entries --------------------------------------------------------------------------------------------------------------
 
-        private async Task RestoreAsync(ManifestEntry entry)
+        private async Task RestoreAsync(ManifestEntry entry, RepositoryReader ahead, SmallFilesAhead.Group? group)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ThrowIfFatal();
@@ -178,7 +179,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
                     else if (_unreadFolders.Contains(entry.Path)) Fail(entry.Path, EntryWarnings.WithoutContent("Der Ordner konnte nicht gelesen werden"));
                     break;
                 case EntryType.File:
-                    await StartAsync(entry);
+                    await StartAsync(entry, ahead, group);
                     break;
                 case EntryType.HardLink:
                     // The file it belongs to may still be on its way.
@@ -191,13 +192,13 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
             }
         }
 
-        private async Task StartAsync(ManifestEntry entry)
+        private async Task StartAsync(ManifestEntry entry, RepositoryReader ahead, SmallFilesAhead.Group? group)
         {
             var parallelism = _details?.Parallelism ?? 1;
             if (parallelism <= 1 || entry.Size > SmallFile)
             {
                 await WaitAsync();
-                try { await RestoreFileAsync(entry); }
+                try { await RestoreFileAsync(entry, ahead, group); }
                 finally { _position = 0; }
                 return;
             }
@@ -208,7 +209,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
             Interlocked.Add(ref _runningBytes, entry.Size);
             _ = Task.Run(async () =>
             {
-                try { await RestoreFileAsync(entry); }
+                try { await RestoreFileAsync(entry, ahead, group); }
                 // Whatever ends the run ends it at the next entry.
                 catch (Exception ex) { _fatal ??= ex; }
                 finally
@@ -233,18 +234,22 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
             if (_fatal is { } fatal) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(fatal);
         }
 
-        private async Task<bool> RestoreFileAsync(ManifestEntry entry)
+        private async Task<bool> RestoreFileAsync(ManifestEntry entry, RepositoryReader ahead, SmallFilesAhead.Group? group)
         {
-            if (EntryWarnings.IsWithoutContent(entry))
+            bool? isUnchanged = null;
+            try
             {
-                Fail(entry.Path, entry.Warning ?? "Der Inhalt fehlt in dieser Version", isFile: true);
-                return false;
+                if (EntryWarnings.IsWithoutContent(entry))
+                {
+                    Fail(entry.Path, entry.Warning ?? "Der Inhalt fehlt in dieser Version", isFile: true);
+                    return false;
+                }
+                if (!await TryAsync(entry, async () => isUnchanged = await target.WriteFileAsync(entry, ahead, cancellationToken))) return false;
             }
-            var isUnchanged = false;
-            if (!await TryAsync(entry, async () => isUnchanged = await target.WriteFileAsync(entry, reader, cancellationToken))) return false;
+            finally { if (entry.Size > 0 || group is not null) _ahead.Finished(group, isUnchanged); }
             Interlocked.Increment(ref _files);
             Interlocked.Add(ref _bytes, entry.Size);
-            if (isUnchanged) Interlocked.Increment(ref _unchanged);
+            if (isUnchanged == true) Interlocked.Increment(ref _unchanged);
             else Interlocked.Add(ref _written, entry.Size);
             return true;
         }
@@ -275,7 +280,7 @@ public sealed class VersionRestorer(ILogger<VersionRestorer> logger)
                 Fail(entry.Path, $"Harter Link auf „{original}“, das in dieser Version fehlt", isFile: true);
                 return;
             }
-            if (await RestoreFileAsync(file with { Folder = entry.Folder, Name = entry.Name }) && !isRestored && _copies.Count < RememberedLinks) _copies.TryAdd(original, entry.Path);
+            if (await RestoreFileAsync(file with { Folder = entry.Folder, Name = entry.Name }, reader, group: null) && !isRestored && _copies.Count < RememberedLinks) _copies.TryAdd(original, entry.Path);
         }
 
         private async Task<bool> TryAsync(ManifestEntry entry, Func<Task> action)

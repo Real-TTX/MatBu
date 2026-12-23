@@ -354,12 +354,12 @@ public class SnapshotBuilderTests
         Assert.True(result.WasCompletedBefore);
         Assert.False(again.IsScanned);
         Assert.True(result.SourceShrank);
-        Assert.Equal(50, result.ParentFiles);
+        Assert.Equal((50, 25), (result.ParentFiles, result.GoneFiles));
         Assert.Equal(1, result.WarningCount);
         Assert.Contains("f001.txt", Assert.Single(result.Warnings));
         // A third time, now without the notes.
         var third = await fixture.BackupAsync(again, "run-1");
-        Assert.True(third is { WasCompletedBefore: true, SourceShrank: true, ParentFiles: 50, WarningCount: 1 });
+        Assert.True(third is { WasCompletedBefore: true, SourceShrank: true, ParentFiles: 50, GoneFiles: 25, WarningCount: 1 });
         Assert.False(File.Exists(Path.Combine(fixture.State, "progress.json")));
     }
 
@@ -548,7 +548,7 @@ public class SnapshotBuilderTests
         await using var fixture = await BackupFixture.CreateAsync();
         await fixture.BackupAsync(Files(before));
         var result = await fixture.BackupAsync(Files(after));
-        Assert.Equal((isShrunk, before), (result.SourceShrank, result.ParentFiles));
+        Assert.Equal((isShrunk, before, before - after), (result.SourceShrank, result.ParentFiles, result.GoneFiles));
     }
 
     [Fact]
@@ -557,6 +557,59 @@ public class SnapshotBuilderTests
         await using var fixture = await BackupFixture.CreateAsync();
         for (var day = 1; day < 4; day++)
             Assert.False((await fixture.BackupAsync(new MemorySource().Add($"dump-{day}.sql", Text($"{day}")).Add($"log-{day}.txt", Text($"{day}")))).SourceShrank);
+    }
+
+    /// <summary>Forty photos in two folders and twenty letters; some have the same content, one has none.</summary>
+    private static void WriteLibrary(BackupFixture fixture)
+    {
+        for (var index = 0; index < 40; index++) fixture.Write($"fotos/{(index < 20 ? "2025" : "2026")}/{index:D2}.jpg", index switch { 7 => "", > 30 => "gleich", _ => $"Bild {index}" });
+        for (var index = 0; index < 20; index++) fixture.Write($"briefe/{index:D2}.txt", $"Brief {index}");
+    }
+
+    [Fact]
+    public async Task ARenamedFolderIsNoShrunkenSource()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        WriteLibrary(fixture);
+        if (OperatingSystem.IsLinux()) LinuxFile.CreateHardLink(Path.Combine(fixture.Source, "fotos/2025/01.jpg"), Path.Combine(fixture.Source, "fotos/2026/zweiter Name.jpg"));
+        await fixture.BackupAsync();
+        Directory.Move(Path.Combine(fixture.Source, "fotos"), Path.Combine(fixture.Source, "bilder"));
+        var result = await fixture.BackupAsync();
+        Assert.Equal((false, 0), (result.SourceShrank, result.GoneFiles));
+
+        // Together with a loss only the loss counts.
+        Directory.Move(Path.Combine(fixture.Source, "bilder"), Path.Combine(fixture.Source, "fotos"));
+        Directory.Delete(Path.Combine(fixture.Source, "briefe"), recursive: true);
+        result = await fixture.BackupAsync();
+        Assert.Equal((true, 20), (result.SourceShrank, result.GoneFiles));
+    }
+
+    /// <summary>What malware does: every file gets another content and another name, and its message lies in every folder.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task FilesThatWereEncryptedAndRenamedStillHoldTheOldVersions(bool isPartOfARenamedLibrary, bool areEmptied)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        WriteLibrary(fixture);
+        await fixture.BackupAsync();
+        if (isPartOfARenamedLibrary) Directory.Move(Path.Combine(fixture.Source, "fotos"), Path.Combine(fixture.Source, "bilder"));
+        var folders = isPartOfARenamedLibrary ? ["briefe"] : new[] { "briefe", "fotos/2025", "fotos/2026" };
+        foreach (var folder in folders)
+        {
+            foreach (var path in Directory.GetFiles(Path.Combine(fixture.Source, folder)))
+            {
+                // The same length as before.
+                File.WriteAllBytes(path, areEmptied ? [] : [.. (await File.ReadAllBytesAsync(path)).Select(value => (byte)(value ^ 0x5A)), .. path.EndsWith("07.jpg") ? "x"u8.ToArray() : []]);
+                File.Move(path, path + ".locked");
+            }
+            for (var index = 0; index < 5; index++) fixture.Write($"{folder}/LESEN {index}.txt", "Zahlen Sie");
+        }
+        var result = await fixture.BackupAsync();
+        Assert.True(result.SourceShrank);
+        // The one that was empty before is the same file.
+        Assert.Equal(isPartOfARenamedLibrary ? 20 : areEmptied ? 59 : 60, result.GoneFiles);
     }
 
     [Fact]
@@ -688,6 +741,63 @@ public class SnapshotBuilderTests
         Assert.InRange(pipeline.PeakBytes, limit / 2, limit);
         Assert.Equal(30_000_000 + FastCdc.Maximum, pipeline.NewBytes);
         Assert.Equal(31, session.PutChunks);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(3600, 4)]
+    public async Task OnASlowLineLargeBlocksGoOneAfterTheOther(int secondsOnTheWay, int most)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        await using var session = new TestSession(await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "r" }, CancellationToken.None)) { IsRemote = true };
+        int running = 0, peak = 0;
+        var isFull = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.BeforePut = async number =>
+        {
+            // The first one goes alone in any case.
+            if (number == 1) Assert.Equal(0, running);
+            var now = Interlocked.Increment(ref running);
+            lock (isFull) peak = Math.Max(peak, now);
+            if (now == most) isFull.TrySetResult();
+            if (number > 1) await isFull.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // Time for one that should not start beside it.
+            await Task.Delay(30);
+            Interlocked.Decrement(ref running);
+        };
+        await using (var pipeline = new ChunkPipeline(session, 100_000_000, 4, CancellationToken.None) { Line = new LineLoad(isRemote: true, TimeSpan.FromSeconds(secondsOnTheWay)) })
+        {
+            for (var index = 0; index < 12; index++) await pipeline.AddAsync(RepositoryFixture.Random(FastCdc.Maximum, index), ChunkKind.Data);
+            await pipeline.DrainAsync();
+        }
+        Assert.Equal((most, 12), (peak, session.PutChunks));
+    }
+
+    [Fact]
+    public async Task WhatHasArrivedIsReportedWhileTheRunOnlyWaitsForTheLine()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Limits = fixture.Limits with { Senders = 1 };
+        const int size = 12_000_000;
+        long begun = 0, reported = 0;
+        long sent = 0;
+        var changed = new SemaphoreSlim(0);
+        await fixture.BackupAsync(new MemorySource().Add("noise.bin", size, () => new NoiseStream(size, 8)), setUp: session =>
+        {
+            (session.IsRemote, session.PreferredPutLength) = (true, 1024 * 1024);
+            // Each put goes on only when the one before it was reported, although nothing is left to read.
+            session.BeforePut = async number =>
+            {
+                while (Interlocked.Read(ref reported) < Interlocked.Read(ref begun)) Assert.True(await changed.WaitAsync(TimeSpan.FromSeconds(30)), $"put {number}");
+                Interlocked.Increment(ref begun);
+            };
+        }, progress: new DirectProgress<SnapshotProgress>(value =>
+        {
+            if (value.SentBytes <= sent) return;
+            sent = value.SentBytes;
+            Interlocked.Exchange(ref reported, Interlocked.Read(ref begun));
+            changed.Release();
+        }));
+        Assert.InRange(fixture.LastSession.Puts, 6, 20);
     }
 
     [Fact]
