@@ -87,6 +87,8 @@ public sealed class TimeMachineAccessWorker(
             }
             var commandId = commands.Queue(instance.Id, SecondaryCommandKind.ConfigureTimeMachine, $"time-machine-{instance.Id}", settings);
             var command = await commands.WaitForCompletionAsync(commandId, CommandPatience, cancellationToken);
+            // A MatBu from before Time Machine cannot read a database with a command it does not know, and this one comes with every Secondary, also when nobody uses Time Machine.
+            store.Update(data => data.SecondaryCommands.RemoveAll(item => item.Kind == SecondaryCommandKind.ConfigureTimeMachine && item.InstanceId == instance.Id && item.State is not ("Queued" or "Running")));
             if (command.State != "Completed") throw new IOException(string.IsNullOrWhiteSpace(command.Error) ? "Die Secondary hat nicht geantwortet." : command.Error);
             Remember(instance, fingerprint, hostId, RepositoryJson.FromBytes<TimeMachineState>(Encoding.UTF8.GetBytes(command.ResultJson)));
         }

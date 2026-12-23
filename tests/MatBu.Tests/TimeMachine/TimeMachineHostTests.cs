@@ -321,6 +321,8 @@ public sealed class TimeMachineSecondaryTests
 
         var (_, password) = TimeMachineLogic.SaveAccess(biz, 2, null, new TimeMachineAccessInput("lisa", true, 1));
         await UntilAsync(() => Access().IsReady, () => Access().ServerMessage);
+        // The version before Time Machine could not read a database with such a command.
+        await UntilAsync(() => rig.Store.Query(data => data.SecondaryCommands.All(command => command.Kind != SecondaryCommandKind.ConfigureTimeMachine)), () => "The command is still there.");
 
         var samba = (FakeSamba)rig.OnSecondary<ISambaServer>();
         Assert.Equal((true, 445), (samba.IsRunning, samba.Port));
