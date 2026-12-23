@@ -134,11 +134,8 @@ public sealed partial class BackupTaskExecutor(
                 return;
             }
 
-            var totalBytes = await EnsureSourceArchiveAsync(task, source, sourceInstance, job, cachePath, partialPath, cancellationToken);
-            MarkPhase(job.Id, JobPhase.Integrity);
-            var archiveSha256 = await ArchiveIntegrity.ComputeSha256Async(cachePath, cancellationToken);
-            MarkArchiveIntegrity(job.Id, archiveSha256);
-            AppendStep(job.Id, "Integrität", "Completed", $"Quellarchiv mit SHA-256 {archiveSha256} verifiziert.", "Primary", cachePath, totalBytes, totalBytes);
+            var (totalBytes, archiveSha256) = await EnsureSourceArchiveAsync(task, source, sourceInstance, job, cachePath, partialPath, cancellationToken);
+            AppendStep(job.Id, "Integrität", "Completed", $"Quellarchiv hat die SHA-256 {archiveSha256}.", "Primary", cachePath, totalBytes, totalBytes);
             MarkJob(job.Id, "Running", 0, totalBytes, cachePath, speed: 0);
 
             AppendStep(
@@ -629,6 +626,7 @@ public sealed partial class BackupTaskExecutor(
             targetCredential?.Password,
             task.Compression);
 
+
         AppendStep(job.Id, "Streaming", "Started", "Quelle, Primary-Relay und Ziel laufen als gemeinsame Pipeline mit fortsetzbaren Checkpoints.", $"{sourceInstance.Name} -> Primary -> {targetInstance.Name}", target.Location);
         var targetCommandId = commands.Queue(targetInstance.Id, SecondaryCommandKind.ImportStreamingTarget, transferId, new SecondaryStreamingImportPayload(targetRequest, job.Id));
         var sourceCommandId = commands.Queue(sourceInstance.Id, SecondaryCommandKind.ExportSource, transferId, new SecondaryExportPayload(sourceRequest, job.Id, BackupConsistencySettings.FromTask(task)));
@@ -737,7 +735,8 @@ public sealed partial class BackupTaskExecutor(
         });
     }
 
-    private async Task<long> EnsureSourceArchiveAsync(
+    /// <summary>The archive of the source in the cache, with the length and the SHA-256 it was built with.</summary>
+    private async Task<(long Length, string Sha256)> EnsureSourceArchiveAsync(
         BackupTask task,
         BackupObject source,
         MatBuInstance sourceInstance,
@@ -748,9 +747,18 @@ public sealed partial class BackupTaskExecutor(
     {
         if (File.Exists(cachePath))
         {
+            // After a power failure it can have its name without its content.
+            MarkPhase(job.Id, JobPhase.Integrity);
+            var built = store.FindJob(job.Id)!;
             var cachedLength = new FileInfo(cachePath).Length;
-            AppendStep(job.Id, "Quelle", "Resumed", "Vorhandenes Quellarchiv wird als Checkpoint wiederverwendet.", "Primary", cachePath, cachedLength, cachedLength);
-            return cachedLength;
+            if (cachedLength == built.StoredBytes && ArchiveIntegrity.IsSha256(built.ArchiveSha256) &&
+                await ArchiveIntegrity.ComputeSha256Async(cachePath, cancellationToken) == built.ArchiveSha256)
+            {
+                AppendStep(job.Id, "Quelle", "Resumed", "Vorhandenes Quellarchiv wird als Checkpoint wiederverwendet.", "Primary", cachePath, cachedLength, cachedLength);
+                return (cachedLength, built.ArchiveSha256);
+            }
+            AppendStep(job.Id, "Quelle", "Info", "Das Archiv im Zwischenspeicher ist unvollständig. Die Quelle wird noch einmal gelesen.", "Primary", cachePath);
+            File.Delete(cachePath);
         }
 
         AppendStep(
@@ -764,6 +772,8 @@ public sealed partial class BackupTaskExecutor(
         if (sourceInstance.Role == InstanceRole.Secondary)
         {
             await DownloadFromSecondaryAsync(task, source, sourceInstance, job, partialPath, cancellationToken);
+            var secondarySha256 = await ArchiveIntegrity.ComputeSha256Async(partialPath, cancellationToken);
+            MarkArchiveIntegrity(job.Id, secondarySha256);
             File.Move(partialPath, cachePath, overwrite: true);
             var secondaryLength = new FileInfo(cachePath).Length;
             AppendStep(
@@ -775,18 +785,18 @@ public sealed partial class BackupTaskExecutor(
                 cachePath,
                 secondaryLength,
                 secondaryLength);
-            return secondaryLength;
+            return (secondaryLength, secondarySha256);
         }
 
         TryDelete(partialPath);
         var buildingPath = partialPath + ".building";
         TryDelete(buildingPath);
         var result = await CreateLocalSourceArchiveAsync(task, source, sourceInstance, job, buildingPath, cancellationToken);
-        File.Move(buildingPath, cachePath, overwrite: true);
-        var length = new FileInfo(cachePath).Length;
         MarkArchiveMetrics(job.Id, result.SourceBytes, result.StoredBytes);
-        AppendStep(job.Id, "Quelle", "Completed", "Quellarchiv wurde auf der Primary erstellt.", sourceInstance.Name, cachePath, length, length);
-        return length;
+        MarkArchiveIntegrity(job.Id, result.Sha256);
+        File.Move(buildingPath, cachePath, overwrite: true);
+        AppendStep(job.Id, "Quelle", "Completed", "Quellarchiv wurde auf der Primary erstellt.", sourceInstance.Name, cachePath, result.StoredBytes, result.StoredBytes);
+        return (result.StoredBytes, result.Sha256);
     }
 
     private async Task DownloadFromSecondaryAsync(
@@ -1249,7 +1259,7 @@ public sealed partial class BackupTaskExecutor(
         {
             try
             {
-                await ArchiveIntegrity.VerifySha256Async(destinationPath, expectedSha256, cancellationToken);
+                await ArchiveIntegrity.ConfirmAsync(destinationPath, expectedSha256, cancellationToken);
                 return;
             }
             catch (InvalidDataException) { File.Delete(destinationPath); }
@@ -1277,8 +1287,7 @@ public sealed partial class BackupTaskExecutor(
             }
             await output.FlushAsync(cancellationToken);
         }
-        File.Move(partialPath, destinationPath, overwrite: true);
-        await ArchiveIntegrity.VerifySha256Async(destinationPath, expectedSha256, cancellationToken);
+        await ArchiveIntegrity.PublishAsync(partialPath, destinationPath, expectedSha256, cancellationToken);
     }
 
     private static void TryDelete(string path)

@@ -168,7 +168,7 @@ public sealed class RestoreArchiveService(
         if (!File.Exists(incoming))
             throw new FileNotFoundException("Die Secondary meldete Erfolg, aber das Restore-Archiv fehlt auf der Primary.", incoming);
         Directory.CreateDirectory(Path.GetDirectoryName(transferCachePath)!);
-        File.Move(incoming, transferCachePath, overwrite: true);
+        DurableFile.Rename(incoming, transferCachePath);
         return await VerifyAndDecompressAsync(job, transferCachePath, cancellationToken);
     }
 
@@ -218,7 +218,7 @@ public sealed class RestoreArchiveService(
         if (!File.Exists(incoming))
             throw new FileNotFoundException("Die Secondary meldete Erfolg, aber das materialisierte Snapshot-Archiv fehlt.", incoming);
         Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
-        File.Move(incoming, cachePath, overwrite: true);
+        DurableFile.Rename(incoming, cachePath);
         return cachePath;
     }
 
@@ -266,7 +266,8 @@ public sealed class RestoreArchiveService(
         var partialPath = outputPath + ".partial";
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
         await smbClient.DownloadFileAsync(location, remoteName, partialPath, credential, cancellationToken);
-        File.Move(partialPath, outputPath, overwrite: true);
+        DurableFile.Flush(partialPath);
+        DurableFile.Rename(partialPath, outputPath);
     }
 
     private void RecordDownload(long jobId, string entryPath, long length, long userId)
@@ -299,8 +300,9 @@ public sealed class RestoreArchiveService(
             {
                 await decompressor.CopyToAsync(output, 4 * 1024 * 1024, cancellationToken);
                 await output.FlushAsync(cancellationToken);
+                DurableFile.Flush(output);
             }
-            File.Move(partialPath, outputPath, overwrite: true);
+            DurableFile.Rename(partialPath, outputPath);
             return outputPath;
         }
         finally

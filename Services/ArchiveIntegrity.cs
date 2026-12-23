@@ -39,6 +39,27 @@ public static class ArchiveIntegrity
             throw new InvalidDataException($"Integritätsprüfung fehlgeschlagen: SHA-256 erwartet {expectedSha256.ToLowerInvariant()}, erhalten {actual}.");
     }
 
+    /// <summary>Gives a finished archive its name, once it is on the disk and has the expected content. Anything else is deleted and reported.</summary>
+    internal static async Task PublishAsync(string partial, string destination, string expectedSha256, CancellationToken cancellationToken)
+    {
+        DurableFile.Flush(partial);
+        try { await VerifySha256Async(partial, expectedSha256, cancellationToken); }
+        catch (InvalidDataException)
+        {
+            File.Delete(partial);
+            throw;
+        }
+        DurableFile.Rename(partial, destination);
+    }
+
+    /// <summary>The same for an archive that has its name already, from an attempt that did not get to its end.</summary>
+    internal static async Task ConfirmAsync(string destination, string expectedSha256, CancellationToken cancellationToken)
+    {
+        await VerifySha256Async(destination, expectedSha256, cancellationToken);
+        DurableFile.Flush(destination);
+        DurableFile.FlushFolder(Path.GetDirectoryName(destination)!);
+    }
+
     public static bool IsSha256(string? value) =>
         value?.Length == 64 && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
 

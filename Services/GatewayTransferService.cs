@@ -98,8 +98,8 @@ public sealed class GatewayTransferService(
             if (File.Exists(archivePath))
             {
                 // A previously streamed archive may have had consumed regions punched out, so it is no longer
-                // safe to reuse as-is; rebuild it. Without sparse cache the file is intact and can be reused.
-                if (!Settings.SparseCacheEnabled) return archivePath;
+                // safe to reuse as-is; rebuild it. Without sparse cache the file can be reused when it is complete.
+                if (!Settings.SparseCacheEnabled && await IsCompleteAsync(archivePath, GetSourceMetrics(request.TransferId), cancellationToken)) return archivePath;
                 File.Delete(archivePath);
             }
 
@@ -129,7 +129,7 @@ public sealed class GatewayTransferService(
                     throttle);
                 // SHA-256 is hashed incrementally during the build, not re-read afterwards: the consumer may
                 // already have punched holes into transferred regions, which would corrupt a post-hoc read.
-                await File.WriteAllTextAsync(MetricsPath(request.TransferId), JsonSerializer.Serialize(new GatewayArchiveMetrics(result.SourceBytes, result.StoredBytes, result.Sha256)), cancellationToken);
+                DurableFile.Write(MetricsPath(request.TransferId), JsonSerializer.Serialize(new GatewayArchiveMetrics(result.SourceBytes, result.StoredBytes, result.Sha256)));
                 return archivePath;
             }
             finally
@@ -139,6 +139,11 @@ public sealed class GatewayTransferService(
         }
         finally { gate.Release(); }
     }
+
+    /// <summary>The archive itself is never flushed (that would write out what the transfer has punched away already), so after a power failure it can have its name without its content.</summary>
+    private static async Task<bool> IsCompleteAsync(string archivePath, GatewayArchiveMetrics metrics, CancellationToken cancellationToken) =>
+        ArchiveIntegrity.IsSha256(metrics.Sha256) && new FileInfo(archivePath).Length == metrics.StoredBytes &&
+        metrics.Sha256.Equals(await ArchiveIntegrity.ComputeSha256Async(archivePath, cancellationToken), StringComparison.OrdinalIgnoreCase);
 
     public string SourceArchivePath(string transferId)
     {
@@ -477,7 +482,13 @@ public sealed class GatewayTransferService(
                     return new GatewayUploadResult(true, completedLength, false, "Source-Daten sind bereits vollstaendig empfangen.");
                 if (completedLength != totalBytes || !ArchiveIntegrity.IsSha256(expectedSha256))
                     return new GatewayUploadResult(false, completedLength, false, "Finale Source-Metadaten sind ungueltig.");
-                await ArchiveIntegrity.VerifySha256Async(completedArchive, expectedSha256, cancellationToken);
+                try { await ArchiveIntegrity.VerifySha256Async(completedArchive, expectedSha256, cancellationToken); }
+                catch (InvalidDataException ex)
+                {
+                    File.Delete(completedArchive);
+                    await ResetStreamingTargetAsync(target, cancellationToken);
+                    return new GatewayUploadResult(false, 0, false, ex.Message);
+                }
                 var completedWritten = target is null ? 0 : await SyncStreamingTargetAsync(target, completedArchive, final: true, cancellationToken, totalBytes, expectedSha256);
                 UpdatePipelineJob(jobId, transferId, completedLength, completedWritten, totalBytes, completedArchive);
                 MarkStreamingTargetFinal(jobId, expectedSha256, target?.Destination);
@@ -504,18 +515,16 @@ public sealed class GatewayTransferService(
                 await ResetStreamingTargetAsync(target, cancellationToken);
                 return new GatewayUploadResult(false, 0, false, "Source-Transfer verworfen: Größe oder SHA-256-Prüfsumme fehlt.");
             }
+            var archive = SourceArchivePath(transferId);
             try
             {
-                await ArchiveIntegrity.VerifySha256Async(partial, expectedSha256, cancellationToken);
+                await ArchiveIntegrity.PublishAsync(partial, archive, expectedSha256, cancellationToken);
             }
             catch (InvalidDataException ex)
             {
-                File.Delete(partial);
                 await ResetStreamingTargetAsync(target, cancellationToken);
                 return new GatewayUploadResult(false, 0, false, ex.Message);
             }
-            var archive = SourceArchivePath(transferId);
-            File.Move(partial, archive, overwrite: true);
             if (target is not null)
             {
                 written = await SyncStreamingTargetAsync(target, archive, final: true, cancellationToken, totalBytes, expectedSha256);
@@ -559,7 +568,7 @@ public sealed class GatewayTransferService(
             }
             try
             {
-                await ArchiveIntegrity.VerifySha256Async(destination, expectedSha256, cancellationToken);
+                await ArchiveIntegrity.ConfirmAsync(destination, expectedSha256, cancellationToken);
             }
             catch (InvalidDataException)
             {
@@ -599,14 +608,12 @@ public sealed class GatewayTransferService(
         }
         try
         {
-            await ArchiveIntegrity.VerifySha256Async(partial, expectedSha256, cancellationToken);
+            await ArchiveIntegrity.PublishAsync(partial, destination, expectedSha256, cancellationToken);
         }
         catch (InvalidDataException ex)
         {
-            try { File.Delete(partial); } catch { }
             return new GatewayUploadResult(false, 0, false, ex.Message);
         }
-        File.Move(partial, destination, overwrite: true);
         UpdatePipelineJob(jobId, transferId, current, current, totalBytes, destination);
         MarkStreamingTargetFinal(jobId, expectedSha256, destination);
         return new GatewayUploadResult(true, current, true, "Ziel-Transfer abgeschlossen.");
@@ -877,18 +884,13 @@ public sealed class GatewayTransferService(
     /// <summary>Gives a finished local file its name once size and SHA-256 are right; anything else is deleted and reported.</summary>
     private static async Task PublishLocalFileAsync(string partial, string destination, long expectedLength, string expectedSha256, CancellationToken cancellationToken)
     {
-        try
-        {
-            var length = new FileInfo(partial).Length;
-            if (length != expectedLength) throw new InvalidDataException($"Integritätsprüfung fehlgeschlagen: {length} statt {expectedLength} Bytes am Ziel.");
-            await ArchiveIntegrity.VerifySha256Async(partial, expectedSha256, cancellationToken);
-        }
-        catch (InvalidDataException)
+        var length = new FileInfo(partial).Length;
+        if (length != expectedLength)
         {
             File.Delete(partial);
-            throw;
+            throw new InvalidDataException($"Integritätsprüfung fehlgeschlagen: {length} statt {expectedLength} Bytes am Ziel.");
         }
-        File.Move(partial, destination, overwrite: true);
+        await ArchiveIntegrity.PublishAsync(partial, destination, expectedSha256, cancellationToken);
     }
 
     private static async Task CopyAvailableTailAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
@@ -943,7 +945,7 @@ public sealed class GatewayTransferService(
         {
             try
             {
-                await ArchiveIntegrity.VerifySha256Async(destinationPath, expectedSha256, cancellationToken);
+                await ArchiveIntegrity.ConfirmAsync(destinationPath, expectedSha256, cancellationToken);
                 return;
             }
             catch (InvalidDataException) { File.Delete(destinationPath); }
@@ -963,8 +965,7 @@ public sealed class GatewayTransferService(
             await input.CopyToAsync(output, 4 * 1024 * 1024, cancellationToken);
             await output.FlushAsync(cancellationToken);
         }
-        File.Move(partialPath, destinationPath, overwrite: true);
-        await ArchiveIntegrity.VerifySha256Async(destinationPath, expectedSha256, cancellationToken);
+        await ArchiveIntegrity.PublishAsync(partialPath, destinationPath, expectedSha256, cancellationToken);
     }
 
     private sealed class RangeReadStream(Stream inner, long start, long length) : Stream
