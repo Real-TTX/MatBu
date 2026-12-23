@@ -71,6 +71,26 @@ public sealed class FullArchiveTests : IDisposable
         Assert.Equal((ended, false), (rig.Store.FindJob(before)!.State, File.Exists(cached)));
     }
 
+    /// <summary>A run that waited for its site goes on with an archive that may be older than the cache keeps files.</summary>
+    [Fact]
+    public async Task The_archive_a_run_goes_on_with_is_not_cleared_away()
+    {
+        using var rig = new BackupRig(BackupMethod.Full);
+        rig.Write("a.bin", "eins"u8.ToArray());
+        var archive = await RunWithoutTargetAsync(rig);
+        var forgotten = Path.Combine(rig.DataPath, "transfer-cache", $"task-3-{Guid.NewGuid():N}.archive");
+        await File.WriteAllTextAsync(forgotten, "x");
+        foreach (var path in new[] { archive, forgotten }) File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-30));
+        rig.Store.UpdateJob(rig.Store.ReadOverview().TransferJobs.Single().Id, run => run.State = "Running");
+
+        using var maintenance = new TransferCacheMaintenanceService(rig.Get<ArchiveService>(), rig.Store, Microsoft.Extensions.Logging.Abstractions.NullLogger<TransferCacheMaintenanceService>.Instance);
+        await maintenance.StartAsync(default);
+        await LoneSecondary.UntilAsync(() => !File.Exists(forgotten), "The cache was not cleared.");
+        await maintenance.StopAsync(default);
+
+        Assert.True(File.Exists(archive));
+    }
+
     [Fact]
     public async Task What_the_target_has_of_another_archive_costs_no_attempt()
     {

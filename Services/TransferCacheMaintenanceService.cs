@@ -30,7 +30,9 @@ public sealed class TransferCacheMaintenanceService(
         try
         {
             var retention = ResolveRetention();
-            var result = CleanupExpiredFiles(archiveService.CacheDirectory, DateTime.UtcNow.Subtract(retention));
+            // The archive a run goes on with may be from long ago, and over a slow line it is needed for days.
+            var inUse = store.FindJobs("Running").Select(job => job.TransferId).Where(id => id.Length > 0).ToList();
+            var result = CleanupExpiredFiles(archiveService.CacheDirectory, DateTime.UtcNow.Subtract(retention), inUse);
             if (result.DeletedFiles > 0)
                 logger.LogInformation(
                     "Removed {Files} expired transfer cache files and reclaimed {Bytes} bytes",
@@ -59,7 +61,8 @@ public sealed class TransferCacheMaintenanceService(
         }
     }
 
-    public static TransferCacheCleanupResult CleanupExpiredFiles(string cacheDirectory, DateTime cutoffUtc)
+    /// <param name="transfersInUse">Their files stay, however old they are.</param>
+    public static TransferCacheCleanupResult CleanupExpiredFiles(string cacheDirectory, DateTime cutoffUtc, IReadOnlyCollection<string>? transfersInUse = null)
     {
         if (!Directory.Exists(cacheDirectory)) return new TransferCacheCleanupResult(0, 0);
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cacheDirectory)) + Path.DirectorySeparatorChar;
@@ -79,7 +82,7 @@ public sealed class TransferCacheMaintenanceService(
             try
             {
                 var info = new FileInfo(fullPath);
-                if (info.LastWriteTimeUtc >= cutoffUtc) continue;
+                if (info.LastWriteTimeUtc >= cutoffUtc || transfersInUse?.Any(id => fullPath.Contains(id, StringComparison.Ordinal)) == true) continue;
                 var length = info.Length;
                 info.Delete();
                 reclaimed += length;
