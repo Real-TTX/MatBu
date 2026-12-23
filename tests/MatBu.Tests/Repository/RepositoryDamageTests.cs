@@ -236,7 +236,7 @@ public sealed class RepositoryDamageTests
         var second = await source.SaveAsync(Files(2));
         await FlipAsync(damaged, (int)(new FileInfo(damaged).Length / 2));
 
-        var (copied, problem) = await CopyAsync(source, target);
+        var (copied, problem, _) = await CopyAsync(source, target);
         Assert.Equal(1, copied);
         Assert.StartsWith("1 von 2 Versionen nicht kopiert, zuerst „", problem);
         Assert.Equal(second.Id, Assert.Single(await target.VersionsAsync()).Id);

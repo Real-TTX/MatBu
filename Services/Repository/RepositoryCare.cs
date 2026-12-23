@@ -245,12 +245,12 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             try
             {
                 _copying[source.Id] = $"nach „{target.Name}“";
-                var (count, problem) = await copier.RunAsync(group, rule,
+                var (count, problem, marked) = await copier.RunAsync(group, rule,
                     request => access.OpenAsync(source, request, cancellationToken),
                     request => access.OpenAsync(target, request, cancellationToken),
                     new CopyActivity(value => _copying[source.Id] = $"nach „{target.Name}“: Version {value.Version} von {value.Versions}, {Logic.RunFormat.Bytes(value.SentBytes)} gesendet"),
                     cancellationToken);
-                if (count > 0) Wake(target.Id);
+                if (count + marked > 0) Wake(target.Id);
                 if (problem.Length > 0) errors.Add($"Kopie nach „{target.Name}“: {problem}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

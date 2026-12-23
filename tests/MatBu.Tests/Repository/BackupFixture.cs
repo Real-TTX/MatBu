@@ -147,6 +147,7 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public Func<int, Task>? BeforePut { get; set; }
     public Func<Task>? BeforeMissing { get; set; }
     public Action? AfterCommit { get; set; }
+    public Action? BeforeMark { get; set; }
     /// <summary>Called with the number of the call.</summary>
     public Action<int>? BeforeRead { get; set; }
     public bool? ParentIntact { get; set; }
@@ -225,7 +226,12 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public Task<IReadOnlyList<string>> ListDeletedSnapshotsAsync(CancellationToken cancellationToken) => inner.ListDeletedSnapshotsAsync(cancellationToken);
     public Task<SnapshotDocument?> GetSnapshotAsync(string snapshotId, CancellationToken cancellationToken) => inner.GetSnapshotAsync(snapshotId, cancellationToken);
     public Task<int> DeleteSnapshotsAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken) => inner.DeleteSnapshotsAsync(snapshotIds, cancellationToken);
-    public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken) => inner.MarkSnapshotAsync(snapshotId, notes, isProtected, cancellationToken);
+    public Task MarkSnapshotAsync(string snapshotId, string? notes, bool? isProtected, CancellationToken cancellationToken)
+    {
+        BeforeMark?.Invoke();
+        return inner.MarkSnapshotAsync(snapshotId, notes, isProtected, cancellationToken);
+    }
+
     public Task<RepositoryStatus> GetStatusAsync(CancellationToken cancellationToken) => inner.GetStatusAsync(cancellationToken);
     public Task<MaintenanceResult> MaintainAsync(MaintenanceRequest request, CancellationToken cancellationToken) => inner.MaintainAsync(request, cancellationToken);
     public ValueTask DisposeAsync() => inner.DisposeAsync();

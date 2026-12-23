@@ -25,6 +25,9 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
     private ExceptionDispatchInfo? _failure;
     private long _used, _peak, _newBytes, _sentBytes, _storedBytes;
 
+    /// <summary>The caller has asked already, and adds only what is missing.</summary>
+    public bool IsAsked { get; init; }
+
     /// <summary>One block on its way; either still plain or already in its stored form. <see cref="Reserved"/> is the memory counted for it.</summary>
     private readonly record struct Item(ChunkId Id, ChunkKind Kind, byte[]? Plain, StoredChunk? Stored, long Reserved);
 
@@ -145,8 +148,8 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
             await _slots.WaitAsync(_stop.Token);
             try
             {
-                var missing = await session.MissingAsync([.. batch.Select(item => item.Id)], _stop.Token);
-                if (missing.Length != batch.Count) throw new RepositoryException("Das Repository hat auf eine Frage nach Blöcken unvollständig geantwortet.");
+                var missing = IsAsked ? null : await session.MissingAsync([.. batch.Select(item => item.Id)], _stop.Token);
+                if (missing is not null && missing.Length != batch.Count) throw new RepositoryException("Das Repository hat auf eine Frage nach Blöcken unvollständig geantwortet.");
                 var chunks = new List<StoredChunk>();
                 long bytes = 0;
                 for (var index = 0; index < batch.Count; index++)
@@ -154,7 +157,7 @@ public sealed class ChunkPipeline(IRepositorySession session, long memoryLimit, 
                     var item = batch[index];
                     // The list must not hold on to what is no longer needed.
                     batch[index] = default;
-                    if (!missing[index])
+                    if (missing?[index] == false)
                     {
                         Release(item.Reserved);
                         continue;

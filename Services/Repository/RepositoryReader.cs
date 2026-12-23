@@ -60,9 +60,16 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
     /// </summary>
     public async IAsyncEnumerable<(long Place, ChunkRef Chunk, ReadOnlyMemory<byte>? Content)> ReadPlacesAsync(IAsyncEnumerable<(long Place, ChunkRef Chunk)> wanted, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        await foreach (var ((place, chunk), stored) in ReadStoredAsync(wanted, item => item.Chunk, cancellationToken))
+            yield return (place, chunk, stored is not null && TryDecode(stored, out var plain) ? plain : null);
+    }
+
+    /// <summary>The same in the stored form, unchecked; null for a block that is missing.</summary>
+    internal async IAsyncEnumerable<(T Item, StoredChunk? Chunk)> ReadStoredAsync<T>(IAsyncEnumerable<T> wanted, Func<T, ChunkRef> chunkOf, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
         var (mostRequests, mostBytes) = session.IsRemote ? (RemoteRequests, RemoteBytes) : (1, DataBytes);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var requests = new Queue<(List<(long Place, ChunkRef Chunk)> Items, Task<IReadOnlyList<StoredChunk>?> Answer)>();
+        var requests = new Queue<(List<T> Items, Task<IReadOnlyList<StoredChunk>?> Answer)>();
         try
         {
             await using var source = wanted.GetAsyncEnumerator(cancellationToken);
@@ -72,27 +79,26 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
             {
                 while (!isEnd && requests.Count < mostRequests)
                 {
-                    var items = new List<(long Place, ChunkRef Chunk)>();
+                    var items = new List<T>();
                     long bytes = 0;
                     try
                     {
                         while (items.Count < DataBatch && bytes < mostBytes && !(isEnd = !await source.MoveNextAsync()))
                         {
                             items.Add(source.Current);
-                            bytes += source.Current.Chunk.Length;
+                            bytes += chunkOf(source.Current).Length;
                         }
                     }
                     // A list of blocks is lost: what stands before it is still wanted.
                     catch (Exception ex) when (ex is RepositoryDamagedException or InvalidDataException) { (error, isEnd) = (ExceptionDispatchInfo.Capture(ex), true); }
-                    if (items.Count > 0) requests.Enqueue((items, FetchAsync([.. items.Select(item => item.Chunk.Id)], stop.Token)));
+                    if (items.Count > 0) requests.Enqueue((items, FetchAsync([.. items.Select(item => chunkOf(item).Id)], stop.Token)));
                 }
                 if (!requests.TryPeek(out var request)) break;
                 var answer = await request.Answer;
                 for (var index = 0; index < request.Items.Count; index++)
                 {
-                    var (place, chunk) = request.Items[index];
-                    var stored = answer is null ? await FetchOneAsync(chunk.Id, stop.Token) : answer[index];
-                    yield return (place, chunk, stored is not null && TryDecode(stored, out var plain) ? plain : null);
+                    var item = request.Items[index];
+                    yield return (item, answer is null ? await FetchOneAsync(chunkOf(item).Id, stop.Token) : answer[index]);
                 }
                 requests.Dequeue();
             }
