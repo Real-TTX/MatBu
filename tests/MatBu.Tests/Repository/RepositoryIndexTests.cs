@@ -119,6 +119,36 @@ public sealed class RepositoryIndexTests
         Assert.True(Assert.Single(await fixture.VersionsAsync()).Protected);
     }
 
+    [Fact]
+    public async Task A_protection_that_is_set_while_the_marks_are_compared_stays_at_the_target()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        var older = await fixture.SaveAsync(Files(1));
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        var newer = await fixture.SaveAsync(Files(2));
+        await ManageAsync(fixture, session => session.MarkSnapshotAsync(newer.Id, "x", null, default));
+        await WaitForMarksAsync(fixture, 1);
+        // The index knows nothing of this one, so it is read.
+        File.Copy(Path.Combine(fixture.Folder, "marks", newer.Id + "-000001.json"), Path.Combine(fixture.Folder, "marks", newer.Id + "-000002.json"));
+
+        var path = $"marks/{older.Id}-000001.json";
+        var written = new SemaphoreSlim(0);
+        storage.AfterWrite = file => { if (file == path) written.Release(); };
+        await using var person = await fixture.Engine.OpenSessionAsync(Manage, default);
+        storage.BeforeRead = async file =>
+        {
+            if (file != $"marks/{newer.Id}-000002.json") return;
+            await person.MarkSnapshotAsync(older.Id, null, true, default);
+            Assert.True(await written.WaitAsync(TimeSpan.FromSeconds(30)));
+        };
+        fixture.Clock.Advance(TimeSpan.FromHours(2));
+        Assert.True((await fixture.VersionsAsync()).Single(item => item.Id == older.Id).Protected);
+        // The comparison did not see the file yet and writes it once more.
+        Assert.True(await written.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Contains("true", await File.ReadAllTextAsync(Path.Combine(fixture.Folder, path)));
+    }
+
     // ---- Damage of the index itself -----------------------------------------------------------------------------------------------
 
     [Fact]

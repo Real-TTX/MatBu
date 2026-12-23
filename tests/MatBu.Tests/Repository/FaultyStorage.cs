@@ -14,6 +14,9 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public int Changes => _changes;
     public Func<string, Task>? BeforeMove { get; set; }
     public Func<string, Task>? BeforeWrite { get; set; }
+    public Action<string>? AfterWrite { get; set; }
+    /// <summary>Called with every file that is read as a whole.</summary>
+    public Func<string, Task>? BeforeRead { get; set; }
     /// <summary>A file with a bad sector: the target is there, but it cannot be read.</summary>
     public string? Unreadable { get; set; }
 
@@ -39,6 +42,7 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public Task<IReadOnlyList<StorageEntry>> ListAsync(string folder, CancellationToken cancellationToken) => inner.ListAsync(folder, cancellationToken);
     public async Task<byte[]?> ReadFileAsync(string path, int maximumLength, CancellationToken cancellationToken)
     {
+        if (BeforeRead is not null) await BeforeRead(path);
         EnsureReadable(path);
         return await inner.ReadFileAsync(path, maximumLength, cancellationToken);
     }
@@ -68,6 +72,7 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
             throw;
         }
         await inner.WriteAsync(path, content, hash, replacedTo, cancellationToken);
+        AfterWrite?.Invoke(path);
     }
 
     public async Task<bool> MoveAsync(string from, string to, CancellationToken cancellationToken)

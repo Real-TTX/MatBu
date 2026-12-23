@@ -395,8 +395,7 @@ internal sealed class RepositoryIndex : IDisposable
     {
         lock (_gate)
         {
-            if (Snapshots(null, id) is not [{ Info: var info }]) return null;
-            var known = MarkNumber(id);
+            if (FindMark(id) is not (var info, var known)) return null;
             var changed = info with { Notes = notes ?? info.Notes, Protected = isProtected ?? info.Protected };
             if (number is null ? changed == info : number <= known) return null;
             using var transaction = _connection.BeginTransaction();
@@ -409,8 +408,11 @@ internal sealed class RepositoryIndex : IDisposable
 
     private const string MarkKey = "mark/";
 
-    /// <summary>The number of the last change of the note or the protection; 0 when there was none.</summary>
-    public long MarkNumber(string id) => long.TryParse(GetMeta(MarkKey + id), out var number) ? number : 0;
+    /// <summary>The version with its note and protection, and the number of their last change (0 when there was none), as they belong together. Null when it is gone.</summary>
+    public (SnapshotInfo Info, long Number)? FindMark(string id)
+    {
+        lock (_gate) return Snapshots(null, id) is [{ Info: var info }] ? (info, long.TryParse(GetMeta(MarkKey + id), out var number) ? number : 0) : null;
+    }
 
     public void SetSnapshotState(string id, SnapshotState state, int[]? packs = null)
     {

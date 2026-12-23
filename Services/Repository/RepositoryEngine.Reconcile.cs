@@ -302,20 +302,21 @@ public sealed partial class RepositoryEngine
     {
         var files = (await _storage.ListAsync("marks", cancellationToken)).Where(file => !file.IsFolder && file.Name.Length == 44 && file.Name.EndsWith(".json", StringComparison.Ordinal))
             .GroupBy(file => file.Name[..32]).ToDictionary(group => group.Key, group => group.Select(file => file.Name).Max(StringComparer.Ordinal)!);
-        foreach (var item in _index.Snapshots())
+        foreach (var id in _index.Snapshots().Select(item => item.Info.Id))
         {
-            var file = files.GetValueOrDefault(item.Info.Id);
+            // Asked for only now: somebody may set the protection while the file of another version is being read, and an older one must not get its number.
+            if (_index.FindMark(id) is not (var info, var here)) continue;
+            var file = files.GetValueOrDefault(id);
             var there = file is not null && long.TryParse(file.AsSpan(33, 6), out var number) ? number : 0;
-            var here = _index.MarkNumber(item.Info.Id);
             // Without a number: MatBu ended between the two when it still wrote them down one after the other.
-            if (here == 0 && (item.Info.Protected || item.Info.Notes.Length > 0)) here = 1;
-            if (there < here && mayWrite) WriteMark(item.Info, here);
+            if (here == 0 && (info.Protected || info.Notes.Length > 0)) here = 1;
+            if (there < here && mayWrite) WriteMark(info, here);
             if (there <= here) continue;
             try
             {
                 if (await ReadTargetFileAsync(() => _storage.ReadFileAsync("marks/" + file, 1024 * 1024, cancellationToken), isKnownAsDamaged: false, cancellationToken) is not { } content) continue;
                 var value = RepositoryJson.FromBytes<SnapshotMark>(content);
-                _index.Mark(item.Info.Id, value.Notes ?? "", value.Protected, there);
+                _index.Mark(id, value.Notes ?? "", value.Protected, there);
             }
             catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", file, Location); }
         }
