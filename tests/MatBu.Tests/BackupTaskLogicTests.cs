@@ -153,14 +153,14 @@ public sealed class BackupTaskLogicTests : IDisposable
     }
 
     [Fact]
-    public void ARoleUserReadsButChangesNothing()
+    public void ARoleUserNeitherSeesNorChangesJobs()
     {
         var id = BackupTaskLogic.Save(As(_admin), null, ValidTask()).Id;
         var viewer = As(_viewer);
 
-        Assert.Single(BackupTaskLogic.All(viewer));
-        Assert.NotNull(BackupTaskLogic.Get(viewer, id));
-        Assert.Equal(1, BackupTaskLogic.List(viewer, new BackupTaskQuery()).TotalItems);
+        Assert.Throws<ForbiddenException>(() => BackupTaskLogic.All(viewer));
+        Assert.Throws<ForbiddenException>(() => BackupTaskLogic.Get(viewer, id));
+        Assert.Throws<ForbiddenException>(() => BackupTaskLogic.List(viewer, new BackupTaskQuery()));
         Assert.Throws<ForbiddenException>(() => BackupTaskLogic.Save(viewer, null, ValidTask()));
         Assert.Throws<ForbiddenException>(() => BackupTaskLogic.Save(viewer, id, ValidTask()));
         Assert.Throws<ForbiddenException>(() => BackupTaskLogic.RunNow(viewer, id));

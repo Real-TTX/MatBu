@@ -44,8 +44,8 @@ public sealed record RepositoryView(
 public sealed record ProxmoxAccessInput(string? Name, bool Enabled, string? Retention, int KeepAtLeast, long CopyTargetId, string? CopyRetention);
 
 /// <summary>
-/// The repository of a target object: what it holds, looking after it by hand, and the accesses through which Proxmox backs up straight into it. Everyone signed in
-/// looks; administrators and operators change something. Long work goes on in the background (<see cref="RepositoryCare"/>).
+/// The repository of a target object: what it holds, looking after it by hand, and the accesses through which Proxmox backs up straight into it. Only
+/// administrators and operators see and change something. Long work goes on in the background (<see cref="RepositoryCare"/>).
 /// </summary>
 public static partial class RepositoryLogic
 {
@@ -56,7 +56,7 @@ public static partial class RepositoryLogic
 
     public static RepositoryView? Get(Biz biz, long objectId)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         if (data.Objects.FirstOrDefault(item => item.Id == objectId) is not { } target || !CanHoldRepository(target)) return null;
         var record = data.Repositories.FirstOrDefault(item => item.ObjectId == objectId);

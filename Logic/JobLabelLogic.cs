@@ -6,14 +6,14 @@ namespace MatBu.Logic;
 /// <summary>A tag with the number of jobs it is assigned to.</summary>
 public sealed record JobLabelRow(JobLabel Label, int JobCount);
 
-/// <summary>The tags of the jobs (filter and customer assignment). Everyone signed in reads them; administrators and operators change them.</summary>
+/// <summary>The tags of the jobs (filter and customer assignment). Only administrators and operators see and change them.</summary>
 public static class JobLabelLogic
 {
     public const int MaxNameLength = 80;
 
     public static IReadOnlyList<JobLabelRow> List(Biz biz, string? search = null)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         var counts = data.BackupTaskLabels.GroupBy(item => item.JobLabelId).ToDictionary(group => group.Key, group => group.Count());
         return data.JobLabels
@@ -25,7 +25,7 @@ public static class JobLabelLogic
 
     public static JobLabelRow? Get(Biz biz, long id)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         return List(biz).FirstOrDefault(row => row.Label.Id == id);
     }
 

@@ -45,7 +45,7 @@ public static class MonitoringLogic
 
     public static object Summary(Biz biz)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         return new
         {

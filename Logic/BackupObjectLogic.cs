@@ -22,7 +22,7 @@ public sealed record BackupObjectInput(
 
 /// <summary>
 /// The objects: sources and targets (SMB, local folder, Docker volume, Proxmox VE, Proxmox Backup Server, MatBu instance), each run by one
-/// MatBu instance. Everyone signed in reads them; administrators and operators create, change, test and delete them.
+/// MatBu instance. Only administrators and operators see, create, change, test and delete them.
 /// </summary>
 public static class BackupObjectLogic
 {
@@ -34,10 +34,11 @@ public static class BackupObjectLogic
 
     public static IReadOnlyList<BackupObjectRow> List(Biz biz, string? search = null, ObjectKind? kind = null, string? sort = null)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         var instances = data.Instances.ToDictionary(item => item.Id, item => $"{item.Name} ({item.Role})");
-        var objects = data.Objects.AsEnumerable();
+        // A computer of a person stands on the page of the computers.
+        var objects = data.Objects.Where(item => item.OwnerUserId == 0);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var text = search.Trim();
@@ -53,8 +54,8 @@ public static class BackupObjectLogic
 
     public static BackupObjectDetail? Get(Biz biz, long id)
     {
-        biz.RequireSignedIn();
-        var item = biz.Store.ReadOverview().Objects.FirstOrDefault(current => current.Id == id);
+        biz.RequireEditor();
+        var item = biz.Store.ReadOverview().Objects.FirstOrDefault(current => current.Id == id && current.OwnerUserId == 0);
         if (item is null) return null;
         var credential = UsesCredentials(item.Kind) ? biz.Store.GetSmbCredential(id) : null;
         return new BackupObjectDetail(item, credential?.Username, credential is not null);
@@ -63,7 +64,7 @@ public static class BackupObjectLogic
     /// <summary>The instances an object can run on.</summary>
     public static IReadOnlyList<MatBuInstance> Instances(Biz biz)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         return biz.Store.ReadOverview().Instances.OrderBy(item => item.Id).ToList();
     }
 
@@ -75,13 +76,13 @@ public static class BackupObjectLogic
     {
         biz.RequireEditor();
         var data = biz.Store.ReadOverview();
-        var existing = id is null ? null : data.Objects.FirstOrDefault(item => item.Id == id) ?? throw new BizException("Das Object gibt es nicht mehr.");
+        var existing = id is null ? null : data.Objects.FirstOrDefault(item => item.Id == id && item.OwnerUserId == 0) ?? throw new BizException("Das Object gibt es nicht mehr.");
         var name = (input.Name ?? string.Empty).Trim();
         var location = (input.Location ?? string.Empty).Trim();
         var userName = string.IsNullOrWhiteSpace(input.UserName) ? null : input.UserName.Trim();
         var direction = input.Direction;
         if (name.Length == 0) throw new BizException("Der Name ist erforderlich.", "Input.Name");
-        if (!Enum.IsDefined(input.Kind)) throw new BizException("Der Typ ist ungültig.", "Input.Kind");
+        if (!Enum.IsDefined(input.Kind) || input.Kind == ObjectKind.DesktopClient) throw new BizException("Der Typ ist ungültig.", "Input.Kind");
         if (location.Length == 0) throw new BizException("Die Adresse ist erforderlich.", "Input.Location");
         if (data.Instances.All(instance => instance.Id != input.InstanceId)) throw new BizException("Die ausgewählte Instanz existiert nicht.", "Input.InstanceId");
 
@@ -153,7 +154,8 @@ public static class BackupObjectLogic
     {
         biz.RequireEditor();
         var data = biz.Store.ReadOverview();
-        if (data.Objects.All(item => item.Id != id)) return;
+        if (data.Objects.All(item => item.Id != id || item.OwnerUserId > 0)) return;
+        if (data.DesktopProfiles.Any(item => item.TargetId == id || item.CopyTargetId == id)) throw new BizException("Hierher sichern Personen ihre Computer. Bitte bei den Benutzern zuerst ein anderes Ziel wählen.");
         var usedBy = data.Tasks.Count(task => task.SourceId == id || task.TargetId == id || task.CopyTargetId == id);
         if (usedBy > 0) throw new BizException($"Das Object wird noch von {usedBy} Job(s) verwendet und kann deshalb nicht gelöscht werden.");
         var accesses = data.ProxmoxAccesses.Count(item => item.ObjectId == id || item.CopyTargetId == id);
@@ -174,7 +176,7 @@ public static class BackupObjectLogic
     {
         biz.RequireEditor();
         var data = biz.Store.ReadOverview();
-        var item = data.Objects.FirstOrDefault(candidate => candidate.Id == id);
+        var item = data.Objects.FirstOrDefault(candidate => candidate.Id == id && candidate.OwnerUserId == 0);
         if (item is null) return null;
         var instance = data.Instances.FirstOrDefault(candidate => candidate.Id == item.InstanceId);
         var credential = biz.Store.GetSmbCredential(id);
@@ -207,6 +209,7 @@ public static class BackupObjectLogic
         ObjectKind.LocalFolder => "Lokaler Ordner",
         ObjectKind.DockerVolume => "Docker Volume",
         ObjectKind.MatBuSlave => "MatBu-Instanz",
+        ObjectKind.DesktopClient => "Computer",
         ObjectKind.Proxmox => "Proxmox VE",
         ObjectKind.ProxmoxBackupServer => "Proxmox Backup Server",
         _ => kind.ToString(),

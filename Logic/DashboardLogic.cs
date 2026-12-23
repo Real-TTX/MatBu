@@ -44,7 +44,7 @@ public sealed record DashboardOverview(
     public int MaxActivityValue => Math.Max(1, ActivityDays.Select(day => day.Total).DefaultIfEmpty(0).Max());
 }
 
-/// <summary>The figures and lists of the dashboard. Everyone signed in reads them.</summary>
+/// <summary>The figures and lists of the dashboard, for administrators and operators; the role User has the page of its own computers instead.</summary>
 public static class DashboardLogic
 {
     public const int RecentRunCount = 6;
@@ -71,15 +71,16 @@ public static class DashboardLogic
     /// <summary>The dashboard as of <paramref name="now"/> (the days of the chart are local days of the server).</summary>
     public static DashboardOverview Overview(Biz biz, DateTimeOffset now)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         // The overview tables only: the chunk and file catalogs that a full read also loads are not needed here.
         var data = biz.Store.ReadOverview();
         var cutoff = now.AddHours(-24);
         var onlineCutoff = now.ToUniversalTime().AddSeconds(-30);
-        var objects = data.Objects.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        var objects = data.Objects.Where(item => item.OwnerUserId == 0).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var healthyObjects = objects.Count(item => item.Status == ObjectStatus.Healthy);
 
         var tasks = data.Tasks
+            .Where(item => item.OwnerUserId == 0)
             .OrderByDescending(item => item.UpdateDate)
             .Take(TaskCount)
             .Select(task => new DashboardTask(

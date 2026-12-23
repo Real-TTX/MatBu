@@ -50,7 +50,7 @@ public enum CancelOutcome
 
 /// <summary>
 /// The runs of the jobs (TransferJob): the history, one run with its steps, the live values of the pages and cancelling a running run.
-/// Everyone signed in reads them; administrators and operators cancel a run or schedule a failed job again.
+/// Everyone reads the runs of their own computers; administrators and operators read all, cancel them or schedule a failed job again.
 /// </summary>
 public static class TransferJobLogic
 {
@@ -96,7 +96,7 @@ public static class TransferJobLogic
     public static IReadOnlyList<TransferJob> List(Biz biz, IReadOnlyCollection<long>? ids = null, string? state = null)
     {
         biz.RequireSignedIn();
-        var query = biz.Store.ReadOverview().TransferJobs.AsEnumerable();
+        var query = biz.Store.ReadOverview().TransferJobs.Where(job => biz.MaySee(job.OwnerUserId));
         if (ids is not null)
         {
             var wanted = ids.ToHashSet();
@@ -118,7 +118,7 @@ public static class TransferJobLogic
         biz.RequireSignedIn();
         var data = biz.Store.ReadOverview();
         var names = new RouteNames(data);
-        var rows = data.TransferJobs.Select(names.Row);
+        var rows = data.TransferJobs.Where(job => biz.MaySee(job.OwnerUserId)).Select(names.Row);
 
         if (filter.LabelId is { } labelId)
         {
@@ -149,13 +149,13 @@ public static class TransferJobLogic
     {
         biz.RequireSignedIn();
         var data = biz.Store.ReadRun(id);
-        var job = data.TransferJobs.FirstOrDefault(item => item.Id == id);
+        var job = data.TransferJobs.FirstOrDefault(item => item.Id == id && biz.MaySee(item.OwnerUserId));
         if (job is null)
         {
             return null;
         }
 
-        var steps = data.JobSteps.Where(step => step.TransferJobId == id).OrderBy(step => step.Sequence).ToList();
+        var steps = data.JobSteps.Where(step => step.TransferJobId == id && biz.MayRead(step, job.OwnerUserId)).OrderBy(step => step.Sequence).ToList();
         var task = data.Tasks.FirstOrDefault(item => item.Id == job.TaskId);
         var source = data.Objects.FirstOrDefault(item => item.Id == (job.SourceObjectId != 0 ? job.SourceObjectId : task?.SourceId ?? 0));
         var target = data.Objects.FirstOrDefault(item => item.Id == (job.TargetObjectId != 0 ? job.TargetObjectId : task?.TargetId ?? 0));
@@ -191,8 +191,9 @@ public static class TransferJobLogic
     /// </summary>
     public static CancelOutcome Cancel(Biz biz, long id)
     {
-        biz.RequireEditor();
+        biz.RequireSignedIn();
         var job = biz.Store.ReadOverview().TransferJobs.FirstOrDefault(item => item.Id == id);
+        if (!biz.Owns(job?.OwnerUserId ?? 0)) biz.RequireEditor();
         if (job is null)
         {
             return CancelOutcome.NotFound;
@@ -230,7 +231,7 @@ public static class TransferJobLogic
     public static void RetryTask(Biz biz, long taskId)
     {
         biz.RequireEditor();
-        if (biz.Store.ReadOverview().Tasks.All(task => task.Id != taskId))
+        if (biz.Store.ReadOverview().Tasks.All(task => task.Id != taskId || task.OwnerUserId > 0))
         {
             throw new BizException("Den Job gibt es nicht mehr.");
         }

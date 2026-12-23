@@ -10,7 +10,7 @@ public sealed record InstanceRow(MatBuInstance Instance, bool IsLocalPrimary, bo
 public sealed record SecondarySetup(MatBuInstance Instance, string Compose, string? Error);
 
 /// <summary>
-/// The MatBu instances: the local Primary and the Secondaries that connect outward to it. Everyone signed in reads them; administrators and
+/// The MatBu instances: the local Primary and the Secondaries that connect outward to it. Only administrators and
 /// operators create, change, set up and delete Secondaries.
 /// </summary>
 public static class InstanceLogic
@@ -19,7 +19,7 @@ public static class InstanceLogic
 
     public static IReadOnlyList<InstanceRow> List(Biz biz, string? search = null, InstanceRole? role = null, InstanceStatus? status = null, string? sort = null)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var instances = biz.Store.ReadOverview().Instances.AsEnumerable();
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -43,7 +43,7 @@ public static class InstanceLogic
 
     public static MatBuInstance? Get(Biz biz, long id)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         return biz.Store.ReadOverview().Instances.FirstOrDefault(item => item.Id == id);
     }
 

@@ -35,7 +35,7 @@ public sealed class Biz(PersistentStore store, AppUser? user, IServiceProvider s
 
     public bool IsAdmin => User?.Role == UserRole.Admin;
 
-    /// <summary>Administrators and operators change jobs, objects, instances and tags; the role User only looks.</summary>
+    /// <summary>Administrators and operators change jobs, objects, instances and tags; the role User has its own computers (<see cref="Ownership"/>) and nothing else.</summary>
     public bool CanEdit => User?.Role is UserRole.Admin or UserRole.Operator;
 
     public long UserId => User?.Id ?? throw new SignInRequiredException();

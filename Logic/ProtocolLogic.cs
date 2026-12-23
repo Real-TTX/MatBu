@@ -11,15 +11,15 @@ public sealed record ProtocolFilter(string? Search = null, string? Stage = null,
 /// <summary>The steps that match a filter and the stages and states the filter offers.</summary>
 public sealed record ProtocolList(IReadOnlyList<ProtocolEntry> Entries, IReadOnlyList<string> Stages, IReadOnlyList<string> States);
 
-/// <summary>The protocol of all runs: their technical steps, messages, instances and paths. Everyone signed in reads it.</summary>
+/// <summary>The protocol of all runs: their technical steps, messages, instances and paths. The hints of somebody's computer stay with that person (<see cref="Ownership"/>).</summary>
 public static class ProtocolLogic
 {
     public static ProtocolList List(Biz biz, ProtocolFilter filter)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.Read();
         var runs = data.TransferJobs.ToDictionary(item => item.Id);
-        var entries = data.JobSteps.Select(step =>
+        var entries = data.JobSteps.Where(step => biz.MayRead(step, runs.GetValueOrDefault(step.TransferJobId)?.OwnerUserId ?? 0)).Select(step =>
         {
             var run = runs.GetValueOrDefault(step.TransferJobId);
             var name = !string.IsNullOrWhiteSpace(run?.TaskName) ? run.TaskName : $"Job #{run?.TaskId ?? 0}";

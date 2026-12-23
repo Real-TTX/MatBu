@@ -48,9 +48,11 @@ public sealed class LogicRulesTests : IDisposable
     }
 
     [Fact]
-    public void TheRoleUserReadsButChangesNothing()
+    public void TheRoleUserNeitherSeesNorChangesObjects()
     {
-        Assert.Empty(BackupObjectLogic.List(As(_reader)));
+        Assert.Throws<ForbiddenException>(() => BackupObjectLogic.List(As(_reader)));
+        Assert.Throws<ForbiddenException>(() => InstanceLogic.List(As(_reader)));
+        Assert.Throws<ForbiddenException>(() => JobLabelLogic.List(As(_reader)));
         Assert.Throws<ForbiddenException>(() => BackupObjectLogic.Save(As(_reader), null, Folder("Quelle", "/tmp/a")));
         Assert.Throws<ForbiddenException>(() => JobLabelLogic.Save(As(_reader), null, "Kunde", "#0b7f8a"));
         Assert.Throws<ForbiddenException>(() => InstanceLogic.Save(As(_reader), null, "Standort B", "https://backup.example.de", true));

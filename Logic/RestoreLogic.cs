@@ -35,8 +35,8 @@ public sealed record RestoreExplorer(
     string? Error);
 
 /// <summary>
-/// The files of the backup versions: browsing a version, downloading one file and restoring a selection into a target. Everyone signed in
-/// browses and downloads (a download is recorded in the run's protocol); administrators and operators restore. The archive work itself is
+/// The files of the backup versions: browsing a version, downloading one file and restoring a selection into a target. The files of a computer are
+/// for its owner alone, all others for administrators and operators (a download is recorded in the protocol of the run). The archive work itself is
 /// done by <see cref="RestoreArchiveService"/> and <see cref="RestoreExecutionService"/>.
 /// </summary>
 public static class RestoreLogic
@@ -61,6 +61,8 @@ public static class RestoreLogic
         biz.RequireSignedIn();
         var data = biz.Store.ReadOverview();
         var version = FindVersion(data, versionId, taskId);
+        if (version is null) biz.RequireEditor();
+        else biz.RequireFiles(version);
         var task = FindTask(data, taskId, version);
         if (task is null && version is null)
         {
@@ -122,6 +124,7 @@ public static class RestoreLogic
             return null;
         }
 
+        biz.RequireFiles(version);
         try
         {
             return IsInRepository(version)
@@ -155,6 +158,7 @@ public static class RestoreLogic
         var data = biz.Store.ReadOverview();
         var version = data.TransferJobs.FirstOrDefault(item => item.Id == versionId)
             ?? throw new BizException("Die Backupversion wurde nicht gefunden.");
+        biz.RequireFiles(version);
         if (version.RetentionExpired)
         {
             throw new BizException("Diese Backupversion wurde durch die Retention entfernt und kann nicht mehr wiederhergestellt werden.");

@@ -27,8 +27,8 @@ public sealed record TimeMachineView(BackupObject Object, MatBuInstance Instance
 public sealed record TimeMachineAccessInput(string? Name, bool Enabled, long LimitGigabytes);
 
 /// <summary>
-/// The accesses through which Macs back up with Time Machine to a target, each with its own password and its own space. Everyone signed in looks; administrators
-/// and operators change something. The server itself runs at the instance of the target (<see cref="TimeMachineHost"/>).
+/// The accesses through which Macs back up with Time Machine to a target, each with its own password and its own space. Only administrators
+/// and operators see and change something. The server itself runs at the instance of the target (<see cref="TimeMachineHost"/>).
 /// </summary>
 public static partial class TimeMachineLogic
 {
@@ -45,7 +45,7 @@ public static partial class TimeMachineLogic
 
     public static TimeMachineView? Get(Biz biz, long objectId)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         if (data.Objects.FirstOrDefault(item => item.Id == objectId) is not { } target || !CanServe(target)) return null;
         var accesses = data.TimeMachineAccesses.Where(item => item.ObjectId == objectId).OrderBy(item => item.Name, StringComparer.Ordinal).ToList();

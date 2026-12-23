@@ -108,7 +108,7 @@ public enum RunNowResult
 }
 
 /// <summary>
-/// The backup jobs: list, form, save, delete and "run now". Everyone signed in reads them; administrators and operators create, change, run
+/// The backup jobs: list, form, save, delete and "run now". Only administrators and operators see, create, change, run
 /// and delete them. The Docker consistency control and the pre/post commands (they run inside containers) are for administrators only:
 /// nobody else sees the commands or changes the consistency settings.
 /// </summary>
@@ -136,9 +136,9 @@ public static class BackupTaskLogic
     /// <summary>One page of the job list after search, status, tag and sort.</summary>
     public static PagedList<BackupTaskRow> List(Biz biz, BackupTaskQuery query)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.Read();
-        var tasks = data.Tasks.AsEnumerable();
+        var tasks = data.Tasks.Where(IsPlanned);
         if (query.LabelId is { } labelId)
         {
             var taskIds = data.BackupTaskLabels.Where(item => item.JobLabelId == labelId).Select(item => item.BackupTaskId).ToHashSet();
@@ -210,23 +210,27 @@ public static class BackupTaskLogic
     /// <summary>All jobs with their tag ids (the API).</summary>
     public static IReadOnlyList<BackupTask> All(Biz biz)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.Read();
-        foreach (var task in data.Tasks)
+        var tasks = data.Tasks.Where(IsPlanned).ToList();
+        foreach (var task in tasks)
         {
             task.LabelIds = LabelIdsOf(data, task.Id);
             Redact(biz, task);
         }
 
-        return data.Tasks;
+        return tasks;
     }
+
+    /// <summary>A job that people set up here. Those of computers (<see cref="BackupTask.OwnerUserId"/>) come and go with the computer and stand on its page.</summary>
+    private static bool IsPlanned(BackupTask task) => task.OwnerUserId == 0;
 
     /// <summary>The job with its tag ids, or null.</summary>
     public static BackupTask? Get(Biz biz, long id)
     {
-        biz.RequireSignedIn();
+        biz.RequireEditor();
         var data = biz.Store.Read();
-        var task = data.Tasks.FirstOrDefault(item => item.Id == id);
+        var task = data.Tasks.FirstOrDefault(item => item.Id == id && IsPlanned(item));
         if (task is null)
         {
             return null;
@@ -261,7 +265,7 @@ public static class BackupTaskLogic
         biz.RequireEditor();
         var data = biz.Store.Read();
         return new BackupTaskFormOptions(
-            data.Objects,
+            data.Objects.Where(item => item.OwnerUserId == 0).ToList(),
             data.Instances.OrderBy(instance => instance.Role).ThenBy(instance => instance.Name, StringComparer.OrdinalIgnoreCase).ToList(),
             data.JobLabels.OrderBy(label => label.Name, StringComparer.OrdinalIgnoreCase).ToList());
     }
@@ -286,7 +290,7 @@ public static class BackupTaskLogic
     {
         biz.RequireEditor();
         var data = biz.Store.Read();
-        var existing = id is null ? null : data.Tasks.FirstOrDefault(task => task.Id == id) ?? throw new BizException("Den Job gibt es nicht mehr.");
+        var existing = id is null ? null : data.Tasks.FirstOrDefault(task => task.Id == id && IsPlanned(task)) ?? throw new BizException("Den Job gibt es nicht mehr.");
         var values = Validate(biz, data, existing, input);
         var labelIds = (input.LabelIds ?? []).Distinct().ToList();
         if (labelIds.Any(labelId => data.JobLabels.All(label => label.Id != labelId)))
@@ -327,8 +331,8 @@ public static class BackupTaskLogic
         var removed = false;
         biz.Store.Update(current =>
         {
-            removed = current.Tasks.RemoveAll(task => task.Id == id) > 0;
-            current.BackupTaskLabels.RemoveAll(item => item.BackupTaskId == id);
+            removed = current.Tasks.RemoveAll(task => task.Id == id && IsPlanned(task)) > 0;
+            if (removed) current.BackupTaskLabels.RemoveAll(item => item.BackupTaskId == id);
         });
         return removed;
     }
@@ -337,7 +341,7 @@ public static class BackupTaskLogic
     public static RunNowResult RunNow(Biz biz, long id)
     {
         biz.RequireEditor();
-        var task = biz.Store.Read().Tasks.FirstOrDefault(item => item.Id == id);
+        var task = biz.Store.Read().Tasks.FirstOrDefault(item => item.Id == id && IsPlanned(item));
         if (task is null)
         {
             return RunNowResult.NotFound;

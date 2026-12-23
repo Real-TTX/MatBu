@@ -247,7 +247,7 @@ public sealed class TimeMachineHostTests : IDisposable
         Assert.Equal("Access.Name", Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 6, null, Input("LISA"))).Field);
 
         var reader = new Biz(_store, new AppUser { Id = 9, UserName = "reader", Role = UserRole.User }, _services);
-        Assert.NotNull(TimeMachineLogic.Get(reader, 5));
+        Assert.Throws<ForbiddenException>(() => TimeMachineLogic.Get(reader, 5));
         Assert.Throws<ForbiddenException>(() => TimeMachineLogic.SaveAccess(reader, 5, null, Input("tom")));
         Assert.Throws<ForbiddenException>(() => TimeMachineLogic.RenewPassword(reader, 5, 1));
         Assert.Throws<ForbiddenException>(() => TimeMachineLogic.DeleteAccess(reader, 5, 1));

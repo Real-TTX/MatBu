@@ -84,59 +84,98 @@ public sealed class RunsLogicTests : IDisposable
     }
 
     [Fact]
-    public void EveryRoleReadsTheRuns()
+    public async Task TheRoleUserSeesNothingButTheRunsOfItsOwnComputers()
     {
-        Assert.Equal(3, TransferJobLogic.History(Viewer, new TransferJobFilter()).Rows.Count);
+        Assert.Equal(3, TransferJobLogic.History(Operator, new TransferJobFilter()).Rows.Count);
+        Assert.Empty(TransferJobLogic.History(Viewer, new TransferJobFilter()).Rows);
+        Assert.Null(TransferJobLogic.Get(Viewer, 100));
+        Assert.Throws<ForbiddenException>(() => ProtocolLogic.List(Viewer, new ProtocolFilter()));
+        Assert.Throws<ForbiddenException>(() => DashboardLogic.Overview(Viewer));
+        await Assert.ThrowsAsync<ForbiddenException>(() => RestoreLogic.OpenAsync(Viewer, 100, null, null, null, null, CancellationToken.None));
+        await Assert.ThrowsAsync<ForbiddenException>(() => RestoreLogic.OpenFileAsync(Viewer, 100, "a.txt", CancellationToken.None));
+
+        _store.UpdateJob(100, job => job.OwnerUserId = 3);
+        Assert.Equal([100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter())));
+        Assert.Equal([100], TransferJobLogic.List(Viewer).Select(job => job.Id));
         Assert.NotNull(TransferJobLogic.Get(Viewer, 100));
-        Assert.Equal(3, ProtocolLogic.List(Viewer, new ProtocolFilter()).Entries.Count);
-        Assert.Single(DashboardLogic.Overview(Viewer).ActiveJobs);
+        Assert.Throws<ForbiddenException>(() => ProtocolLogic.List(Viewer, new ProtocolFilter()));
+    }
+
+    [Fact]
+    public async Task TheFilesOfAPersonAreForThatPersonAlone()
+    {
+        _store.Update(data =>
+        {
+            data.TransferJobs.Single(job => job.Id == 100).OwnerUserId = 3;
+            data.JobSteps.Add(Step(1500, 100, 3, Ownership.HintStage, "Warning", "Nicht lesbar: Tagebuch.docx", Now));
+        });
+
+        foreach (var other in new[] { Admin, Operator })
+        {
+            // That it was backed up is no secret, what is in it is.
+            Assert.DoesNotContain(TransferJobLogic.Get(other, 100)!.Steps, step => step.Message.Contains("Tagebuch"));
+            Assert.Equal(2, TransferJobLogic.Get(other, 100)!.Steps.Count);
+            Assert.DoesNotContain(ProtocolLogic.List(other, new ProtocolFilter()).Entries, entry => entry.Step.Message.Contains("Tagebuch"));
+            await Assert.ThrowsAsync<ForbiddenException>(() => RestoreLogic.OpenAsync(other, 100, null, null, null, null, CancellationToken.None));
+            await Assert.ThrowsAsync<ForbiddenException>(() => RestoreLogic.OpenAsync(other, 0, 20, null, null, null, CancellationToken.None));
+            await Assert.ThrowsAsync<ForbiddenException>(() => RestoreLogic.OpenFileAsync(other, 100, "a.txt", CancellationToken.None));
+            await Assert.ThrowsAsync<ForbiddenException>(() => RestoreLogic.RestoreAsync(other, 100, 11, ["a.txt"], null, CancellationToken.None));
+        }
+        Assert.Contains(TransferJobLogic.Get(Viewer, 100)!.Steps, step => step.Message.Contains("Tagebuch"));
+        Assert.NotNull(await RestoreLogic.OpenAsync(Viewer, 100, null, null, null, null, CancellationToken.None));
+    }
+
+    [Fact]
+    public void TheDashboardShowsWhatRuns()
+    {
+        Assert.Single(DashboardLogic.Overview(Operator).ActiveJobs);
     }
 
     [Fact]
     public void History_FiltersByStateTagAndSearch()
     {
-        Assert.Equal([101], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(State: "Fehler"))));
-        Assert.Equal(3, TransferJobLogic.History(Viewer, new TransferJobFilter(State: "Alle")).Rows.Count);
-        Assert.Equal(3, TransferJobLogic.History(Viewer, new TransferJobFilter(State: "")).Rows.Count);
+        Assert.Equal([101], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(State: "Fehler"))));
+        Assert.Equal(3, TransferJobLogic.History(Operator, new TransferJobFilter(State: "Alle")).Rows.Count);
+        Assert.Equal(3, TransferJobLogic.History(Operator, new TransferJobFilter(State: "")).Rows.Count);
 
         // The tag of a run is the one it had when it ran; without a snapshot the job's tags of today.
-        Assert.Equal([100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(LabelId: 30))));
-        Assert.Equal([101], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(LabelId: 31))));
+        Assert.Equal([100], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(LabelId: 30))));
+        Assert.Equal([101], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(LabelId: 31))));
 
-        Assert.Equal([101], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(Search: "  akten "))));
-        Assert.Equal([100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(Search: "fotos-1.tar"))));
-        Assert.Equal([100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(Search: "müller"))));
-        Assert.Equal([102], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(Search: "#102"))));
-        Assert.Equal(3, TransferJobLogic.History(Viewer, new TransferJobFilter(Search: "Fotos NAS")).Rows.Count);
+        Assert.Equal([101], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(Search: "  akten "))));
+        Assert.Equal([100], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(Search: "fotos-1.tar"))));
+        Assert.Equal([100], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(Search: "müller"))));
+        Assert.Equal([102], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(Search: "#102"))));
+        Assert.Equal(3, TransferJobLogic.History(Operator, new TransferJobFilter(Search: "Fotos NAS")).Rows.Count);
     }
 
     [Fact]
     public void History_SortsByLastChangeOrByJob()
     {
-        Assert.Equal([102, 101, 100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter())));
-        Assert.Equal([101, 102, 100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter(Sort: "task"))));
-        Assert.Equal(["Intern", "Kunde Müller"], TransferJobLogic.History(Viewer, new TransferJobFilter()).Labels.Select(label => label.Name));
+        Assert.Equal([102, 101, 100], Ids(TransferJobLogic.History(Operator, new TransferJobFilter())));
+        Assert.Equal([101, 102, 100], Ids(TransferJobLogic.History(Operator, new TransferJobFilter(Sort: "task"))));
+        Assert.Equal(["Intern", "Kunde Müller"], TransferJobLogic.History(Operator, new TransferJobFilter()).Labels.Select(label => label.Name));
     }
 
     [Fact]
     public void List_NarrowsToIdsAndState()
     {
-        Assert.Equal([102, 100], TransferJobLogic.List(Viewer, ids: [100, 102, 999]).Select(job => job.Id));
-        Assert.Equal([102], TransferJobLogic.List(Viewer, state: "running").Select(job => job.Id));
-        Assert.Equal(3, TransferJobLogic.List(Viewer).Count);
+        Assert.Equal([102, 100], TransferJobLogic.List(Operator, ids: [100, 102, 999]).Select(job => job.Id));
+        Assert.Equal([102], TransferJobLogic.List(Operator, state: "running").Select(job => job.Id));
+        Assert.Equal(3, TransferJobLogic.List(Operator).Count);
     }
 
     [Fact]
     public void Get_ReturnsTheStepsInTheirOrderAndResolvesTheRoute()
     {
-        var run = TransferJobLogic.Get(Viewer, 100)!;
+        var run = TransferJobLogic.Get(Operator, 100)!;
         Assert.Equal([1001, 1000], run.Steps.Select(step => step.Id));
         Assert.Equal("Fotos NAS", run.Source.ObjectName);
         Assert.Equal("Archiv", run.Target.ObjectName);
         Assert.Equal("Primary", run.Target.InstanceName);
         Assert.Equal("/archive/fotos-1.tar", run.ActualDestination);
         Assert.False(run.IsCrossInstance);
-        Assert.Null(TransferJobLogic.Get(Viewer, 999));
+        Assert.Null(TransferJobLogic.Get(Operator, 999));
     }
 
     [Fact]
@@ -222,22 +261,22 @@ public sealed class RunsLogicTests : IDisposable
     [Fact]
     public void Protocol_FiltersAndSorts()
     {
-        var all = ProtocolLogic.List(Viewer, new ProtocolFilter());
+        var all = ProtocolLogic.List(Operator, new ProtocolFilter());
         Assert.Equal([1002, 1000, 1001], all.Entries.Select(entry => entry.Step.Id));
         Assert.Equal(["Abschluss", "Fehler", "Start"], all.Stages);
         Assert.Equal(["Completed", "Failed", "Started"], all.States);
 
-        Assert.Equal([1001, 1000, 1002], ProtocolLogic.List(Viewer, new ProtocolFilter(Sort: "oldest")).Entries.Select(entry => entry.Step.Id));
-        Assert.Equal([1002], ProtocolLogic.List(Viewer, new ProtocolFilter(State: "failed")).Entries.Select(entry => entry.Step.Id));
-        Assert.Equal([1001], ProtocolLogic.List(Viewer, new ProtocolFilter(Stage: "Start", State: "Alle")).Entries.Select(entry => entry.Step.Id));
-        Assert.Equal([1002], ProtocolLogic.List(Viewer, new ProtocolFilter(Search: "erreichbar")).Entries.Select(entry => entry.Step.Id));
-        Assert.Equal("Akten", ProtocolLogic.List(Viewer, new ProtocolFilter(Search: "Akten")).Entries.Single().JobName);
+        Assert.Equal([1001, 1000, 1002], ProtocolLogic.List(Operator, new ProtocolFilter(Sort: "oldest")).Entries.Select(entry => entry.Step.Id));
+        Assert.Equal([1002], ProtocolLogic.List(Operator, new ProtocolFilter(State: "failed")).Entries.Select(entry => entry.Step.Id));
+        Assert.Equal([1001], ProtocolLogic.List(Operator, new ProtocolFilter(Stage: "Start", State: "Alle")).Entries.Select(entry => entry.Step.Id));
+        Assert.Equal([1002], ProtocolLogic.List(Operator, new ProtocolFilter(Search: "erreichbar")).Entries.Select(entry => entry.Step.Id));
+        Assert.Equal("Akten", ProtocolLogic.List(Operator, new ProtocolFilter(Search: "Akten")).Entries.Single().JobName);
     }
 
     [Fact]
     public void Dashboard_CountsTheLastDay()
     {
-        var overview = DashboardLogic.Overview(Viewer);
+        var overview = DashboardLogic.Overview(Operator);
         Assert.Equal([102], overview.ActiveJobs.Select(job => job.Id));
         Assert.Equal(1, overview.CompletedBackups24Hours);
         Assert.Equal(1, overview.FailedJobs24Hours);
@@ -253,10 +292,10 @@ public sealed class RunsLogicTests : IDisposable
     [Fact]
     public void Dashboard_AlsoListsARunThatWaits()
     {
-        Viewer.Store.UpdateJob(101, job => job.State = TransferJobLogic.Waiting);
+        Operator.Store.UpdateJob(101, job => job.State = TransferJobLogic.Waiting);
 
-        Assert.Equal([102, 101], DashboardLogic.Overview(Viewer).ActiveJobs.Select(job => job.Id).OrderDescending());
-        Assert.Equal([102, 101], TransferJobLogic.List(Viewer, state: "Running,Queued").Select(job => job.Id).OrderDescending());
+        Assert.Equal([102, 101], DashboardLogic.Overview(Operator).ActiveJobs.Select(job => job.Id).OrderDescending());
+        Assert.Equal([102, 101], TransferJobLogic.List(Operator, state: "Running,Queued").Select(job => job.Id).OrderDescending());
     }
 
     [Fact]
@@ -286,15 +325,15 @@ public sealed class RunsLogicTests : IDisposable
     [Fact]
     public async Task Explorer_ShowsAJobWithoutVersionsAndNothingForAnUnknownOne()
     {
-        var explorer = await RestoreLogic.OpenAsync(Viewer, 0, 21, null, null, null, CancellationToken.None);
+        var explorer = await RestoreLogic.OpenAsync(Operator, 0, 21, null, null, null, CancellationToken.None);
         Assert.NotNull(explorer);
         Assert.Null(explorer.Version);
         Assert.Equal("Akten", explorer.Task.Name);
         Assert.Equal([11], explorer.Targets.Select(target => target.Id));
 
-        Assert.Null(await RestoreLogic.OpenAsync(Viewer, 0, 999, null, null, null, CancellationToken.None));
-        Assert.Null(await RestoreLogic.OpenAsync(Viewer, 101, null, null, null, null, CancellationToken.None));
-        Assert.Null(await RestoreLogic.OpenFileAsync(Viewer, 999, "a.txt", CancellationToken.None));
+        Assert.Null(await RestoreLogic.OpenAsync(Operator, 0, 999, null, null, null, CancellationToken.None));
+        Assert.Null(await RestoreLogic.OpenAsync(Operator, 101, null, null, null, null, CancellationToken.None));
+        Assert.Null(await RestoreLogic.OpenFileAsync(Operator, 999, "a.txt", CancellationToken.None));
     }
 
     [Fact]

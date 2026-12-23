@@ -6,7 +6,7 @@ namespace MatBu.Api;
 
 /// <summary>
 /// The runs of the jobs (<c>/api/transfer-jobs</c>) for the live pages (history, job detail, dashboard) and for scripts (session cookie).
-/// The business layer (<see cref="TransferJobLogic"/>) checks the permissions: everyone signed in reads, administrators and operators cancel.
+/// The business layer (<see cref="TransferJobLogic"/>) checks the permissions: everyone reads and cancels the runs of their own computers, administrators and operators all.
 /// </summary>
 public static class TransferJobApi
 {

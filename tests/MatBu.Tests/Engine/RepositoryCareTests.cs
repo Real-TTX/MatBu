@@ -263,13 +263,14 @@ public sealed class RepositoryCareTests
     }
 
     [Fact]
-    public async Task Looking_is_for_everybody_and_changing_for_operators()
+    public async Task A_repository_is_for_administrators_and_operators()
     {
         using var rig = CreateRig();
         await rig.RunSuccessfullyAsync();
         var viewer = BizOf(rig, UserRole.User);
-        Assert.NotNull(RepositoryLogic.Get(viewer, 2));
-        Assert.Null(RepositoryLogic.Get(viewer, 99));
+        Assert.NotNull(RepositoryLogic.Get(BizOf(rig, UserRole.Operator), 2));
+        Assert.Null(RepositoryLogic.Get(BizOf(rig, UserRole.Operator), 99));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.Get(viewer, 2));
         var input = new ProxmoxAccessInput("pve", true, null, 1, 0, null);
         Assert.Throws<ForbiddenException>(() => RepositoryLogic.CheckNow(viewer, 2));
         Assert.Throws<ForbiddenException>(() => RepositoryLogic.FreeNow(viewer, 2));
