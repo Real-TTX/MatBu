@@ -66,6 +66,12 @@ public static class TransferJobLogic
 
     public static bool IsActive(string state) => state is Running or Waiting;
 
+    /// <summary>A run that waits for its Secondary for longer than this is worth an alarm; it is no failure yet.</summary>
+    public static readonly TimeSpan LongWait = TimeSpan.FromHours(1);
+
+    /// <summary>A run that waits keeps the time at which it began to. One whose Secondary is back only waits for its turn.</summary>
+    public static bool WaitsForLong(TransferJob job, DateTimeOffset now) => job.State == Waiting && job.Phase != JobPhase.Queued && now - job.UpdateDate >= LongWait;
+
     /// <summary>A restore writes into a target from a backup version; its source is that version, not an object.</summary>
     public static bool IsRestore(TransferJob job) => job.SourceObjectKind.Equals("BackupVersion", StringComparison.OrdinalIgnoreCase);
 

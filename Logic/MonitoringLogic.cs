@@ -6,8 +6,8 @@ namespace MatBu.Logic;
 public static class MonitoringLogic
 {
     /// <summary>
-    /// Healthy when every object is reachable, no job is in its error state and no run failed in the last 24 hours. Open with a session or with
-    /// the monitoring token (header <c>X-MatBu-Token</c>).
+    /// Healthy when every object is reachable, no job is in its error state, no run failed in the last 24 hours and none has been waiting for its Secondary for more
+    /// than an hour. Open with a session or with the monitoring token (header <c>X-MatBu-Token</c>).
     /// </summary>
     public static (bool Healthy, object Payload) Health(Biz biz, string? monitoringToken)
     {
@@ -25,7 +25,8 @@ public static class MonitoringLogic
         var failedTasks = data.Tasks.Where(task => task.State.Equals("Fehler", StringComparison.OrdinalIgnoreCase))
             .Select(task => new { task.Id, task.Name, task.LastRun })
             .ToList();
-        var healthy = unhealthyObjects.Count == 0 && failedJobs == 0 && failedTasks.Count == 0;
+        var waitingJobs = data.TransferJobs.Count(job => TransferJobLogic.WaitsForLong(job, DateTimeOffset.UtcNow));
+        var healthy = unhealthyObjects.Count == 0 && failedJobs == 0 && failedTasks.Count == 0 && waitingJobs == 0;
         return (healthy, new
         {
             status = healthy ? "Healthy" : "Degraded",
@@ -37,6 +38,7 @@ public static class MonitoringLogic
                 failed = failedJobs,
                 failureWindowHours = 24,
                 active = data.TransferJobs.Count(job => job.State == "Running"),
+                waiting = waitingJobs,
             },
         });
     }

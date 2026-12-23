@@ -14,8 +14,6 @@ public sealed class NotificationDispatcher(
     private const string Succeeded = "JobSucceeded";
     private const string Failed = "JobFailed";
     private const string Waiting = "JobWaiting";
-    /// <summary>A job that waits for its Secondary for longer than this is worth a message; it is no failure yet.</summary>
-    private static readonly TimeSpan LongWait = TimeSpan.FromHours(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -82,7 +80,7 @@ public sealed class NotificationDispatcher(
             {
                 TransferJobLogic.Completed when settings.NotifyOnSuccess => Succeeded,
                 TransferJobLogic.Failed when settings.NotifyOnFailure && IsFinal(job) => Failed,
-                TransferJobLogic.Waiting when settings.NotifyOnFailure && now - job.UpdateDate >= LongWait && IsCutOff(job) => Waiting,
+                TransferJobLogic.Waiting when settings.NotifyOnFailure && TransferJobLogic.WaitsForLong(job, now) && IsCutOff(job) => Waiting,
                 _ => null
             };
 
