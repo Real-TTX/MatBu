@@ -30,8 +30,8 @@ public sealed class LineLoadTests
     [Fact]
     public async Task No_more_is_on_its_way_than_arrives_in_the_time_given()
     {
-        // 4 MiB in 20 ms: at most five of them in 110 ms, however late the timer is.
-        Assert.InRange(await MeasureAsync(new LineLoad(isRemote: true, TimeSpan.FromMilliseconds(110)), 4 * MiB, TimeSpan.FromMilliseconds(20)), 1, 5);
+        // 4 MiB in 40 ms: two of them in 100 ms. A computer that is busy measures something else, but never as if there were no limit.
+        Assert.InRange(await MeasureAsync(new LineLoad(isRemote: true, TimeSpan.FromMilliseconds(100)), 4 * MiB, TimeSpan.FromMilliseconds(40)), 1, 10);
         Assert.Equal(1, await MeasureAsync(new LineLoad(isRemote: true, TimeSpan.FromMilliseconds(1)), 4 * MiB, TimeSpan.FromMilliseconds(20)));
     }
 

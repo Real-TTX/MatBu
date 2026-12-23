@@ -760,6 +760,8 @@ public class SnapshotBuilderTests
             lock (isFull) peak = Math.Max(peak, now);
             if (now == most) isFull.TrySetResult();
             if (number > 1) await isFull.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // Time for one that should not start beside it.
+            await Task.Delay(30);
             Interlocked.Decrement(ref running);
         };
         await using (var pipeline = new ChunkPipeline(session, 100_000_000, 4, CancellationToken.None) { Line = new LineLoad(isRemote: true, TimeSpan.FromSeconds(secondsOnTheWay)) })
