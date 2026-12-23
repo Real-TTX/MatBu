@@ -123,40 +123,25 @@ public sealed partial class BackupTaskExecutor
     }
 
     /// <summary>
-    /// A frozen mount holds its caller in the kernel, and no cancellation ends that. Such a run is left behind: the job ends with a message and makes room for the
-    /// others, and a next run of the same group waits until this one is gone, because both would write the same state.
+    /// A run that hangs in a frozen mount is left behind: the job ends with a message and makes room for the others, and a next run of the same group waits until this
+    /// one is gone, because both would write the same state.
     /// </summary>
     private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, MatBuInstance targetInstance, CancellationToken cancellationToken)
     {
         if (_hanging.TryGetValue(order.Group, out var earlier) && !earlier.IsCompleted)
             throw new IOException("Der vorige Lauf hängt noch in einem Zugriff auf die Quelle oder das Ziel fest. Sobald sie wieder antworten oder MatBu neu gestartet wurde, geht es weiter.");
         var window = StallWindow ?? TimeSpan.FromSeconds(transferSettings.Read().SecondaryBuildStallSeconds);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var token = stop.Token;
-        var running = Task.Run(() => snapshotRunner.RunAsync(order, session, progress, token), CancellationToken.None);
-        var isStalled = false;
-        while (await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)) != running && !cancellationToken.IsCancellationRequested && !isStalled)
+        return await StallRules.WatchAsync(token => snapshotRunner.RunAsync(order, session, progress, token), () =>
         {
             // The session bridges that for a while, and says so when it is too long.
             if (commands.IsAway(targetInstance)) progress.CountFromNow();
-            isStalled = progress.IsSilentFor(window);
-        }
-        if (!running.IsCompleted)
+            return progress.IsSilentFor(window);
+        }, () => StallRules.Explain(window, progress.Current), CancelPatience, running =>
         {
-            stop.Cancel();
-            if (await Task.WhenAny(running, Task.Delay(CancelPatience, CancellationToken.None)) != running)
-            {
-                _hanging[order.Group] = running;
-                logger.LogWarning("The run of {Group} hangs in its source or its target and is left behind", order.Group);
-                _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "The run of {Group} that was left behind has ended", order.Group), TaskScheduler.Default);
-                cancellationToken.ThrowIfCancellationRequested();
-                throw new IOException(Reason());
-            }
-        }
-        try { return await running; }
-        catch (OperationCanceledException) when (isStalled && !cancellationToken.IsCancellationRequested) { throw new IOException(Reason()); }
-
-        string Reason() => StallRules.Explain(window, progress.Current);
+            _hanging[order.Group] = running;
+            logger.LogWarning("The run of {Group} hangs in its source or its target and is left behind", order.Group);
+            _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "The run of {Group} that was left behind has ended", order.Group), TaskScheduler.Default);
+        }, cancellationToken);
     }
 
     private void RecordVersion(BackupTask task, TransferJob job, SnapshotRunResult result)

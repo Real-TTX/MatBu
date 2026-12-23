@@ -18,11 +18,19 @@ public sealed class RepositoryRestoreService(
     SecondaryCommandService commands,
     RestoreRunner runner,
     IHostApplicationLifetime lifetime,
+    TransferSettingsStore transferSettings,
     ILogger<RepositoryRestoreService> logger)
 {
     public const string RestoreInProxmox = "Eine VM oder ein Container wird in Proxmox wiederhergestellt: dort den Storage öffnen, unter „Backups“ die Version wählen und „Wiederherstellen“. Hier lassen sich einzelne Festplatten und die Konfiguration herunterladen.";
 
+    /// <summary>Instead of the setting, which begins at two minutes; used only by tests.</summary>
+    internal TimeSpan? StallWindow { get; set; }
+    /// <summary>How long a restore that was cancelled gets to end; tests shorten it.</summary>
+    internal TimeSpan CancelPatience { get; set; } = TimeSpan.FromMinutes(1);
+
     private readonly ConcurrentDictionary<long, Task> _running = new();
+    // The restores on the Primary that were left behind in a frozen target, by their destination.
+    private readonly ConcurrentDictionary<string, Task> _hanging = new();
 
     /// <summary>The version holds guests of Proxmox, no files.</summary>
     public static bool IsOfProxmox(TransferJob version) => version.Method == BackupMethod.Deduplicated && version.SourceObjectKind == nameof(ObjectKind.Proxmox);
@@ -196,14 +204,38 @@ public sealed class RepositoryRestoreService(
     private async Task RunAsync(long jobId, TransferJob version, BackupObject repository, MatBuInstance instance, RestoreOrder order, string transferId, string destination, long userId)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
+        MatBuInstance[] needed = [instance, .. store.Query(data => data.Instances.Where(item => item.Id == repository.InstanceId && item.Id != instance.Id).ToList())];
         await using var watch = new Timer(_ =>
         {
-            try { if (store.FindJob(jobId)?.CancelRequested == true) stop.Cancel(); }
+            try
+            {
+                if (store.FindJob(jobId) is not { } job) return;
+                if (job.CancelRequested) stop.Cancel();
+                // The next progress shows again what it does.
+                else if (needed.FirstOrDefault(commands.IsAway) is { } absent && job.Phase != JobPhase.WaitingFor(absent.Name))
+                    store.UpdateJob(jobId, item => { if (item is { State: TransferJobLogic.Running, CancelRequested: false }) item.Phase = JobPhase.WaitingFor(absent.Name); });
+            }
             catch (Exception ex) { logger.LogDebug(ex, "Whether restore {JobId} is to stop could not be asked", jobId); }
         }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         try
         {
-            var report = await RestoreAsync(jobId, repository, instance, order, transferId, stop.Token);
+            RestoreReport report;
+            while (true)
+            {
+                try
+                {
+                    report = await RestoreAsync(jobId, repository, instance, order, transferId, destination, stop.Token);
+                    break;
+                }
+                catch (Exception ex) when (!stop.IsCancellationRequested && needed.Any(commands.IsAway))
+                {
+                    // The line has ended it. Started again it leaves alone what is there already.
+                    var absent = needed.First(commands.IsAway);
+                    logger.LogInformation(ex, "Restore {JobId} waits until {Instance} is back", jobId, absent.Name);
+                    store.AppendStep(jobId, "Verbindung", "Queued", $"{commands.DescribeAway(absent)}. Der Restore geht von selbst weiter, sobald der Standort wieder da ist.", absent.Name, destination, userId: userId);
+                    while (needed.Any(commands.IsAway)) await Task.Delay(TimeSpan.FromSeconds(1), stop.Token);
+                }
+            }
             foreach (var error in report.Errors) store.AppendStep(jobId, "Hinweis", "Warning", error, instance.Name, destination, userId: userId);
             var summary = $"{RunFormat.Count(report.Files)} Datei(en) mit {RunFormat.Bytes(report.Bytes)} nach '{destination}' wiederhergestellt" +
                 (report.UnchangedFiles > 0 ? $", {RunFormat.Count(report.UnchangedFiles)} davon lagen schon dort" : "") + ".";
@@ -227,12 +259,25 @@ public sealed class RepositoryRestoreService(
         }
     }
 
-    private async Task<RestoreReport> RestoreAsync(long jobId, BackupObject repository, MatBuInstance instance, RestoreOrder order, string transferId, CancellationToken cancellationToken)
+    private async Task<RestoreReport> RestoreAsync(long jobId, BackupObject repository, MatBuInstance instance, RestoreOrder order, string transferId, string destination, CancellationToken cancellationToken)
     {
         if (instance.Role == InstanceRole.Primary)
         {
+            if (_hanging.TryGetValue(destination, out var earlier) && !earlier.IsCompleted) throw new IOException("Der vorige Restore in diesen Ordner hängt noch im Ziel fest. Bitte einen anderen Ordner wählen oder MatBu neu starten.");
+            var origin = store.Query(data => data.Instances.FirstOrDefault(item => item.Id == repository.InstanceId));
+            var window = StallWindow ?? TimeSpan.FromSeconds(transferSettings.Read().SecondaryBuildStallSeconds);
+            var progress = new Progress(store, jobId);
             await using var session = await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken);
-            return await runner.RunAsync(order, session, new Progress(store, jobId), cancellationToken);
+            return await StallRules.WatchAsync(stop => runner.RunAsync(order, session, progress, stop), () =>
+            {
+                if (origin is not null && commands.IsAway(origin)) progress.CountFromNow();
+                return progress.IsSilentFor(window);
+            }, () => StallRules.Explain(window, progress.Current), CancelPatience, running =>
+            {
+                _hanging[destination] = running;
+                logger.LogWarning("Restore {JobId} hangs in its target and is left behind", jobId);
+                _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "Restore {JobId} that was left behind has ended", jobId), TaskScheduler.Default);
+            }, cancellationToken);
         }
         if (instance.Id == repository.InstanceId) return await SendAsync(order with { Repository = repositories.Describe(repository) });
         var sessionId = sessions.Register(await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken), instance.Id, SessionPurpose.Read);
@@ -260,10 +305,21 @@ public sealed class RepositoryRestoreService(
     /// <summary>Writes the progress of a restore on the Primary into its run, at most once a second.</summary>
     private sealed class Progress(PersistentStore store, long jobId) : IProgress<RestoreProgress>
     {
-        private long _reported, _bytes;
+        private long _reported, _bytes, _movedAt = Stopwatch.GetTimestamp();
+        private volatile RestoreProgress? _last;
+
+        /// <summary>The path the restore is at.</summary>
+        public string? Current => _last?.Current;
+
+        public bool IsSilentFor(TimeSpan window) => Stopwatch.GetElapsedTime(Interlocked.Read(ref _movedAt)) >= StallRules.PatienceFor(window, Current);
+
+        /// <summary>The silence until now had another reason.</summary>
+        public void CountFromNow() => Interlocked.Exchange(ref _movedAt, Stopwatch.GetTimestamp());
 
         public void Report(RestoreProgress value)
         {
+            if (value != _last) CountFromNow();
+            _last = value;
             if (_reported != 0 && Stopwatch.GetElapsedTime(_reported) < TimeSpan.FromSeconds(1)) return;
             var speed = _reported == 0 ? 0 : (long)((value.Bytes - _bytes) / Math.Max(0.001, Stopwatch.GetElapsedTime(_reported).TotalSeconds));
             (_reported, _bytes) = (Stopwatch.GetTimestamp(), value.Bytes);
