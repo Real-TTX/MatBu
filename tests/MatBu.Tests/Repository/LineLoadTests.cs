@@ -24,8 +24,21 @@ public sealed class LineLoadTests
         return most;
     }
 
+    /// <summary>Twenty requests of which none ends before the last one has begun.</summary>
+    private static Task AllAtOnceAsync(LineLoad load, long bytes)
+    {
+        var begun = 0;
+        var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Task.WhenAll(Enumerable.Range(0, 20).Select(_ => load.RunAsync(bytes, async () =>
+        {
+            if (Interlocked.Increment(ref begun) == 20) all.SetResult();
+            await all.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            return true;
+        }, CancellationToken.None)));
+    }
+
     [Fact]
-    public async Task Without_a_line_there_is_no_limit() => Assert.Equal(20, await MeasureAsync(new LineLoad(isRemote: false), 4 * MiB, TimeSpan.FromMilliseconds(5)));
+    public Task Without_a_line_there_is_no_limit() => AllAtOnceAsync(new LineLoad(isRemote: false), 4 * MiB);
 
     [Fact]
     public async Task No_more_is_on_its_way_than_arrives_in_the_time_given()
@@ -36,8 +49,7 @@ public sealed class LineLoadTests
     }
 
     [Fact]
-    public async Task Small_requests_are_not_held_back_and_say_nothing_about_the_line() =>
-        Assert.Equal(20, await MeasureAsync(new LineLoad(isRemote: true), 200_000, TimeSpan.FromMilliseconds(5)));
+    public Task Small_requests_are_not_held_back() => AllAtOnceAsync(new LineLoad(isRemote: true), 200_000);
 
     [Fact]
     public async Task A_request_that_fails_makes_room_for_the_next()
