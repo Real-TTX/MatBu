@@ -34,6 +34,9 @@ public sealed partial class BackupTaskExecutor(
     TransferSettingsStore transferSettings,
     ILogger<BackupTaskExecutor> logger)
 {
+    private const string LineStage = "Verbindung";
+    private const int CutOffsInOnePlace = 5;
+
     /// <summary>How often a run looks whether its Secondary is out of contact; tests shorten it.</summary>
     internal TimeSpan LineCheck { get; set; } = TimeSpan.FromSeconds(5);
 
@@ -213,8 +216,12 @@ public sealed partial class BackupTaskExecutor(
             var currentJob = ReadJob(job.Id);
             // Not for Proxmox: a guest that failed starts from the beginning anyway, and those that are through are left out.
             var gotFurther = task.Method == BackupMethod.Deduplicated && source.Kind != ObjectKind.Proxmox && currentJob.BytesWritten >= ProgressThatCounts;
-            // It was the line that ended this one, so it is no attempt used up.
-            if (new[] { sourceInstance, targetInstance }.FirstOrDefault(commands.IsAway) is { } absent)
+            // The guests of Proxmox count as soon as they are saved.
+            var reached = currentJob.SourceBytes + currentJob.BytesTransferred;
+            // The run itself may be what brings that site down. Without an end it would begin again for ever, and nobody would hear of it.
+            var isStuck = !gotFurther && store.FindSteps(job.Id, LineStage).Count(step => step.BytesTransferred >= reached) >= CutOffsInOnePlace;
+            // Otherwise it was the line that ended this one, so it is no attempt used up.
+            if (!isStuck && new[] { sourceInstance, targetInstance }.FirstOrDefault(commands.IsAway) is { } absent)
             {
                 store.UpdateRun(job.Id, (stored, planned) =>
                 {
@@ -222,7 +229,7 @@ public sealed partial class BackupTaskExecutor(
                     if (gotFurther) stored.Attempt = 1;
                     if (planned is not null) (planned.State, planned.NextRetryDate, planned.UpdateDate) = ("Geplant", null, DateTimeOffset.UtcNow);
                 });
-                AppendWaitingStep(job.Id, absent);
+                AppendWaitingStep(job.Id, absent, reached);
                 logger.LogInformation(ex, "Task {TaskId} ({TaskName}) waits until {Instance} is back", task.Id, task.Name, absent.Name);
                 return;
             }
@@ -282,8 +289,9 @@ public sealed partial class BackupTaskExecutor(
         logger.LogInformation("Task {TaskId} ({TaskName}) waits until {Instance} is back", task.Id, task.Name, absent.Name);
     }
 
-    private void AppendWaitingStep(long jobId, MatBuInstance absent) =>
-        AppendStep(jobId, "Verbindung", "Queued", $"{commands.DescribeAway(absent)}. Der Job geht von selbst weiter, sobald der Standort wieder da ist.", absent.Name, "");
+    /// <param name="reached">How far the run had got when it was cut off.</param>
+    private void AppendWaitingStep(long jobId, MatBuInstance absent, long reached = 0) =>
+        AppendStep(jobId, LineStage, "Queued", $"{commands.DescribeAway(absent)}. Der Job geht von selbst weiter, sobald der Standort wieder da ist.", absent.Name, "", reached);
 
     private static void MarkWaiting(TransferJob job, string phase, DateTimeOffset since)
     {

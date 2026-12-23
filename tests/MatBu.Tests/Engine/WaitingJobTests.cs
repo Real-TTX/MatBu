@@ -105,6 +105,27 @@ public sealed class WaitingJobTests : IAsyncDisposable
         Assert.Equal(1, _rig.Store.Query(data => data.TransferJobs.Count));
     }
 
+    /// <summary>A Secondary that goes down under the run each time comes back each time as well; without an end nobody would ever hear of it.</summary>
+    [Theory]
+    [InlineData(40, "Fehler", BackupScheduler.RetryWaitingState)]
+    [InlineData(100, "Queued", "Geplant")]
+    public async Task A_run_that_is_cut_off_again_and_again_fails_unless_it_gets_further(long reached, string expected, string job)
+    {
+        _commands.Patience = TimeSpan.FromSeconds(1);
+        _isUp = true;
+        await _worker.StartAsync(CancellationToken.None);
+        await UntilAsync(() => !_given.IsEmpty, "It does not begin.");
+        for (var i = 0; i < 5; i++) _rig.Store.AppendStep(Run.Id, "Verbindung", "Queued", "", "Standort B", "", 50);
+        Assert.True(_given.TryDequeue(out var command));
+        Assert.True(_commands.UpdateProgress(Token, command.Id, new SecondaryCommandProgress(reached, 1000, 0, "")));
+
+        _isUp = false;
+        await UntilAsync(() => Run.State != "Running", "It does not end.");
+
+        Assert.Equal((expected, 1, job), (Run.State, Run.Attempt, Job.State));
+        Assert.Equal(expected == "Queued" ? reached : 50, Steps("Verbindung").Max(step => step.BytesTransferred));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
