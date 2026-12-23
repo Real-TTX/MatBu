@@ -998,10 +998,8 @@ public sealed partial class SecondaryConnectionWorker(
 
     private async Task<string> PullArchiveAsync(HttpClient client, SecondaryCommandEnvelope command, long taskId, long expectedTotalBytes, string expectedSha256, CancellationToken cancellationToken)
     {
-        var dataPath = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? "/data";
-        var partial = Path.Combine(dataPath, "transfer-cache", $"gateway-upload-{command.TransferId}.tar.partial");
+        var partial = Path.Combine(archiveService.CacheDirectory, $"gateway-upload-{command.TransferId}.tar.partial");
         var final = partial[..^".partial".Length];
-        Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
         if (!ArchiveIntegrity.IsSha256(expectedSha256)) throw new InvalidDataException("Der Transfer enthält keine gültige SHA-256-Prüfsumme.");
         if (File.Exists(final) && (expectedTotalBytes <= 0 || new FileInfo(final).Length == expectedTotalBytes))
         {
@@ -1012,6 +1010,11 @@ public sealed partial class SecondaryConnectionWorker(
             }
             catch (InvalidDataException) { File.Delete(final); }
         }
+        // The Primary may have had to make the archive again since, for instance because its cache was cleared while the run waited for this site.
+        var origin = partial + ".sha256";
+        var begunWith = File.Exists(origin) ? await File.ReadAllTextAsync(origin, cancellationToken) : "";
+        if (ArchiveIntegrity.IsSha256(begunWith) && !begunWith.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase)) File.Delete(partial);
+        await File.WriteAllTextAsync(origin, expectedSha256, cancellationToken);
         var offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
         if (expectedTotalBytes > 0 && offset > expectedTotalBytes) { File.Delete(partial); offset = 0; }
         var started = Stopwatch.StartNew();
@@ -1052,6 +1055,7 @@ public sealed partial class SecondaryConnectionWorker(
         try { await VerifyAsync(partial); }
         catch (InvalidDataException) { File.Delete(partial); throw; }
         File.Move(partial, final, overwrite: true);
+        File.Delete(origin);
         return final;
 
         async Task VerifyAsync(string path)

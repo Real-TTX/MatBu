@@ -69,6 +69,41 @@ public sealed class BadLineTests
     }
 
     [Fact]
+    public async Task WhatWasFetchedOfAnotherArchiveIsNotContinued()
+    {
+        await using var secondary = new LoneSecondary(worker => worker.BlockSilence = TimeSpan.FromMilliseconds(500));
+        var target = Directory.CreateDirectory(Path.Combine(secondary.Root, "target")).FullName;
+        var (first, second) = (new byte[256 * 1024], new byte[256 * 1024]);
+        Random.Shared.NextBytes(first);
+        Random.Shared.NextBytes(second);
+        var transferId = Guid.NewGuid().ToString("N");
+        var (archive, sent) = (first, first.Length / 2);
+        secondary.Primary.Instead = (request, _) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/target", StringComparison.Ordinal)) return AsUsual;
+            var offset = int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["offset"]!);
+            // The first command gets half of its archive and then to hear that it is over.
+            if (archive == first && offset > 0) return Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.NotFound));
+            var answer = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(archive, offset, (archive == first ? sent : archive.Length) - offset) };
+            answer.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(offset, archive.Length - 1, archive.Length);
+            return Task.FromResult<HttpResponseMessage?>(answer);
+        };
+        SecondaryImportPayload Order(byte[] content)
+        {
+            var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content));
+            return new(new GatewayTargetRequest(3, ObjectKind.LocalFolder, target, null, null, BackupCompression.None, hash), 4, content.Length, hash);
+        }
+        Assert.False((await secondary.Primary.CompletionOf(secondary.Primary.Give(SecondaryCommandKind.ImportTarget, Order(first), transferId))).Success);
+        archive = second;
+
+        var completion = await secondary.Primary.CompletionOf(secondary.Primary.Give(SecondaryCommandKind.ImportTarget, Order(second), transferId));
+
+        Assert.True(completion.Success, completion.Error);
+        Assert.Equal(second, await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(target))));
+        Assert.Empty(Directory.GetFiles(Path.Combine(secondary.Root, "data", "transfer-cache"), "gateway-upload-*"));
+    }
+
+    [Fact]
     public void ADeadConnectionIsFoundByTheSystemWithinHalfAMinute()
     {
         using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
