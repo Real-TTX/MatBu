@@ -173,6 +173,32 @@ public sealed class UnreadableCatalogueTests
         Assert.DoesNotContain(disk.Steps.SkipWhile(item => item != ("flush", catalogue + ".partial")), item => item.Path == current);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // The user has a file of that name.
+    public async Task What_a_server_that_cannot_replace_kept_of_an_older_version_does_not_come_back_for_a_deleted_file(bool isOfTheUser)
+    {
+        using var rig = new BackupRig(BackupMethod.ReverseIncremental, ObjectKind.Smb);
+        foreach (var file in new[] { "a.bin", "b.bin", "c.bin" }) rig.Write(file, RandomNumberGenerator.GetBytes(MiB));
+        if (isOfTheUser) rig.Write("a.bin.matbu-previous", "noch älter"u8.ToArray());
+        var first = await rig.RunSuccessfullyAsync();
+        var before = rig.SourceContent();
+        var current = $"{rig.RepositoryBase}/current";
+        if (!isOfTheUser) await rig.Target.WriteAsync($"{current}/a.bin.matbu-previous", "noch älter"u8.ToArray());
+        rig.Remove("a.bin");
+        rig.Remove("b.bin");
+        // The run deletes a.bin and ends at b.bin.
+        await rig.Target.WriteAsync($"{current}/b.bin", "fremd"u8.ToArray());
+        await rig.RunIntoErrorAsync("'b.bin'", continueSameTransfer: false);
+        await rig.Target.WriteAsync($"{current}/b.bin", before["b.bin"]);
+
+        var second = await rig.RunSuccessfullyAsync();
+
+        BackupRig.AssertSame(rig.SourceContent(), await rig.RestoreAsync(second));
+        BackupRig.AssertSame(before, await rig.RestoreAsync(first));
+        Assert.Equal(rig.SourceContent().Keys, await rig.Target.FilesBelowAsync(current));
+    }
+
     [Fact]
     public async Task A_server_that_cannot_replace_and_a_run_that_ended_in_between_cost_no_version()
     {

@@ -14,7 +14,7 @@ namespace MatBu.Services;
 public sealed partial class SmbClientService
 {
     private const string PartialSuffix = ".partial";
-    private const string PreviousSuffix = ".matbu-previous";
+    internal const string PreviousSuffix = ".matbu-previous";
     // Well below the negotiated maximum: one request must not use up the 16 credits SMBLibrary asks for (64 KiB each).
     private const int MaxSlice = 256 * 1024;
     private const long FlushInterval = 64L * 1024 * 1024;
@@ -196,6 +196,20 @@ public sealed partial class SmbClientService
     {
         var (directory, fileName) = SplitRelativeFile(relativePath);
         return DeleteRemoteFileAsync(AppendDirectory(location, directory), fileName, credential, cancellationToken);
+    }
+
+    /// <summary>
+    /// The same for a file that MatBu replaces. What <see cref="SmbShare.Replace"/> kept of the file before it goes first: it must not come back in the place of this one.
+    /// </summary>
+    public Task DeleteReplacedFileAsync(string location, string relativePath, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    {
+        var (directory, fileName) = SplitRelativeFile(relativePath);
+        return RunAsync(AppendDirectory(location, directory), credential, share =>
+        {
+            share.Delete(share.PathOf(fileName) + PreviousSuffix);
+            share.Delete(share.PathOf(fileName));
+            return true;
+        }, cancellationToken);
     }
 
     /// <summary>Deletes a folder with the files in it; a folder inside it stays, and so does the folder itself then. A missing folder is fine.</summary>

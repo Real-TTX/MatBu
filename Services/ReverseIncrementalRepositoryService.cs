@@ -390,6 +390,7 @@ public sealed class ReverseIncrementalRepositoryService(
         var oldFiles = ValidPrevious(previous, manifest)
             ? previous!.Files.ToDictionary(file => file.RelativePath, StringComparer.Ordinal)
             : new Dictionary<string, IncrementalFileManifest>(StringComparer.Ordinal);
+        var newPaths = manifest.Files.Select(file => file.RelativePath).ToHashSet(StringComparer.Ordinal);
 
         foreach (var file in manifest.Files)
         {
@@ -406,7 +407,7 @@ public sealed class ReverseIncrementalRepositoryService(
                 if ((oldFile is null || oldFile.ContentHash.Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase)) &&
                     await smbClient.RelativeFileMatchesAsync(target.Location, remoteCurrent, file.Length, file.ContentHash, credential, cancellationToken)) continue;
                 var isKnown = oldFile is not null || interrupted.EntriesOf(file.RelativePath).Any();
-                if (isKnown ? await smbClient.ReplacedFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)
+                if (isKnown && MayHavePrevious(file.RelativePath) ? await smbClient.ReplacedFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)
                     : await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
@@ -432,11 +433,11 @@ public sealed class ReverseIncrementalRepositoryService(
             }
         }
 
-        var newPaths = manifest.Files.Select(file => file.RelativePath).ToHashSet(StringComparer.Ordinal);
         foreach (var oldFile in oldFiles.Values.Where(file => !newPaths.Contains(file.RelativePath)))
         {
             var remoteCurrent = $"{currentBase}/{oldFile.RelativePath}";
-            if (!await smbClient.ReplacedFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)) continue;
+            if (!(MayHavePrevious(oldFile.RelativePath) ? await smbClient.ReplacedFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)
+                : await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))) continue;
             var oldLocal = Path.Combine(stagingRoot, "deleted", oldFile.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
             await smbClient.DownloadRelativeFileAsync(target.Location, remoteCurrent, oldLocal, credential, cancellationToken);
@@ -445,7 +446,7 @@ public sealed class ReverseIncrementalRepositoryService(
                 throw new InvalidDataException($"Die zu löschende SMB-Current-Datei '{oldFile.RelativePath}' wurde außerhalb von MatBu verändert.");
             await using (var input = new FileStream(oldLocal, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess))
                 await PreserveAllOldChunksSmbAsync(input, oldFile, target.Location, metadataBase, stagingRoot, credential, cancellationToken);
-            await smbClient.DeleteRelativeFileAsync(target.Location, remoteCurrent, credential, cancellationToken);
+            await DeleteAsync(oldFile.RelativePath);
             TryDelete(oldLocal);
         }
 
@@ -455,7 +456,7 @@ public sealed class ReverseIncrementalRepositoryService(
             foreach (var entry in interrupted.EntriesOf(relativePath))
             {
                 if (!await smbClient.RelativeFileMatchesAsync(target.Location, $"{currentBase}/{relativePath}", entry.Length, entry.ContentHash, credential, cancellationToken)) continue;
-                await smbClient.DeleteRelativeFileAsync(target.Location, $"{currentBase}/{relativePath}", credential, cancellationToken);
+                await DeleteAsync(relativePath);
                 break;
             }
         }
@@ -468,6 +469,13 @@ public sealed class ReverseIncrementalRepositoryService(
         var manifestDestination = target.Location.TrimEnd('\\', '/') + "\\" + remoteManifest.Replace('/', '\\');
         logger.LogInformation("Reverse incremental snapshot {SnapshotToken} published to {Destination}", manifest.SnapshotToken, destination);
         return new IncrementalApplyResult(destination, manifest.TotalBytes, manifest.StoredBytes, manifest.ReusedBytes, manifest.Files.Count, manifestDestination);
+
+        // The name under which the client keeps a file while it replaces it, unless the backup itself has a file of that name.
+        bool MayHavePrevious(string path) => !newPaths.Contains(path + SmbClientService.PreviousSuffix) && !oldFiles.ContainsKey(path + SmbClientService.PreviousSuffix);
+
+        Task DeleteAsync(string path) => MayHavePrevious(path)
+            ? smbClient.DeleteReplacedFileAsync(target.Location, $"{currentBase}/{path}", credential, cancellationToken)
+            : smbClient.DeleteRelativeFileAsync(target.Location, $"{currentBase}/{path}", credential, cancellationToken);
     }
 
     /// <summary>
