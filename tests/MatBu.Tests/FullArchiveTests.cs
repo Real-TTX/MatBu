@@ -48,6 +48,29 @@ public sealed class FullArchiveTests : IDisposable
         Assert.Contains(rig.Store.Read().JobSteps, step => step.TransferJobId == job.Id && step.State == "Resumed");
     }
 
+    /// <summary>What lies in the cache was read and packed for the job as it was then. A run that waits for its site gives everybody the time to change the job.</summary>
+    [Theory]
+    [InlineData(false, "Fehler", "Fehler")]
+    [InlineData(false, "Queued", "Abgebrochen")]
+    [InlineData(true, "Queued", "Abgebrochen")]
+    public async Task A_job_that_was_changed_does_not_store_the_archive_it_made_before(bool isPackedAnotherWay, string state, string ended)
+    {
+        using var rig = new BackupRig(BackupMethod.Full);
+        rig.Write("alt/a.bin", "eins"u8.ToArray());
+        rig.Write("neu/b.bin", "zwei"u8.ToArray());
+        rig.Task.SourceSelectionJson = SourceSelection.Serialize(["alt"]);
+        var cached = await RunWithoutTargetAsync(rig);
+        var before = rig.Store.ReadOverview().TransferJobs.Single().Id;
+        rig.Store.UpdateJob(before, run => run.State = state);
+        if (isPackedAnotherWay) rig.Task.Compression = BackupCompression.None;
+        else rig.Task.SourceSelectionJson = SourceSelection.Serialize(["neu"]);
+
+        var job = await rig.RunSuccessfullyAsync();
+
+        Assert.Equal([isPackedAnotherWay ? "alt/a.bin" : "neu/b.bin"], (await rig.RestoreAsync(job)).Keys);
+        Assert.Equal((ended, false), (rig.Store.FindJob(before)!.State, File.Exists(cached)));
+    }
+
     [Fact]
     public async Task What_the_target_has_of_another_archive_costs_no_attempt()
     {

@@ -49,6 +49,7 @@ public sealed partial class BackupTaskExecutor(
         }
 
         var start = StartOrResumeJob(task, source, target, sourceInstance, targetInstance);
+        if (start.Replaced is { } replaced) await RemoveTracesAsync(replaced);
         var job = ReadJob(start.JobId);
         var cachePath = CachePathOf(job);
         var partialPath = cachePath + ".partial";
@@ -289,7 +290,9 @@ public sealed partial class BackupTaskExecutor(
     {
         var phase = JobPhase.WaitingFor(absent.Name);
         if (!commands.IsAway(absent) || store.FindJobs("Queued").Any(job => job.TaskId == task.Id && job.Phase == phase) || FindRoute(task) is not var (source, target, sourceInstance, targetInstance)) return;
-        AppendWaitingStep(StartOrResumeJob(task, source, target, sourceInstance, targetInstance, phase).JobId, absent);
+        var start = StartOrResumeJob(task, source, target, sourceInstance, targetInstance, phase);
+        if (start.Replaced is { } replaced) _ = RemoveTracesAsync(replaced);
+        AppendWaitingStep(start.JobId, absent);
         logger.LogInformation("Task {TaskId} ({TaskName}) waits until {Instance} is back", task.Id, task.Name, absent.Name);
     }
 
@@ -1011,6 +1014,7 @@ public sealed partial class BackupTaskExecutor(
     {
         long id = 0;
         var (resumed, hasWaited) = (false, false);
+        TransferJob? replaced = null;
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
@@ -1028,8 +1032,17 @@ public sealed partial class BackupTaskExecutor(
                 (previous.State, previous.Phase, previous.Error, previous.UpdateDate) = ("Abgebrochen", JobPhase.Cancelled, "Der Standort war lange nicht erreichbar; ein neuer Lauf sichert alle Gäste.", now);
                 hasWaited = false;
             }
+            // What it has collected is the content the job had then, packed as it was then: stored now it would be the wrong version, or one that nobody can unpack.
+            if (previous?.State is "Queued" or "Fehler" or "Running" && task.Method != BackupMethod.Deduplicated && !ReadsTheSame(previous!, task, source))
+            {
+                replaced = previous!;
+                if (hasWaited) (previous!.State, previous.Phase, previous.Error, previous.UpdateDate) = ("Abgebrochen", JobPhase.Cancelled, "Der Job wurde inzwischen geändert; ein neuer Lauf liest die Quelle noch einmal.", now);
+                foreach (var command in data.SecondaryCommands.Where(command => command.TransferId == previous!.TransferId && command.State is "Queued" or "Running"))
+                    (command.State, command.CancelRequested, command.UpdateDate) = ("Cancelled", true, now);
+                hasWaited = false;
+            }
             // "Running" is one whose end could not be written.
-            if (previous is not null && !string.IsNullOrWhiteSpace(previous.TransferId) &&
+            else if (previous is not null && !string.IsNullOrWhiteSpace(previous.TransferId) &&
                 (hasWaited || previous.State is "Fehler" or "Running" && (isFurtherAttempt || !BackupScheduler.StartsAnew(task, source.Kind))))
             {
                 id = previous.Id;
@@ -1061,8 +1074,14 @@ public sealed partial class BackupTaskExecutor(
             if (waitingPhase is not null) MarkWaiting(job, waitingPhase, now);
             data.TransferJobs.Add(job);
         });
-        return new JobStartResult(id, resumed, hasWaited);
+        return new JobStartResult(id, resumed, hasWaited, replaced);
     }
+
+    private static bool ReadsTheSame(TransferJob run, BackupTask task, BackupObject source) =>
+        run.SourceObjectId == source.Id && run.SourceInstanceId == source.InstanceId && run.SourceLocation == source.Location &&
+        run.SourceSelectionJson == task.SourceSelectionJson && run.Compression == CompressionOf(task);
+
+    private static BackupCompression CompressionOf(BackupTask task) => task.Method == BackupMethod.Full ? task.Compression : BackupCompression.None;
 
     private static void ApplyRouteSnapshot(
         TransferJob job,
@@ -1077,7 +1096,7 @@ public sealed partial class BackupTaskExecutor(
         job.LabelSnapshotJson = labelSnapshotJson;
         job.TaskToken = task.Token;
         job.Method = task.Method;
-        job.Compression = task.Method == BackupMethod.Full ? task.Compression : BackupCompression.None;
+        job.Compression = CompressionOf(task);
         job.ConsistencyMode = task.ConsistencyMode;
         job.ConsistencyContainerNames = task.ConsistencyContainerNames;
         job.ConsistencyTimeoutSeconds = task.ConsistencyTimeoutSeconds;
@@ -1192,14 +1211,7 @@ public sealed partial class BackupTaskExecutor(
     {
         var current = ReadJob(job.Id);
         var cachePath = CachePathOf(current);
-        if (Guid.TryParse(current.TransferId, out _))
-        {
-            try { await transfers.CancelTransferAsync(job.Id, current.TransferId, CancellationToken.None); }
-            catch (Exception ex) { logger.LogWarning(ex, "Cancel cleanup of transfer artifacts failed for job {JobId}", job.Id); }
-            TryDeleteDirectory(incrementalSources.TransferDirectory(current.TransferId));
-        }
-        TryDelete(cachePath);
-        TryDelete(cachePath + ".partial");
+        await RemoveTracesAsync(current);
         store.UpdateRun(job.Id, (stored, planned) =>
         {
             Apply(stored, "Abgebrochen", current.BytesTransferred, current.TotalBytes, cachePath, speed: 0);
@@ -1212,6 +1224,19 @@ public sealed partial class BackupTaskExecutor(
             ? "Backup wurde auf Benutzerwunsch abgebrochen. Die schon gesicherten Gäste bleiben erhalten."
             : "Backup wurde auf Benutzerwunsch abgebrochen; Teilartefakte wurden entfernt.", "Primary", cachePath);
         logger.LogInformation("Task {TaskId} ({TaskName}) job {JobId} was cancelled by the user", current.TaskId, current.TaskName, job.Id);
+    }
+
+    /// <summary>What a run that nobody continues has left in the cache and at the target.</summary>
+    private async Task RemoveTracesAsync(TransferJob job)
+    {
+        if (Guid.TryParse(job.TransferId, out _))
+        {
+            try { await transfers.CancelTransferAsync(job.Id, job.TransferId, CancellationToken.None); }
+            catch (Exception ex) { logger.LogWarning(ex, "Cancel cleanup of transfer artifacts failed for job {JobId}", job.Id); }
+            TryDeleteDirectory(incrementalSources.TransferDirectory(job.TransferId));
+        }
+        TryDelete(CachePathOf(job));
+        TryDelete(CachePathOf(job) + ".partial");
     }
 
     /// <summary>Plans the next attempt of a job whose run has failed, or none if it has used them all.</summary>
@@ -1421,6 +1446,7 @@ public sealed partial class BackupTaskExecutor(
         try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
     }
 
-    private sealed record JobStartResult(long JobId, bool Resumed, bool HasWaited);
+    /// <param name="Replaced">The run before this one, which was not continued because its job was changed.</param>
+    private sealed record JobStartResult(long JobId, bool Resumed, bool HasWaited, TransferJob? Replaced);
     internal sealed record RetryScheduleResult(int Attempt, int MaxAttempts, DateTimeOffset? NextRetryDate);
 }
