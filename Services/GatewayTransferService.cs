@@ -11,7 +11,8 @@ public sealed record GatewayTargetRequest(long TaskId, ObjectKind Kind, string L
 public sealed record GatewayUploadResult(bool Success, long Offset, bool Completed, string Message, bool Pending = false);
 public sealed record GatewayResumeRequest(long Offset, string Sha256);
 public sealed record GatewayArchiveMetrics(long SourceBytes, long StoredBytes, string Sha256 = "");
-public sealed record GatewayStreamStatus(long AvailableBytes, bool Completed, long TotalBytes, string Sha256, bool Failed = false, string Error = "");
+/// <param name="Origin">Another one each time the archive begins anew; empty from a Primary that does not say it yet.</param>
+public sealed record GatewayStreamStatus(long AvailableBytes, bool Completed, long TotalBytes, string Sha256, bool Failed = false, string Error = "", string Origin = "");
 public sealed record GatewayStreamingWriteResult(string Destination, long WrittenBytes);
 
 public sealed class GatewayTransferService(
@@ -177,6 +178,7 @@ public sealed class GatewayTransferService(
             archive,
             archive + ".building",
             archive + ".partial",
+            OriginPath(transferId),
             MetricsPath(transferId)
         };
         long reclaimed = 0;
@@ -213,7 +215,8 @@ public sealed class GatewayTransferService(
         var total = completed ? available : Math.Max(0, job?.TotalBytes ?? 0);
         // A run that waits for the site of its source brings nothing more either. A target that went on asking would keep every other older method there from its turn.
         var failed = job is { State: not ("Running" or "Completed") };
-        return new GatewayStreamStatus(available, completed, total, completed ? job!.ArchiveSha256 : "", failed, failed ? string.IsNullOrEmpty(job!.Error) ? job.Phase : job.Error : "");
+        var origin = File.Exists(OriginPath(transferId)) ? File.ReadAllText(OriginPath(transferId)) : "";
+        return new GatewayStreamStatus(available, completed, total, completed ? job!.ArchiveSha256 : "", failed, failed ? string.IsNullOrEmpty(job!.Error) ? job.Phase : job.Error : "", origin);
     }
 
     public Stream OpenIncomingSourceRange(string transferId, long offset, long maxBytes)
@@ -500,6 +503,8 @@ public sealed class GatewayTransferService(
             if (current != offset) return new GatewayUploadResult(false, current, false, "Der Source-Checkpoint stimmt nicht mit der Primary überein.");
             // Controlled abort before the cache volume is filled to zero (this path has no other disk bound).
             archiveService.EnsureCacheFreeSpace(0);
+            // A fast source is soon further than a slow target was with the archive before; from the length alone that one could not tell that it has to begin anew.
+            if (offset == 0) await File.WriteAllTextAsync(OriginPath(transferId), Guid.NewGuid().ToString("N"), cancellationToken);
             await using (var output = new FileStream(partial, FileMode.Append, FileAccess.Write, FileShare.Read, 4 * 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 await body.CopyToAsync(output, 4 * 1024 * 1024, cancellationToken);
@@ -915,6 +920,7 @@ public sealed class GatewayTransferService(
 
     private string UploadPartialPath(string transferId) => Path.Combine(archiveService.CacheDirectory, $"gateway-upload-{transferId}.tar.partial");
     private string UploadFinalPath(string transferId) => Path.Combine(archiveService.CacheDirectory, $"gateway-upload-{transferId}.tar");
+    private string OriginPath(string transferId) => SourceArchivePath(transferId) + ".origin";
     private string MetricsPath(string transferId) => Path.Combine(archiveService.CacheDirectory, $"gateway-source-{transferId}.metrics.json");
     private static string ArchiveExtension(BackupCompression compression) => compression == BackupCompression.None ? ".tar" : ".tar.br";
 

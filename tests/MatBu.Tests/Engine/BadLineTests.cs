@@ -90,8 +90,7 @@ public sealed class BadLineTests
         };
         SecondaryImportPayload Order(byte[] content)
         {
-            var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content));
-            return new(new GatewayTargetRequest(3, ObjectKind.LocalFolder, target, null, null, BackupCompression.None, hash), 4, content.Length, hash);
+            return new(new GatewayTargetRequest(3, ObjectKind.LocalFolder, target, null, null, BackupCompression.None, Hash(content)), 4, content.Length, Hash(content));
         }
         Assert.False((await secondary.Primary.CompletionOf(secondary.Primary.Give(SecondaryCommandKind.ImportTarget, Order(first), transferId))).Success);
         archive = second;
@@ -102,6 +101,41 @@ public sealed class BadLineTests
         Assert.Equal(second, await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(target))));
         Assert.Empty(Directory.GetFiles(Path.Combine(secondary.Root, "data", "transfer-cache"), "gateway-upload-*"));
     }
+
+    /// <summary>A target far away behind a slow line, and a source that has sent its new archive before the target asks again.</summary>
+    [Fact]
+    public async Task ATargetBeginsAnewWhenTheSourceHasSentAnotherArchiveMeanwhile()
+    {
+        await using var secondary = new LoneSecondary();
+        var target = Directory.CreateDirectory(Path.Combine(secondary.Root, "target")).FullName;
+        var (first, second) = (new byte[512 * 1024], new byte[1024 * 1024]);
+        Random.Shared.NextBytes(first);
+        Random.Shared.NextBytes(second);
+        var archive = first;
+        var isCutOff = false;
+        secondary.Primary.Instead = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/stream-status", StringComparison.Ordinal))
+                return Task.FromResult<HttpResponseMessage?>(PlayedPrimary.Answer(HttpStatusCode.OK, new GatewayStreamStatus(archive.Length, archive == second, archive.Length, archive == second ? Hash(second) : "", isCutOff, "", archive == second ? "b" : "a")));
+            if (!path.EndsWith("/stream", StringComparison.Ordinal)) return AsUsual;
+            isCutOff = archive == first;
+            var offset = int.Parse(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["offset"]!);
+            return Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(archive, offset, archive.Length - offset) });
+        };
+        var transferId = Guid.NewGuid().ToString("N");
+        var order = new SecondaryStreamingImportPayload(new GatewayTargetRequest(3, ObjectKind.LocalFolder, target, null, null, BackupCompression.None), 4);
+        Assert.False((await secondary.Primary.CompletionOf(secondary.Primary.Give(SecondaryCommandKind.ImportStreamingTarget, order, transferId))).Success);
+        (archive, isCutOff) = (second, false);
+
+        var completion = await secondary.Primary.CompletionOf(secondary.Primary.Give(SecondaryCommandKind.ImportStreamingTarget, order, transferId));
+
+        Assert.True(completion.Success, completion.Error);
+        Assert.Equal(second, await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(target))));
+        Assert.Empty(Directory.GetFiles(Path.Combine(secondary.Root, "data", "transfer-cache"), "stream-target-*"));
+    }
+
+    private static string Hash(byte[] content) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content));
 
     [Fact]
     public void ADeadConnectionIsFoundByTheSystemWithinHalfAMinute()

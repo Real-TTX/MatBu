@@ -902,9 +902,10 @@ public sealed partial class SecondaryConnectionWorker(
         SecondaryStreamingImportPayload payload,
         CancellationToken cancellationToken)
     {
-        var dataPath = Environment.GetEnvironmentVariable("MATBU_DATA_PATH") ?? "/data";
-        var partial = Path.Combine(dataPath, "transfer-cache", $"stream-target-{command.TransferId}.partial");
-        Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
+        var partial = Path.Combine(archiveService.CacheDirectory, $"stream-target-{command.TransferId}.partial");
+        // Which archive the bytes here are from.
+        var originPath = partial + ".origin";
+        var origin = File.Exists(originPath) ? await File.ReadAllTextAsync(originPath, cancellationToken) : "";
         var offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
         var started = Stopwatch.StartNew();
         var lastHeartbeat = TimeSpan.Zero;
@@ -915,7 +916,7 @@ public sealed partial class SecondaryConnectionWorker(
             cancellationToken.ThrowIfCancellationRequested();
             var status = await GetStreamStatusAsync(client, command.TransferId, cancellationToken);
             if (status.Failed) throw new IOException(string.IsNullOrWhiteSpace(status.Error) ? "Die Streaming-Quelle ist fehlgeschlagen." : status.Error);
-            if (offset > status.AvailableBytes)
+            if (offset > status.AvailableBytes || offset > 0 && origin.Length > 0 && status.Origin.Length > 0 && status.Origin != origin)
             {
                 // The source started again from 0, so what is here (and on the target) belongs to the previous archive.
                 File.Delete(partial);
@@ -925,6 +926,7 @@ public sealed partial class SecondaryConnectionWorker(
 
             if (offset < status.AvailableBytes)
             {
+                if (offset == 0) await File.WriteAllTextAsync(originPath, origin = status.Origin, cancellationToken);
                 // A block comes completely or not at all; a broken one is requested again at the same offset.
                 var from = offset;
                 var block = await ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/stream?offset={from}&maxBytes={ChunkSize}", _ => { }, async (body, ct) =>
@@ -964,7 +966,7 @@ public sealed partial class SecondaryConnectionWorker(
                 }
                 var speed = (long)(offset / Math.Max(0.001, started.Elapsed.TotalSeconds));
                 await ProgressAsync(client, command.Id, offset, status.TotalBytes, speed, cancellationToken, 0, write.WrittenBytes, 0, 0);
-                try { File.Delete(partial); } catch { }
+                try { File.Delete(partial); File.Delete(originPath); } catch { }
                 return write.Destination;
             }
 

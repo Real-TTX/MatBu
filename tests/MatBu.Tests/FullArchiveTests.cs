@@ -237,6 +237,8 @@ public sealed class FullArchiveTests : IDisposable
         await SendAsync(content, transferId);
         var status = transfers.GetIncomingSourceStatus(transferId);
         Assert.Equal((true, Hash(content)), (status.Completed, status.Sha256));
+        // Both are equally long: only this tells the target that it has to begin anew.
+        Assert.NotEqual(old.Origin, status.Origin);
 
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.Run);
