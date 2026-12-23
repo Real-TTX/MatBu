@@ -48,6 +48,21 @@ public sealed class SmbReplaceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_that_somebody_copies_from_the_share_is_replaced_all_the_same()
+    {
+        await using var share = new SmbTestShare(false);
+        await UploadAsync(share, "x/a.bin", "eins");
+        // As Windows does it: such a file cannot be written or replaced, but renamed and deleted.
+        share.Memory.CannotReplace = true;
+        share.Memory.IsReadByOthers = path => path.EndsWith("a.bin", StringComparison.Ordinal);
+
+        await UploadAsync(share, "x/a.bin", "zwei");
+
+        Assert.Equal("zwei", await ReadAsync(share, "x/a.bin"));
+        Assert.Single(share.Memory.Files("a.bin"));
+    }
+
+    [Fact]
     public async Task On_a_server_that_cannot_replace_the_previous_file_comes_back_after_a_crash()
     {
         await using var share = new SmbTestShare(false);

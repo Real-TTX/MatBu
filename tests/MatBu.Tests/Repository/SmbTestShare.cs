@@ -305,6 +305,8 @@ internal sealed class MemoryShare
     public bool RefusesFlush { get; set; }
     /// <summary>A server that does not give a file the name of another one, although it was asked to replace it.</summary>
     public bool CannotReplace { get; set; }
+    /// <summary>Another program has this file open, and lets nobody write to it meanwhile.</summary>
+    public Func<string, bool> IsReadByOthers { get; set; } = _ => false;
     /// <summary>An older server that names neither file ids nor kinds of links.</summary>
     public bool KnowsOnlySimpleLists { get; set; }
     /// <summary>As Windows does it: while a program has a file open, the folder shows it as it was before.</summary>
@@ -395,6 +397,7 @@ internal sealed class MemoryShare
                 }
                 if (node.IsFolder && createOptions.HasFlag(CreateOptions.FILE_NON_DIRECTORY_FILE)) return NTStatus.STATUS_FILE_IS_A_DIRECTORY;
                 if (!node.IsFolder && wantsFolder) return NTStatus.STATUS_NOT_A_DIRECTORY;
+                if (desiredAccess.HasFlag(AccessMask.GENERIC_WRITE) && share.IsReadByOthers(path)) return NTStatus.STATUS_SHARING_VIOLATION;
                 var opened = new Handle { Node = node, DeleteOnClose = createOptions.HasFlag(CreateOptions.FILE_DELETE_ON_CLOSE) };
                 _handles.Add(opened);
                 handle = opened;

@@ -540,9 +540,9 @@ public sealed partial class SmbClientService
         private NTStatus Rename(string from, string to, bool flushes = true)
         {
             const AccessMask renames = AccessMask.DELETE | AccessMask.SYNCHRONIZE;
-            // Only a file open for writing can be flushed. Where that is not allowed, renaming still may be.
+            // Only a file open for writing can be flushed. Where that is not allowed, or another program is reading the file, renaming still may be.
             var status = Open(from, renames | AccessMask.GENERIC_WRITE, CreateDisposition.FILE_OPEN, out var file);
-            if (status == NTStatus.STATUS_ACCESS_DENIED) status = Open(from, renames, CreateDisposition.FILE_OPEN, out file);
+            if (status is NTStatus.STATUS_ACCESS_DENIED or NTStatus.STATUS_SHARING_VIOLATION) status = Open(from, renames, CreateDisposition.FILE_OPEN, out file);
             using (file)
             {
                 if (file is null) return status;
