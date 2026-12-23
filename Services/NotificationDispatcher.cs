@@ -44,13 +44,14 @@ public sealed class NotificationDispatcher(
         {
             var job = store.FindJob(delivery.TransferJobId);
             if (job is null) { UpdateDelivery(delivery.Id, new(false, "Job wurde nicht gefunden.")); continue; }
-            // It could not be sent at once, and meanwhile the run goes on.
-            if (delivery.Event == Failed && job.State != TransferJobLogic.Failed || delivery.Event == Waiting && job.State != TransferJobLogic.Waiting)
+            var wait = delivery.Event == Waiting && job.State == TransferJobLogic.Waiting ? DescribeWait(job) : null;
+            // It could not be sent at once, and meanwhile the run goes on, or will do so when it is its turn.
+            if (delivery.Event == Failed && job.State != TransferJobLogic.Failed || delivery.Event == Waiting && wait is null)
             {
                 store.Update(data => data.NotificationDeliveries.RemoveAll(item => item.Id == delivery.Id));
                 continue;
             }
-            if (delivery.Event == Waiting) (job.State, job.Error) = (TransferJobLogic.Failed, DescribeWait(job));
+            if (wait is not null) (job.State, job.Error) = (TransferJobLogic.Failed, wait);
             var result = delivery.Channel == "Webhook"
                 ? await notificationService.SendJobWebhookAsync(settings, job, cancellationToken)
                 : await notificationService.SendJobEmailAsync(settings, job, cancellationToken);
@@ -121,9 +122,10 @@ public sealed class NotificationDispatcher(
         _ => false
     };
 
-    private string DescribeWait(TransferJob job) => store.Query(data => data.Instances.FirstOrDefault(item => (item.Id == job.SourceInstanceId || item.Id == job.TargetInstanceId) && commands.IsAway(item))) is { } absent
+    /// <returns>Null when its Secondary is back.</returns>
+    private string? DescribeWait(TransferJob job) => store.Query(data => data.Instances.FirstOrDefault(item => (item.Id == job.SourceInstanceId || item.Id == job.TargetInstanceId) && commands.IsAway(item))) is { } absent
         ? $"{commands.DescribeAway(absent)}. Das Backup geht von selbst weiter, sobald der Standort wieder da ist."
-        : "";
+        : null;
 
     private void UpdateDelivery(long id, NotificationSendResult result)
     {

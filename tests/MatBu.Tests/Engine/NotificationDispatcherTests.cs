@@ -70,13 +70,14 @@ public sealed class NotificationDispatcherTests : IDisposable
         Assert.Empty(await DispatchAsync());
     }
 
-    [Fact]
-    public async Task A_site_that_is_away_for_an_hour_is_reported_once_each_time()
+    /// <summary>Run 5 waits for a site that is out of contact.</summary>
+    private async Task LetWaitAsync(int minutes)
     {
-        var away = DateTimeOffset.UtcNow.AddMinutes(-50);
+        var away = DateTimeOffset.UtcNow.AddMinutes(-minutes);
         _rig.Store.Update(data =>
         {
             data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true, LastSeenDate = away });
+            _rig.Store.SetInstanceToken(data, 2, "secondary-test-token");
             data.TransferJobs.Add(new TransferJob { Id = 5, TaskId = 3, State = "Queued", Phase = JobPhase.WaitingFor("Standort B"), SourceInstanceId = 2, TargetInstanceId = 1, UpdateDate = away });
         });
         _rig.Get<SecondaryCommandService>().AwayAfter = TimeSpan.Zero;
@@ -85,6 +86,12 @@ public sealed class NotificationDispatcherTests : IDisposable
         var settings = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
         settings["activationDate"] = DateTimeOffset.UtcNow.AddDays(-1);
         await File.WriteAllTextAsync(path, settings.ToJsonString());
+    }
+
+    [Fact]
+    public async Task A_site_that_is_away_for_an_hour_is_reported_once_each_time()
+    {
+        await LetWaitAsync(minutes: 50);
 
         Assert.Empty(await DispatchAsync());
         _rig.Store.UpdateJob(5, job => job.UpdateDate = DateTimeOffset.UtcNow.AddMinutes(-61));
@@ -101,12 +108,30 @@ public sealed class NotificationDispatcherTests : IDisposable
         Assert.Empty(await DispatchAsync());
     }
 
+    /// <summary>When the line of the Primary itself was down, no message got out either. The run may have to wait for its turn after that.</summary>
+    [Fact]
+    public async Task What_could_not_be_reported_in_time_is_not_reported_when_the_site_is_back()
+    {
+        await LetWaitAsync(minutes: 61);
+        _webhook.Answer = HttpStatusCode.BadGateway;
+        Assert.Equal(["JobFailed"], await DispatchAsync());
+        _rig.Store.Update(data => data.NotificationDeliveries.Single().NextAttemptDate = DateTimeOffset.UtcNow);
+
+        var commands = _rig.Get<SecondaryCommandService>();
+        commands.AwayAfter = TimeSpan.FromMinutes(1);
+        commands.LeaseNext("secondary-test-token");
+
+        Assert.Empty(await DispatchAsync());
+        Assert.Empty(_rig.Store.Read().NotificationDeliveries);
+    }
+
     public void Dispose() => _rig.Dispose();
 
     private sealed class Webhook : HttpMessageHandler, IHttpClientFactory
     {
         public List<string> Sent { get; } = [];
         public string LastError { get; private set; } = "";
+        public HttpStatusCode Answer { get; set; } = HttpStatusCode.OK;
 
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
@@ -115,7 +140,7 @@ public sealed class NotificationDispatcherTests : IDisposable
             var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)).RootElement;
             Sent.Add(body.GetProperty("eventType").GetString()!);
             LastError = body.GetProperty("job").GetProperty("error").GetString()!;
-            return new HttpResponseMessage(HttpStatusCode.OK);
+            return new HttpResponseMessage(Answer);
         }
     }
 }
