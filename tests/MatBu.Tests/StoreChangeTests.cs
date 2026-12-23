@@ -95,13 +95,15 @@ public sealed class StoreChangeTests : IDisposable
     }
 
     [Fact]
-    public void Trimming_removes_old_entries_but_no_runs_and_nothing_of_a_running_job()
+    public void Trimming_removes_old_entries_but_no_runs_and_nothing_of_a_job_that_runs_or_waits()
     {
         var now = DateTimeOffset.UtcNow;
         _store.Update(data =>
         {
             data.TransferJobs.Add(new TransferJob { Id = 12, TransferId = "done", State = "Completed", CreateDate = now.AddDays(-300) });
             data.JobSteps.Single().CreateDate = now.AddDays(-200);
+            data.TransferJobs.Add(new TransferJob { Id = 13, TransferId = "waits", State = "Queued", CreateDate = now.AddDays(-300) });
+            data.JobSteps.Add(new JobStep { Id = 23, TransferJobId = 13, Sequence = 1, CreateDate = now.AddDays(-200) });
             data.JobSteps.Add(new JobStep { Id = 21, TransferJobId = 12, Sequence = 1, CreateDate = now.AddDays(-200) });
             data.JobSteps.Add(new JobStep { Id = 22, TransferJobId = 12, Sequence = 2, CreateDate = now.AddDays(-100) });
             data.SecondaryCommands.Add(new SecondaryCommand { Id = 1, State = "Completed", UpdateDate = now.AddDays(-8) });
@@ -112,9 +114,9 @@ public sealed class StoreChangeTests : IDisposable
         Assert.Equal((1, 1), _store.TrimHistory(now.AddDays(-180), now.AddDays(-7)));
 
         var data = _store.Read();
-        Assert.Equal([20L, 22L], data.JobSteps.Select(step => step.Id).Order());
+        Assert.Equal([20L, 22L, 23L], data.JobSteps.Select(step => step.Id).Order());
         Assert.Equal([2L, 3L], data.SecondaryCommands.Select(command => command.Id).Order());
-        Assert.Equal(2, data.TransferJobs.Count);
+        Assert.Equal(3, data.TransferJobs.Count);
     }
 
     [Fact]

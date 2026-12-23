@@ -550,7 +550,7 @@ public sealed class PersistentStore
     {
         // SQLite keeps the dates as text in UTC, so they compare like text.
         static string Text(DateTimeOffset date) => date.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-        var steps = db.Database.ExecuteSql($"DELETE FROM JobStep WHERE CreateDate < {Text(stepsBefore)} AND TransferJobId NOT IN (SELECT Id FROM TransferJob WHERE State = 'Running')");
+        var steps = db.Database.ExecuteSql($"DELETE FROM JobStep WHERE CreateDate < {Text(stepsBefore)} AND TransferJobId NOT IN (SELECT Id FROM TransferJob WHERE State IN ('Running', 'Queued'))");
         var commands = db.Database.ExecuteSql($"DELETE FROM SecondaryCommand WHERE UpdateDate < {Text(commandsBefore)} AND State NOT IN ('Queued', 'Running')");
         return (steps, commands);
     });
