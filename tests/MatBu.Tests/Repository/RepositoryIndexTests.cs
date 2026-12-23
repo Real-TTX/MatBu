@@ -121,6 +121,31 @@ public sealed class RepositoryIndexTests
 
     // ---- Damage of the index itself -----------------------------------------------------------------------------------------------
 
+    [Fact]
+    public async Task Who_waits_for_an_index_that_is_closed_meanwhile_is_told_so_and_does_not_wait_for_ever()
+    {
+        FaultyStorage storage = null!;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner));
+        var gone = await fixture.SaveAsync(Files(1));
+        var kept = await fixture.SaveAsync(Files(2));
+        await ManageAsync(fixture, session => session.DeleteSnapshotsAsync([gone.Id], default));
+        fixture.Clock.Advance(TimeSpan.FromDays(20));
+        await using var reader = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Read, SnapshotId = kept.Id }, default);
+        var block = (await reader.GetSnapshotAsync(kept.Id, default))!.Manifest[0].Id;
+        var closing = Task.CompletedTask;
+        storage.BeforeMove = async path =>
+        {
+            if (!path.StartsWith("packs/", StringComparison.Ordinal) || closing != Task.CompletedTask) return;
+            // As the next one who opens the repository does it when somebody has found the index damaged. It gets its turn when this part of the cleanup is done.
+            closing = fixture.Engine.DisposeAsync().AsTask();
+            await Task.Delay(50);
+        };
+        await Assert.ThrowsAsync<RepositorySessionLostException>(() => fixture.MaintainAsync(new MaintenanceRequest { Cleanup = true, CheckPart = 1 }).WaitAsync(TimeSpan.FromSeconds(20)));
+        await closing.WaitAsync(TimeSpan.FromSeconds(20));
+        await Assert.ThrowsAsync<RepositorySessionLostException>(() => reader.ReadAsync([block], default));
+        await Assert.ThrowsAsync<RepositorySessionLostException>(() => fixture.VersionsAsync());
+    }
+
     /// <summary>Random bytes in place of the first page of a table.</summary>
     private static void DamageTable(string path, string table)
     {

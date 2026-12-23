@@ -65,7 +65,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private readonly HashSet<ChunkId> _unreadablePacks = [];
     // Notes that are on their way to the target.
     private readonly HashSet<string> _marksInWork = [];
-    private bool _disposed;
+    private volatile bool _disposed;
     private volatile bool _isIndexLost;
     private (DateTimeOffset At, StorageSpace? Space) _space;
 
@@ -170,11 +170,28 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         try { return await action(); }
         catch (Exception ex) when (RepositoryIndex.IsDamage(ex)) { throw LoseIndex(ex); }
+        // Closed while this was at work: what a closed index answers says nothing to anybody.
+        catch (Exception ex) when (_disposed && ex is not (OperationCanceledException or RepositoryException)) { throw Closed(ex); }
+    }
+
+    private RepositorySessionLostException Closed(Exception? exception = null) =>
+        new(_isIndexLost ? "Der Index des Repositorys ist beschädigt und wird jetzt neu aufgebaut. Bitte noch einmal versuchen." : "MatBu wird beendet.", exception);
+
+    /// <summary>
+    /// Waits for <c>_exclusive</c>. An engine whose index is lost is closed while others still work with it; whoever waits here then, for example between two parts of the
+    /// cleanup, must not wait for ever.
+    /// </summary>
+    private async Task EnterAsync(CancellationToken cancellationToken)
+    {
+        await _exclusive.WaitAsync(cancellationToken);
+        if (!_disposed) return;
+        _exclusive.Release();
+        throw Closed();
     }
 
     private RepositorySessionLostException LoseIndex(Exception exception)
     {
-        var lost = new RepositorySessionLostException("Der Index des Repositorys ist beschädigt und wird jetzt neu aufgebaut. Bitte noch einmal versuchen.", exception);
+        RepositorySessionLostException lost;
         lock (_gate)
         {
             if (!_isIndexLost)
@@ -184,6 +201,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                 try { RepositoryIndex.MarkDamaged(IndexPathOf(_options)); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.LogWarning(ex, "The damaged index of repository {Repository} could not be marked", Location); }
             }
+            lost = Closed(exception);
             foreach (var session in _sessions) session.Fail(lost);
         }
         return lost;
@@ -566,7 +584,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         snapshot = snapshot with { RunId = session.Request.RunId };
         if (!session.Request.IsCopy) snapshot = snapshot with { Id = "", Imported = false };
         await FlushAsync(session, cancellationToken);
-        await _exclusive.WaitAsync(cancellationToken);
+        await EnterAsync(cancellationToken);
         try
         {
             if (_index.FindSnapshotOfRun(snapshot.Group, snapshot.RunId) is { } completed)
@@ -748,7 +766,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         }
         if (!request.Quick)
         {
-            await _exclusive.WaitAsync(cancellationToken);
+            await EnterAsync(cancellationToken);
             try { await ReconcileIfOldAsync(cancellationToken); }
             finally { _exclusive.Release(); }
         }
@@ -947,6 +965,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         _dataLock.Dispose();
         if (withStorage) _storage.Dispose();
         _closing.Dispose();
+        _exclusive.Release();
     }
 
     private const string ReadMe = """

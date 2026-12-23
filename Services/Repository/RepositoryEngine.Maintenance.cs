@@ -22,7 +22,7 @@ public sealed partial class RepositoryEngine
         int removed = 0, rewritten = 0, checkedPacks = 0, damaged = 0;
         long freed = 0;
 
-        await _exclusive.WaitAsync(cancellationToken);
+        await EnterAsync(cancellationToken);
         try
         {
             if (!_options.ReadOnly) await EnsureOwnerAsync(cancellationToken);
@@ -54,7 +54,7 @@ public sealed partial class RepositoryEngine
             await CheckSnapshotFilesAsync(cancellationToken);
         }
         // Also when nothing new was found: a restore may have met the damage before, or a later backup may have brought back what a damaged version was missing.
-        await _exclusive.WaitAsync(cancellationToken);
+        await EnterAsync(cancellationToken);
         try { await RefreshSnapshotStatesAsync(cancellationToken); }
         finally { _exclusive.Release(); }
 
@@ -119,7 +119,7 @@ public sealed partial class RepositoryEngine
     private async Task<int> DeleteByHandAsync(IReadOnlyList<string> snapshotIds, CancellationToken cancellationToken)
     {
         if (_options.ReadOnly) throw new RepositoryException("Das Repository ist nur zum Lesen geöffnet.");
-        await _exclusive.WaitAsync(cancellationToken);
+        await EnterAsync(cancellationToken);
         try
         {
             await EnsureOwnerAsync(cancellationToken);
@@ -283,7 +283,7 @@ public sealed partial class RepositoryEngine
         if (!now && _index.GetMetaTime("last-compact") is { } last && Now - last < TimeSpan.FromDays(CompactAfterDays)) return (0, 0);
         var count = 0;
         long freed = 0;
-        await _exclusive.WaitAsync(cancellationToken);
+        await EnterAsync(cancellationToken);
         try
         {
             if (now && HasOpenBackup()) return (0, 0);
@@ -494,7 +494,7 @@ public sealed partial class RepositoryEngine
             if (CopyOf(item.Info.Id) is not { } copy) continue;
             try { if (await ReadTargetFileAsync(() => _storage.HashAsync("snapshots/" + item.FileName, cancellationToken), isKnownAsDamaged: false, cancellationToken) is { } found && found.Hash == ChunkId.Of(copy)) continue; }
             catch (InvalidDataException) { }
-            await _exclusive.WaitAsync(cancellationToken);
+            await EnterAsync(cancellationToken);
             try
             {
                 // Deleted meanwhile.
