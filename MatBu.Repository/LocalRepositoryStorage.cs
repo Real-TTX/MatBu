@@ -157,18 +157,7 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
         return Task.CompletedTask;
     }
 
-    public Task<StorageSpace?> GetSpaceAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            // The mount the folder really lies on: DriveInfo of the path itself, not of its root ("/" for everything on Linux).
-            var existing = _root;
-            while (!Directory.Exists(existing) && Path.GetDirectoryName(existing) is { } parent) existing = parent;
-            var drive = new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(existing)! : existing);
-            return Task.FromResult<StorageSpace?>(new StorageSpace(drive.AvailableFreeSpace, drive.TotalSize));
-        }
-        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException) { return Task.FromResult<StorageSpace?>(null); }
-    }
+    public Task<StorageSpace?> GetSpaceAsync(CancellationToken cancellationToken) => Task.FromResult(FolderSpace.Of(_root));
 
     // A mounted share that hangs or comes back answers with these; a full disk, a missing right or a read-only file system stays as it is.
     public bool IsTransient(Exception exception)
