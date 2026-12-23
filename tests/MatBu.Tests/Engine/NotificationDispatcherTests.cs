@@ -95,7 +95,7 @@ public sealed class NotificationDispatcherTests : IDisposable
 
         Assert.Empty(await DispatchAsync());
         _rig.Store.UpdateJob(5, job => job.UpdateDate = DateTimeOffset.UtcNow.AddMinutes(-61));
-        Assert.Equal(["JobFailed"], await DispatchAsync());
+        Assert.Equal(["JobWaiting"], await DispatchAsync());
         Assert.Contains("Standort B ist seit", _webhook.LastError);
         Assert.Contains("nicht erreichbar", _webhook.LastError);
         Assert.Contains("geht von selbst weiter", _webhook.LastError);
@@ -104,7 +104,7 @@ public sealed class NotificationDispatcherTests : IDisposable
 
         // It was back in between, and is away again since then.
         _rig.Store.Update(data => data.NotificationDeliveries.Single().CreateDate = DateTimeOffset.UtcNow.AddHours(-5));
-        Assert.Equal(["JobFailed"], await DispatchAsync());
+        Assert.Equal(["JobWaiting"], await DispatchAsync());
         Assert.Empty(await DispatchAsync());
     }
 
@@ -114,7 +114,7 @@ public sealed class NotificationDispatcherTests : IDisposable
     {
         await LetWaitAsync(minutes: 61);
         _webhook.Answer = HttpStatusCode.BadGateway;
-        Assert.Equal(["JobFailed"], await DispatchAsync());
+        Assert.Equal(["JobWaiting"], await DispatchAsync());
         _rig.Store.Update(data => data.NotificationDeliveries.Single().NextAttemptDate = DateTimeOffset.UtcNow);
 
         var commands = _rig.Get<SecondaryCommandService>();

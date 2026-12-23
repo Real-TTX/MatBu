@@ -178,9 +178,14 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, Ma
 
     public Task<NotificationSendResult> SendJobEmailAsync(NotificationSettings settings, TransferJob job, CancellationToken cancellationToken)
     {
-        var successful = job.State == "Completed";
-        var subject = $"MatBu · {(successful ? "Erfolgreich" : "Fehlgeschlagen")} · {job.TaskName}";
-        var body = $"Job #{job.Id}: {job.TaskName}\nStatus: {job.State}\nRoute: {job.SourceInstanceName} / {job.SourceObjectName} → {job.TargetInstanceName} / {job.TargetObjectName}\n{RunFormat.Pipeline(job)}\n{(job.WarningCount > 0 ? $"{RunFormat.Warnings(job)}, siehe Ablaufprotokoll\n" : "")}Ziel: {job.ResolvedDestination}\nFehler: {job.Error}\nZeitpunkt: {job.UpdateDate:O}";
+        var (result, state, about) = job.State switch
+        {
+            TransferJobLogic.Completed => ("Erfolgreich", job.State, "Fehler"),
+            TransferJobLogic.Waiting => ("Standort nicht erreichbar", "Wartet", "Hinweis"),
+            _ => ("Fehlgeschlagen", job.State, "Fehler")
+        };
+        var subject = $"MatBu · {result} · {job.TaskName}";
+        var body = $"Job #{job.Id}: {job.TaskName}\nStatus: {state}\nRoute: {job.SourceInstanceName} / {job.SourceObjectName} → {job.TargetInstanceName} / {job.TargetObjectName}\n{RunFormat.Pipeline(job)}\n{(job.WarningCount > 0 ? $"{RunFormat.Warnings(job)}, siehe Ablaufprotokoll\n" : "")}Ziel: {job.ResolvedDestination}\n{about}: {job.Error}\nZeitpunkt: {job.UpdateDate:O}";
         return SendEmailAsync(settings, subject, body, cancellationToken);
     }
 
@@ -222,7 +227,7 @@ public sealed class NotificationService(IHttpClientFactory httpClientFactory, Ma
     private static object BuildPayload(TransferJob job) => new
     {
         source = "MatBu",
-        eventType = job.State == "Completed" ? "JobSucceeded" : "JobFailed",
+        eventType = job.State switch { TransferJobLogic.Completed => "JobSucceeded", TransferJobLogic.Waiting => "JobWaiting", _ => "JobFailed" },
         job = new { job.Id, job.TaskId, job.TaskName, job.State, job.Attempt, job.BytesTransferred, job.TotalBytes, job.SourceBytes, job.StoredBytes, job.WarningCount, job.Error },
         route = new { sourceInstance = job.SourceInstanceName, sourceObject = job.SourceObjectName, targetInstance = job.TargetInstanceName, targetObject = job.TargetObjectName, destination = job.ResolvedDestination },
         timestamp = job.UpdateDate

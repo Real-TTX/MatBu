@@ -51,7 +51,7 @@ public sealed class NotificationDispatcher(
                 store.Update(data => data.NotificationDeliveries.RemoveAll(item => item.Id == delivery.Id));
                 continue;
             }
-            if (wait is not null) (job.State, job.Error) = (TransferJobLogic.Failed, wait);
+            if (wait is not null) job.Error = wait;
             var result = delivery.Channel == "Webhook"
                 ? await notificationService.SendJobWebhookAsync(settings, job, cancellationToken)
                 : await notificationService.SendJobEmailAsync(settings, job, cancellationToken);
