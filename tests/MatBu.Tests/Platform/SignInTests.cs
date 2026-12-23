@@ -256,7 +256,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
         cookies.Add(new Uri("http://localhost"), new Cookie("matbu_session", Uri.UnescapeDataString(token)));
         var browser = site.Browser(cookies);
 
-        var home = await browser.GetAsync("/");
+        var home = await browser.GetAsync("/Computers");
         Assert.Equal(HttpStatusCode.OK, home.StatusCode);
         var html = await home.Content.ReadAsStringAsync();
 

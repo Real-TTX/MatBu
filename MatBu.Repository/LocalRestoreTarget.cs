@@ -70,7 +70,7 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
     /// <summary>The place of an entry, after every folder above it was looked at and created where it was missing.</summary>
     private string Prepare(ManifestEntry entry)
     {
-        RestoreContent.EnsureSafe(entry.Path, forWindows: !_isLinux);
+        RestoreContent.EnsureSafe(entry.Path, forWindows: OperatingSystem.IsWindows());
         lock (_gate)
         {
             if (!_isStarted) Directory.CreateDirectory(_root);
@@ -427,6 +427,12 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             if (isFolder) Directory.SetLastWriteTimeUtc(path, time);
             else File.SetLastWriteTimeUtc(path, time);
         }, TimeNote);
+        if (!OperatingSystem.IsWindows())
+        {
+            // A Mac: never with the rights of an owner who may be somebody else here.
+            if (entry is { Mode: { } mode, Type: EntryType.File or EntryType.Folder }) TryDetail(() => SetRights(path, (UnixFileMode)(mode & 0xFFF & ~SetIdBits)), RightsNote);
+            return;
+        }
         if (entry.Attributes is not { } wanted) return;
         TryDetail(() =>
         {
@@ -435,6 +441,9 @@ public sealed class LocalRestoreTarget(string root) : IRestoreTarget, IRestoreTa
             if (next != (present & ~FileAttributes.Normal)) File.SetAttributes(path, next == 0 ? FileAttributes.Normal : next);
         }, RightsNote);
     }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static void SetRights(string path, UnixFileMode mode) => File.SetUnixFileMode(path, mode);
 
     /// <summary>In this order, because Linux drops capabilities and set-user-id bits when the owner changes, and rewrites the access list when the rights change.</summary>
     private void ApplyLinuxDetails(string path, ManifestEntry entry)

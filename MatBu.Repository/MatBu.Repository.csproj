@@ -14,6 +14,7 @@
     <Using Include="Microsoft.Extensions.Logging" />
     <InternalsVisibleTo Include="MatBu" />
     <InternalsVisibleTo Include="MatBu.Tests" />
+    <InternalsVisibleTo Include="MatBuDesktop.Core" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.10" />

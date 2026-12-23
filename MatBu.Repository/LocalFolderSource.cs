@@ -227,7 +227,9 @@ public sealed class LocalFolderSource(string root, IReadOnlyList<string> selecti
             Size = target is null && item is FileInfo file ? file.Length : 0,
             Modified = FileTimes.From(item.LastWriteTimeUtc),
             // Windows has two kinds of links, for files and for folders: the attribute tells which one it was.
-            Attributes = (int)(attributes & (target is null ? SavedAttributes : SavedAttributes | FileAttributes.Directory)),
+            Attributes = OperatingSystem.IsWindows() ? (int)(attributes & (target is null ? SavedAttributes : SavedAttributes | FileAttributes.Directory)) : null,
+            // Without them a program that comes back does not start any more. Those of a link would be those of the file behind it.
+            Mode = OperatingSystem.IsWindows() || target is not null ? null : (int)item.UnixFileMode,
             Link = target
         };
         if (!isScan || entry.Type != EntryType.Folder) return new SourceEntry(entry);

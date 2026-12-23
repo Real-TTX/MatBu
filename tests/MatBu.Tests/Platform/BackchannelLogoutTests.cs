@@ -23,15 +23,15 @@ public sealed partial class BackchannelLogoutTests(IdentityFactory site) : IClas
         var ended = await SignInAsync("sub-bc-1", "sid-bc-1a");
         var other = await SignInAsync("sub-bc-1", "sid-bc-1b");
         Assert.Single(Store().Read().UserSessions, s => s.SessionId == "sid-bc-1a");
-        Assert.Equal(HttpStatusCode.OK, (await ended.GetAsync("/")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await ended.GetAsync("/Computers")).StatusCode);
 
         var response = await PostAsync(Token("sub-bc-1", "sid-bc-1a"));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
-        Assert.Equal(HttpStatusCode.Redirect, (await ended.GetAsync("/")).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await ended.GetAsync("/Computers")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await ended.GetAsync("/api/summary")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("/")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("/Computers")).StatusCode);
     }
 
     [Fact]
@@ -44,9 +44,9 @@ public sealed partial class BackchannelLogoutTests(IdentityFactory site) : IClas
         var response = await PostAsync(Token("sub-bc-2", sessionId: null));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(HttpStatusCode.Redirect, (await first.GetAsync("/")).StatusCode);
-        Assert.Equal(HttpStatusCode.Redirect, (await second.GetAsync("/")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await stranger.GetAsync("/")).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await first.GetAsync("/Computers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await second.GetAsync("/Computers")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await stranger.GetAsync("/Computers")).StatusCode);
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed partial class BackchannelLogoutTests(IdentityFactory site) : IClas
         var forger = new SigningCredentials(new RsaSecurityKey(System.Security.Cryptography.RSA.Create(2048)) { KeyId = "test-key" }, SecurityAlgorithms.RsaSha256);
 
         Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(Token("sub-bc-4", "sid-bc-4", forger))).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/Computers")).StatusCode);
     }
 
     [Fact]

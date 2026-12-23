@@ -27,6 +27,9 @@ public abstract class FolderTreeSource(IReadOnlyList<string> selection, Snapshot
     /// <summary>Always with the real selection: what is not in it does not count as gone.</summary>
     public SnapshotSourceInfo Info { get; } = info with { Selection = selection };
 
+    /// <summary>What is left out besides, by its path; a folder with everything in it, without looking into it.</summary>
+    public Func<string, bool>? IsExcluded { get; init; }
+
     /// <summary>Checks that the source is there; otherwise a <see cref="SnapshotSourceException"/>.</summary>
     protected abstract Task ConnectAsync(CancellationToken cancellationToken);
 
@@ -74,6 +77,7 @@ public abstract class FolderTreeSource(IReadOnlyList<string> selection, Snapshot
                 var (name, item) = listing[index];
                 // Two names that are not valid text can look the same here; one of them carries the warning for both.
                 if (index > 0 && listing[index - 1].Name == name) continue;
+                if (IsExcluded?.Invoke(Join(folder, name)) == true) continue;
                 item ??= await DescribeAsync(folder, name, cancellationToken);
                 if (item is null) continue;
                 var path = item.Entry.Path;
