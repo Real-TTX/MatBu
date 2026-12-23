@@ -31,10 +31,18 @@ public static class RepositoryApi
     // ---- A Secondary uses a repository --------------------------------------------------------------------------------------------
 
     private static Task DescribeAsync(HttpContext context, string sessionId, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime) =>
-        WithSessionAsync(context, sessionId, registry, store, lifetime, (session, guard) => WriteAsync(context, isError: false, RepositoryJson.ToBytes(session.Info), guard));
+        Authenticate(context, store) is { } instance ? DescribeForAsync(context, instance.Id, sessionId, registry, lifetime) : Task.CompletedTask;
+
+    /// <param name="key">To whom the session has to belong: the id of a Secondary, or the key of a computer (<see cref="Services.Desktop.DesktopRules.SessionKeyOf"/>).</param>
+    internal static Task DescribeForAsync(HttpContext context, long key, string sessionId, RepositorySessionRegistry registry, IHostApplicationLifetime lifetime) =>
+        WithSessionAsync(context, key, sessionId, registry, lifetime, (session, guard) => WriteAsync(context, isError: false, RepositoryJson.ToBytes(session.Info), guard));
 
     private static Task InvokeAsync(HttpContext context, string sessionId, string operation, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime) =>
-        WithSessionAsync(context, sessionId, registry, store, lifetime, async (session, guard) =>
+        Authenticate(context, store) is { } instance ? InvokeForAsync(context, instance.Id, sessionId, operation, registry, lifetime) : Task.CompletedTask;
+
+    /// <inheritdoc cref="DescribeForAsync(HttpContext, long, string, RepositorySessionRegistry, IHostApplicationLifetime)"/>
+    internal static Task InvokeForAsync(HttpContext context, long key, string sessionId, string operation, RepositorySessionRegistry registry, IHostApplicationLifetime lifetime) =>
+        WithSessionAsync(context, key, sessionId, registry, lifetime, async (session, guard) =>
         {
             if (!Guid.TryParse(context.Request.Headers[RepositoryHeaders.Request].FirstOrDefault(), out var requestId))
             {
@@ -73,15 +81,14 @@ public static class RepositoryApi
             }
         });
 
-    private static async Task WithSessionAsync(HttpContext context, string sessionId, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime, Func<RegisteredSession, StallGuard, Task> action)
+    private static async Task WithSessionAsync(HttpContext context, long key, string sessionId, RepositorySessionRegistry registry, IHostApplicationLifetime lifetime, Func<RegisteredSession, StallGuard, Task> action)
     {
-        if (Authenticate(context, store) is not { } instance) return;
         if (registry.Find(sessionId) is not { } session)
         {
             Refuse(context, StatusCodes.Status404NotFound, RepositoryHeaders.Lost);
             return;
         }
-        if (session.InstanceId != instance.Id)
+        if (session.InstanceId != key)
         {
             Refuse(context, StatusCodes.Status403Forbidden, RepositoryHeaders.Error);
             return;
@@ -227,7 +234,7 @@ public static class RepositoryApi
         }
     }
 
-    private static void Refuse(HttpContext context, int statusCode, string state)
+    internal static void Refuse(HttpContext context, int statusCode, string state)
     {
         context.Response.StatusCode = statusCode;
         context.Response.Headers[RepositoryHeaders.Status] = state;

@@ -1204,7 +1204,7 @@ public sealed partial class BackupTaskExecutor(
         var waiting = store.FindJobs("Queued");
         if (waiting.Count == 0) return waiting;
         var tasks = store.Query(data => data.Tasks.Select(task => task.Id).ToHashSet());
-        return [.. waiting.Where(job => job.CancelRequested || !tasks.Contains(job.TaskId))];
+        return [.. waiting.Where(job => job.OwnerUserId == 0).Where(job => job.CancelRequested || !tasks.Contains(job.TaskId))];
     }
 
     private string CachePathOf(TransferJob job) => Path.Combine(archiveService.CacheDirectory, $"task-{job.TaskId}-{job.TransferId}.archive");

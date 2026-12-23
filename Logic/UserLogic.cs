@@ -118,9 +118,15 @@ public static class UserLogic
             throw new BizException("Der letzte Administrator kann nicht gelöscht werden.");
         }
 
+        if (data.DesktopDevices.Any(item => item.UserId == id))
+        {
+            throw new BizException("Diese Person hat noch Computer mit Sicherungen. Bitte zuerst die Computer löschen.");
+        }
+
         biz.Store.Update(current =>
         {
             current.Users.RemoveAll(item => item.Id == id);
+            current.DesktopProfiles.RemoveAll(item => item.UserId == id);
             current.UserSessions.RemoveAll(session => session.UserId == id);
         });
     }

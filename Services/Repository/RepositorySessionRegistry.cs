@@ -50,6 +50,10 @@ public sealed class RepositorySessionRegistry : IAsyncDisposable, IDisposable
         if (_sessions.TryRemove(sessionId, out var session)) await session.CloseAsync();
     }
 
+    /// <summary>Closes all sessions of one Secondary or computer, or only those for one <paramref name="purpose"/>.</summary>
+    public Task ReleaseAllAsync(long instanceId, SessionPurpose? purpose = null) =>
+        Task.WhenAll(_sessions.Values.Where(session => session.InstanceId == instanceId && (purpose is null || session.Purpose == purpose)).Select(session => ReleaseAsync(session.Id)));
+
     internal RegisteredSession? Find(string sessionId) => _sessions.GetValueOrDefault(sessionId);
 
     internal static string NewId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
@@ -119,6 +123,7 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
 
     public string Id => id;
     public long InstanceId => instanceId;
+    public SessionPurpose Purpose => purpose;
     public SessionInfo Info => info;
     /// <summary>How long nobody has asked for anything, not even for the answer of an operation that is still running.</summary>
     public TimeSpan IdleTime { get { lock (_gate) return _requests > 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(_lastUse); } }

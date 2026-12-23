@@ -156,12 +156,12 @@ public sealed class DockerVolumeBackupWorker(
     /// <param name="running">The jobs that really are running; null at the start, when there are none.</param>
     internal void RecoverInterruptedJobs(IReadOnlyCollection<long>? running = null)
     {
-        bool IsLost(BackupTask task) => task.State == "Läuft" && running?.Contains(task.Id) != true;
+        bool IsLost(BackupTask task) => task.State == "Läuft" && task.OwnerUserId == 0 && running?.Contains(task.Id) != true;
         if (running is not null && !store.Query(data => data.Tasks.Any(IsLost))) return;
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            foreach (var job in data.TransferJobs.Where(job => job.State == "Running" && (running is null || data.Tasks.Any(task => task.Id == job.TaskId && IsLost(task)))))
+            foreach (var job in data.TransferJobs.Where(job => job.State == "Running" && job.OwnerUserId == 0 && (running is null || data.Tasks.Any(task => task.Id == job.TaskId && IsLost(task)))))
             {
                 var task = data.Tasks.FirstOrDefault(task => task.Id == job.TaskId);
 

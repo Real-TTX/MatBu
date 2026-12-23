@@ -6,6 +6,7 @@ using MatBu.Logic;
 using MatBu.Models;
 using MatBu.Platform;
 using MatBu.Services;
+using MatBu.Services.Desktop;
 using MatBu.Services.ProxmoxReceiver;
 using MatBu.Services.Repository;
 using MatBu.Services.TimeMachine;
@@ -65,6 +66,9 @@ builder.Services.AddRateLimiter(options =>
             QueueLimit = 0,
             AutoReplenishment = true
         }));
+    options.AddPolicy(DesktopApi.StartRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true }));
 });
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
@@ -97,6 +101,9 @@ builder.Services.AddSingleton<RestoreExecutionService>();
 builder.Services.AddRepositories(dataPath);
 builder.Services.AddHostedService(provider => provider.GetRequiredService<RepositoryCare>());
 builder.Services.AddHostedService<SecondaryRepositoryWorker>();
+builder.Services.AddSingleton(_ => new DesktopPairing());
+builder.Services.AddSingleton<DesktopRuns>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<DesktopRuns>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<ProxmoxReceiverHost>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<ProxmoxAccessWorker>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<TimeMachineHost>());
@@ -178,6 +185,8 @@ app.Use(async (context, next) =>
     }
 
     if (context.Request.Path.StartsWithSegments("/api") &&
+        // A computer has a token of its own, which its endpoints check themselves.
+        !context.Request.Path.StartsWithSegments(DesktopApi.Path) &&
         !context.Request.Path.StartsWithSegments("/api/auth/login") &&
         !context.Request.Path.StartsWithSegments("/api/auth/me") &&
         !context.Request.Path.StartsWithSegments("/api/auth/logout"))
@@ -207,6 +216,7 @@ app.Use(async (context, next) =>
 app.MapMonitoringApi();
 app.MapGatewayApi();
 app.MapRepositoryApi();
+app.MapDesktopApi();
 app.MapTaskApi();
 app.MapTransferJobApi();
 app.MapObjectApi();

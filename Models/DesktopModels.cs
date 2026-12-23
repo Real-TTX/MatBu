@@ -16,6 +16,8 @@ public sealed class DesktopProfile : AuditedEntity
     public long TargetId { get; set; }
     /// <summary>For all computers of the person together; 0 = no limit.</summary>
     public long LimitBytes { get; set; }
+    /// <summary>What the versions of this person occupied when it was last looked up.</summary>
+    public long UsedBytes { get; set; }
     public string Retention { get; set; } = "30 Tage";
     public int KeepAtLeast { get; set; } = 3;
     public long CopyTargetId { get; set; }

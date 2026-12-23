@@ -299,6 +299,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
                 ? [$"{status.DamagedSnapshots} Version(en) sind beschädigt. Der nächste Lauf der betroffenen Jobs liest alles neu und ergänzt, was in der Quelle noch da ist.", .. messages]
                 : messages);
             if (result is not null) record.LastCareDate = now;
+            foreach (var profile in data.DesktopProfiles.Where(item => item.TargetId == target.Id && item.UserId > 0)) profile.UsedBytes = status.OwnerBytes?.GetValueOrDefault(profile.Token) ?? profile.UsedBytes;
             record.UpdateDate = now;
 
             // One that counts as deleted and is there all the same can only be deleted where it is shown. Not one that somebody deletes at this moment.
