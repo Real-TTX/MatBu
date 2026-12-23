@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using MatBu.Api;
 using MatBu.Data;
 using MatBu.Models;
@@ -122,6 +123,23 @@ public sealed class RepositoryRelayTests : IAsyncLifetime
         // The same id for something else, and a request without one.
         Assert.IsType<InvalidDataException>(RepositoryWire.DecodeError((await SendAsync(client, session, "flush", id, [])).Body));
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync($"sessions/{session}/flush", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_line_that_dies_within_a_block_ends_the_request_without_an_error_of_the_web_server()
+    {
+        await RestartAsync(Fast with { StallTimeout = TimeSpan.FromMilliseconds(300) });
+        var session = await RegisterAsync(SessionPurpose.Backup);
+        using var line = new TcpClient();
+        await line.ConnectAsync(IPAddress.Loopback, _primary.Port);
+        var stream = line.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"POST /api/secondary/repository/v1/sessions/{session}/put HTTP/1.1\r\nHost: primary\r\n{RepositoryHeaders.Token}: {TokenA}\r\n{RepositoryHeaders.Request}: {Guid.NewGuid()}\r\nContent-Length: 1000\r\n\r\nabc"));
+
+        // Closed, because nothing can follow the rest of the block on this connection.
+        var answer = new byte[4096];
+        try { while (await stream.ReadAsync(answer).AsTask().WaitAsync(TimeSpan.FromSeconds(20)) > 0) { } }
+        catch (IOException) { }
+        Assert.DoesNotContain(_log.Lines, text => text.StartsWith("Error", StringComparison.Ordinal));
     }
 
     [Fact]
