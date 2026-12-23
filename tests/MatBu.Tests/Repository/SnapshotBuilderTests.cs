@@ -743,6 +743,61 @@ public class SnapshotBuilderTests
         Assert.Equal(31, session.PutChunks);
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(3600, 4)]
+    public async Task OnASlowLineLargeBlocksGoOneAfterTheOther(int secondsOnTheWay, int most)
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        await using var session = new TestSession(await fixture.Repository.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "r" }, CancellationToken.None)) { IsRemote = true };
+        int running = 0, peak = 0;
+        var isFull = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.BeforePut = async number =>
+        {
+            // The first one goes alone in any case.
+            if (number == 1) Assert.Equal(0, running);
+            var now = Interlocked.Increment(ref running);
+            lock (isFull) peak = Math.Max(peak, now);
+            if (now == most) isFull.TrySetResult();
+            if (number > 1) await isFull.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Interlocked.Decrement(ref running);
+        };
+        await using (var pipeline = new ChunkPipeline(session, 100_000_000, 4, CancellationToken.None) { Line = new LineLoad(isRemote: true, TimeSpan.FromSeconds(secondsOnTheWay)) })
+        {
+            for (var index = 0; index < 12; index++) await pipeline.AddAsync(RepositoryFixture.Random(FastCdc.Maximum, index), ChunkKind.Data);
+            await pipeline.DrainAsync();
+        }
+        Assert.Equal((most, 12), (peak, session.PutChunks));
+    }
+
+    [Fact]
+    public async Task WhatHasArrivedIsReportedWhileTheRunOnlyWaitsForTheLine()
+    {
+        await using var fixture = await BackupFixture.CreateAsync();
+        fixture.Limits = fixture.Limits with { Senders = 1 };
+        const int size = 12_000_000;
+        long begun = 0, reported = 0;
+        long sent = 0;
+        var changed = new SemaphoreSlim(0);
+        await fixture.BackupAsync(new MemorySource().Add("noise.bin", size, () => new NoiseStream(size, 8)), setUp: session =>
+        {
+            (session.IsRemote, session.PreferredPutLength) = (true, 1024 * 1024);
+            // Each put goes on only when the one before it was reported, although nothing is left to read.
+            session.BeforePut = async number =>
+            {
+                while (Interlocked.Read(ref reported) < Interlocked.Read(ref begun)) Assert.True(await changed.WaitAsync(TimeSpan.FromSeconds(30)), $"put {number}");
+                Interlocked.Increment(ref begun);
+            };
+        }, progress: new DirectProgress<SnapshotProgress>(value =>
+        {
+            if (value.SentBytes <= sent) return;
+            sent = value.SentBytes;
+            Interlocked.Exchange(ref reported, Interlocked.Read(ref begun));
+            changed.Release();
+        }));
+        Assert.InRange(fixture.LastSession.Puts, 6, 20);
+    }
+
     [Fact]
     public async Task ARunOfAFailingRepositoryEndsWithItsError()
     {

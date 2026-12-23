@@ -141,6 +141,7 @@ internal sealed class TestSession(IRepositorySession inner) : IRepositorySession
     public List<ChunkId> Read { get; } = [];
     public int Reads => _reads;
     public bool IsRemote { get; set; }
+    public int PreferredPutLength { get; set; } = int.MaxValue;
     /// <summary>The way of the answer.</summary>
     public Func<Task>? DuringRead { get; set; }
     /// <summary>Called with the number of the call, before anything is handed on.</summary>

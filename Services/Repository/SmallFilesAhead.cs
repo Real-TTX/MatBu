@@ -79,7 +79,7 @@ internal sealed class SmallFilesAhead(RepositoryReader reader, long smallFile, C
             Interlocked.Increment(ref _groups);
             Interlocked.Add(ref _ahead, files);
         }
-        var ahead = group is null ? reader : reader.FetchAhead(ids, stop);
+        var ahead = group is null ? reader : reader.FetchAhead(ids, bytes, stop);
         foreach (var entry in entries) next.Enqueue(IsFetched(entry) ? (entry, ahead, group) : (entry, reader, null));
         return !isEnd;
     }

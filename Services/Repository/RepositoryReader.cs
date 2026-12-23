@@ -19,6 +19,7 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
 
     /// <summary>Blocks that were fetched before anyone asked for them, or null when that did not work.</summary>
     private Task<Dictionary<ChunkId, StoredChunk>?>? Fetched { get; init; }
+    private LineLoad Line { get; init; } = new(session.IsRemote);
 
     public bool IsRemote => session.IsRemote;
 
@@ -91,14 +92,14 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
                     }
                     // A list of blocks is lost: what stands before it is still wanted.
                     catch (Exception ex) when (ex is RepositoryDamagedException or InvalidDataException) { (error, isEnd) = (ExceptionDispatchInfo.Capture(ex), true); }
-                    if (items.Count > 0) requests.Enqueue((items, FetchAsync([.. items.Select(item => chunkOf(item).Id)], stop.Token)));
+                    if (items.Count > 0) requests.Enqueue((items, FetchAsync([.. items.Select(item => chunkOf(item).Id)], bytes, stop.Token)));
                 }
                 if (!requests.TryPeek(out var request)) break;
                 var answer = await request.Answer;
                 for (var index = 0; index < request.Items.Count; index++)
                 {
                     var item = request.Items[index];
-                    yield return (item, answer is null ? await FetchOneAsync(chunkOf(item).Id, stop.Token) : answer[index]);
+                    yield return (item, answer is null ? await FetchOneAsync(chunkOf(item), stop.Token) : answer[index]);
                 }
                 requests.Dequeue();
             }
@@ -108,7 +109,7 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
     }
 
     /// <summary>These blocks in their order; null when one of them is missing, which spoils the answer for all.</summary>
-    private async Task<IReadOnlyList<StoredChunk>?> FetchAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<StoredChunk>?> FetchAsync(IReadOnlyList<ChunkId> ids, long bytes, CancellationToken cancellationToken)
     {
         if (Fetched is not null && await Fetched.WaitAsync(cancellationToken) is { } fetched && ids.All(fetched.ContainsKey)) return [.. ids.Select(id => fetched[id])];
         var chunks = new List<StoredChunk>(ids.Count);
@@ -116,7 +117,7 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
         {
             while (chunks.Count < ids.Count)
             {
-                var answer = await session.ReadAsync([.. ids.Skip(chunks.Count)], cancellationToken);
+                var answer = await Line.RunAsync(bytes, () => session.ReadAsync([.. ids.Skip(chunks.Count)], cancellationToken), cancellationToken);
                 if (answer.Count == 0) throw new RepositoryException("Das Repository hat keinen Block geliefert.");
                 foreach (var chunk in answer)
                 {
@@ -129,16 +130,16 @@ public sealed class RepositoryReader(IRepositorySession session, MetadataCache? 
         return chunks;
     }
 
-    private async Task<StoredChunk?> FetchOneAsync(ChunkId id, CancellationToken cancellationToken) => await FetchAsync([id], cancellationToken) is [var chunk] ? chunk : null;
+    private async Task<StoredChunk?> FetchOneAsync(ChunkRef block, CancellationToken cancellationToken) => await FetchAsync([block.Id], block.Length, cancellationToken) is [var chunk] ? chunk : null;
 
     /// <summary>A reader for files with these blocks, which are fetched at once and together. Whatever goes wrong with that, each file asks for its own ones then.</summary>
-    internal RepositoryReader FetchAhead(IReadOnlyCollection<ChunkId> ids, CancellationToken cancellationToken)
+    internal RepositoryReader FetchAhead(IReadOnlyCollection<ChunkId> ids, long bytes, CancellationToken cancellationToken)
     {
-        return new RepositoryReader(session, cache) { Fetched = FetchAllAsync() };
+        return new RepositoryReader(session, cache) { Fetched = FetchAllAsync(), Line = Line };
 
         async Task<Dictionary<ChunkId, StoredChunk>?> FetchAllAsync()
         {
-            try { return (await FetchAsync([.. ids], cancellationToken))?.ToDictionary(chunk => chunk.Id); }
+            try { return (await FetchAsync([.. ids], bytes, cancellationToken))?.ToDictionary(chunk => chunk.Id); }
             catch (Exception ex) when (ex is not RepositorySessionLostException && !cancellationToken.IsCancellationRequested) { return null; }
         }
     }

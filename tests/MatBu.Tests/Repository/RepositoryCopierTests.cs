@@ -49,7 +49,7 @@ public sealed class RepositoryCopierTests
         Assert.Equal(new CopyResult(1), result);
         Assert.InRange(questions, 1, 3);
         var asked = targets.SelectMany(session => session.Asked).ToList();
-        Assert.Empty(asked.Where(known.Contains));
+        Assert.DoesNotContain(asked, known.Contains);
         Assert.InRange(asked.Count, 3, 10);
         foreach (var version in new[] { first.Snapshot.Id, second.Snapshot.Id }) Assert.Equal((await source.Repository.ReadAsync(version)).OrderBy(file => file.Key), (await target.ReadAsync(version)).OrderBy(file => file.Key));
     }
@@ -64,9 +64,9 @@ public sealed class RepositoryCopierTests
         int reads = 0, puts = 0;
         var goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (result, _) = await CopyAsync(source, target,
-            session => session.BeforeRead = _ => { if (Interlocked.Increment(ref reads) > 6 && puts > 1) goesOn.TrySetResult(); },
-            // The first one arrives when others are on their way and more has been read.
-            session => session.BeforePut = async _ => { if (Interlocked.Increment(ref puts) == 1) await goesOn.Task.WaitAsync(TimeSpan.FromSeconds(30)); });
+            session => session.BeforeRead = _ => { if (Interlocked.Increment(ref reads) > 6 && puts > 2) goesOn.TrySetResult(); },
+            // The first one goes alone. The second arrives when another one is on its way and more has been read.
+            session => session.BeforePut = async _ => { if (Interlocked.Increment(ref puts) == 2) await goesOn.Task.WaitAsync(TimeSpan.FromSeconds(30)); });
         Assert.Equal(new CopyResult(1), result);
         Assert.Equal(files.OrderBy(file => file.Key), (await target.ReadAsync(version.Id)).OrderBy(file => file.Key));
     }

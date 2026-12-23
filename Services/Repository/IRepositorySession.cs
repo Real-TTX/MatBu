@@ -48,6 +48,9 @@ public interface IRepositorySession : IAsyncDisposable
     /// <summary>Every operation costs a round trip over a line, so it pays to have several on their way.</summary>
     bool IsRemote => false;
 
+    /// <summary>So many bytes at once make a put that does not take too long over this line.</summary>
+    int PreferredPutLength => int.MaxValue;
+
     /// <summary>For each block whether the repository lacks it. The others are kept from cleanup from now on.</summary>
     Task<bool[]> MissingAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken);
 

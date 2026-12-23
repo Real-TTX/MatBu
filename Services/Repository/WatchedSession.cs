@@ -25,6 +25,7 @@ internal sealed class WatchedSession : IRepositorySession
 
     public SessionInfo Info => _inner.Info;
     public bool IsRemote => _inner.IsRemote;
+    public int PreferredPutLength => _inner.PreferredPutLength;
 
     /// <summary>The session is over, and nobody noticed yet because nothing was sent: there is no point in reading on.</summary>
     public void ThrowIfLost()

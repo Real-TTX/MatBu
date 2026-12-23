@@ -89,9 +89,11 @@ public sealed class RemoteRestoreTests
                 session.IsRemote = isRemote;
                 session.DuringRead = async () =>
                 {
+                    // The first request goes alone, and shows how fast the line is.
+                    if (session.Reads == 1) return;
                     var now = Interlocked.Increment(ref running);
                     lock (isFull) most = Math.Max(most, now);
-                    // The first answer comes when all the others have been asked for.
+                    // The next answer comes when three others have been asked for as well.
                     if (now == RepositoryReader.RemoteRequests) isFull.TrySetResult();
                     if (isRemote) await isFull.Task.WaitAsync(TimeSpan.FromSeconds(30));
                     Interlocked.Decrement(ref running);

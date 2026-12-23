@@ -1,0 +1,58 @@
+using MatBu.Services.Repository;
+
+namespace MatBu.Tests.Repository;
+
+public sealed class LineLoadTests
+{
+    private const int MiB = 1024 * 1024;
+
+    /// <summary>Twenty requests that come at once, over something that takes a certain time per byte, whoever sends. Returns the most that were on their way.</summary>
+    private static async Task<int> MeasureAsync(LineLoad load, long bytes, TimeSpan perRequest)
+    {
+        int running = 0, most = 0;
+        var line = new SemaphoreSlim(1, 1);
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => load.RunAsync(bytes, async () =>
+        {
+            var now = Interlocked.Increment(ref running);
+            lock (line) most = Math.Max(most, now);
+            await line.WaitAsync();
+            await Task.Delay(perRequest);
+            line.Release();
+            Interlocked.Decrement(ref running);
+            return true;
+        }, CancellationToken.None)));
+        return most;
+    }
+
+    [Fact]
+    public async Task Without_a_line_there_is_no_limit() => Assert.Equal(20, await MeasureAsync(new LineLoad(isRemote: false), 4 * MiB, TimeSpan.FromMilliseconds(5)));
+
+    [Fact]
+    public async Task No_more_is_on_its_way_than_arrives_in_the_time_given()
+    {
+        // 4 MiB in 20 ms: at most five of them in 110 ms, however late the timer is.
+        Assert.InRange(await MeasureAsync(new LineLoad(isRemote: true, TimeSpan.FromMilliseconds(110)), 4 * MiB, TimeSpan.FromMilliseconds(20)), 1, 5);
+        Assert.Equal(1, await MeasureAsync(new LineLoad(isRemote: true, TimeSpan.FromMilliseconds(1)), 4 * MiB, TimeSpan.FromMilliseconds(20)));
+    }
+
+    [Fact]
+    public async Task Small_requests_are_not_held_back_and_say_nothing_about_the_line() =>
+        Assert.Equal(20, await MeasureAsync(new LineLoad(isRemote: true), 200_000, TimeSpan.FromMilliseconds(5)));
+
+    [Fact]
+    public async Task A_request_that_fails_makes_room_for_the_next()
+    {
+        var load = new LineLoad(isRemote: true, TimeSpan.Zero);
+        for (var index = 0; index < 3; index++) await Assert.ThrowsAsync<IOException>(() => load.RunAsync<bool>(4 * MiB, () => throw new IOException("unterbrochen"), CancellationToken.None));
+        Assert.True(await load.RunAsync(4 * MiB, () => Task.FromResult(true), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+        using var stop = new CancellationTokenSource();
+        var held = new TaskCompletionSource<bool>();
+        var first = load.RunAsync(4 * MiB, () => held.Task, CancellationToken.None);
+        var second = load.RunAsync(4 * MiB, () => Task.FromResult(true), stop.Token);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+        held.SetResult(true);
+        Assert.True(await first);
+        Assert.True(await load.RunAsync(4 * MiB, () => Task.FromResult(true), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+}

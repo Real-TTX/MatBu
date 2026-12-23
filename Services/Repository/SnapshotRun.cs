@@ -41,6 +41,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     private bool _isScanned, _hasFound;
     private string? _firstError;
     private long _lastCheckpoint = Stopwatch.GetTimestamp(), _lastReport;
+    private string? _current;
     private long _files, _folders, _bytes, _readBytes, _warningCount, _parentFiles, _goneFiles;
 
     public SnapshotRun(ISnapshotSource source, IRepositorySession session, MetadataCache cache, SnapshotBuildRequest request, SnapshotBuilderLimits limits, IProgress<SnapshotProgress>? progress, ILogger logger,
@@ -55,7 +56,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         _logger = logger;
         _cancellationToken = cancellationToken;
         _reader = new RepositoryReader(_session, cache);
-        _blocks = new ChunkPipeline(_session, limits.MemoryBytes - _buffer.Length, limits.Senders, cancellationToken);
+        _blocks = new ChunkPipeline(_session, limits.MemoryBytes - _buffer.Length, limits.Senders, cancellationToken) { Moved = ReportMoved };
         _manifest = new ManifestWriter(StoreMetadataAsync);
         _links = new HardLinkTable(request.StateFolder);
     }
@@ -86,7 +87,6 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             Report(item.Entry.Path);
         }
         await PassParentAsync(null);
-        _isScanned = true;
 
         var parentFiles = Math.Max(_parentFiles, Parent?.Stats.Files ?? 0);
         if (_files == 0 && parentFiles > 0)
@@ -97,6 +97,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
 
         await _manifest.FinishAsync(_cancellationToken);
         await _blocks.DrainAsync();
+        _isScanned = true;
         var goneFiles = _goneFiles - _renamed.Count();
         var outcome = new CheckpointOutcome
         {
@@ -108,7 +109,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             Warnings = _warnings
         };
         await SaveCheckpointAsync(null, outcome);
-        Report("", isLast: true);
+        Report("", isForced: true);
         var info = await _session.CommitAsync(CreateDocument(), _cancellationToken);
         Finish(info.Id, outcome.Scan);
         _logger.LogInformation("Version {Snapshot} of {Group}: {Files} files, {Bytes} bytes, {Read} read, {New} new, {Warnings} warnings", info.Id, _request.Group, _files, _bytes, info.Stats.ReadBytes, info.Stats.NewBytes, _warningCount);
@@ -450,9 +451,15 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         }
     }
 
-    private void Report(string current, bool isLast = false)
+    private void ReportMoved()
     {
-        if (_progress is null || !isLast && _lastReport != 0 && Stopwatch.GetElapsedTime(_lastReport) < ReportInterval) return;
+        if (_current is not null) Report(_current, isForced: true);
+    }
+
+    private void Report(string current, bool isForced = false)
+    {
+        _current = current;
+        if (_progress is null || !isForced && _lastReport != 0 && Stopwatch.GetElapsedTime(_lastReport) < ReportInterval) return;
         _lastReport = Stopwatch.GetTimestamp();
         var done = _bytes + _readingBytes;
         var expected = _isScanned ? _bytes : Parent?.Stats.Bytes ?? _request.SourceBytes?.Invoke() ?? 0;
