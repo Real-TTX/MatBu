@@ -142,7 +142,7 @@
       phase.classList.toggle('is-paused', label.includes('pausiert'));
     }
 
-    for (const button of row.querySelectorAll('[data-job-cancel]')) button.hidden = job.state !== 'Running' || job.cancelRequested === true;
+    for (const button of row.querySelectorAll('[data-job-cancel]')) button.hidden = !ACTIVE.has(job.state) || job.cancelRequested === true;
 
     const destination = row.querySelector('[data-job-destination] code');
     if (destination && job.resolvedDestination) {

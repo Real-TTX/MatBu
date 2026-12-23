@@ -44,7 +44,7 @@ public enum CancelOutcome
 
     NotFound,
 
-    /// <summary>The run is not running (any more): only a running run can be cancelled.</summary>
+    /// <summary>The run has ended: only one that runs or waits can be cancelled.</summary>
     NotRunning,
 }
 
@@ -55,14 +55,22 @@ public enum CancelOutcome
 public static class TransferJobLogic
 {
     public const string Running = "Running";
+    /// <summary>It waits for a Secondary that is out of contact, and goes on by itself.</summary>
+    public const string Waiting = "Queued";
     public const string Completed = "Completed";
     public const string Failed = "Fehler";
     public const string Cancelled = "Abgebrochen";
 
     /// <summary>The states the history filters by.</summary>
-    public static IReadOnlyList<string> States { get; } = [Running, Completed, Failed, Cancelled];
+    public static IReadOnlyList<string> States { get; } = [Running, Waiting, Completed, Failed, Cancelled];
 
-    public static bool IsActive(string state) => state is Running or "Queued";
+    public static bool IsActive(string state) => state is Running or Waiting;
+
+    /// <summary>A run that waits for its Secondary for longer than this is worth an alarm; it is no failure yet.</summary>
+    public static readonly TimeSpan LongWait = TimeSpan.FromHours(1);
+
+    /// <summary>A run that waits keeps the time at which it began to. One whose Secondary is back only waits for its turn.</summary>
+    public static bool WaitsForLong(TransferJob job, DateTimeOffset now) => job.State == Waiting && job.Phase != JobPhase.Queued && now - job.UpdateDate >= LongWait;
 
     /// <summary>A restore writes into a target from a backup version; its source is that version, not an object.</summary>
     public static bool IsRestore(TransferJob job) => job.SourceObjectKind.Equals("BackupVersion", StringComparison.OrdinalIgnoreCase);
@@ -177,7 +185,7 @@ public static class TransferJobLogic
     }
 
     /// <summary>
-    /// Asks a running run to stop: the executor and the commands of its secondary instances end it. The state is checked again inside the
+    /// Asks a run that runs or waits to stop: the executor and the commands of its secondary instances end it. The state is checked again inside the
     /// write, so a run that completes in the same moment is not marked as cancelling.
     /// </summary>
     public static CancelOutcome Cancel(Biz biz, long id)
@@ -189,7 +197,7 @@ public static class TransferJobLogic
             return CancelOutcome.NotFound;
         }
 
-        if (job.State != Running)
+        if (!IsActive(job.State))
         {
             return CancelOutcome.NotRunning;
         }
@@ -198,7 +206,7 @@ public static class TransferJobLogic
         biz.Store.Update(data =>
         {
             var current = data.TransferJobs.FirstOrDefault(item => item.Id == id);
-            if (current is null || current.State != Running)
+            if (current is null || !IsActive(current.State))
             {
                 return;
             }

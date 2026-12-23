@@ -16,8 +16,8 @@ public class DetailsModel : AppPageModel
     public TransferJobDetail Run { get; private set; } = null!;
     public TransferJob Job => Run.Job;
 
-    /// <summary>Administrators and operators cancel a running run that was not asked to stop yet.</summary>
-    public bool CanCancel => Biz.CanEdit && Job.State == TransferJobLogic.Running && !Job.CancelRequested;
+    /// <summary>Administrators and operators cancel a run that runs or waits and was not asked to stop yet.</summary>
+    public bool CanCancel => Biz.CanEdit && TransferJobLogic.IsActive(Job.State) && !Job.CancelRequested;
 
     public TabsModel Tabs => new()
     {
@@ -60,7 +60,7 @@ public class DetailsModel : AppPageModel
             case CancelOutcome.NotFound:
                 return NotFound();
             case CancelOutcome.NotRunning:
-                TempData["Error"] = "Nur laufende Ausführungen können abgebrochen werden.";
+                TempData["Error"] = "Nur laufende und wartende Ausführungen können abgebrochen werden.";
                 break;
             default:
                 TempData["Message"] ="Abbruch angefordert. Die Ausführung endet, sobald der laufende Schritt anhält.";

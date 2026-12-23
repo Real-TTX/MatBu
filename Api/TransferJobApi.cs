@@ -10,7 +10,7 @@ namespace MatBu.Api;
 /// </summary>
 public static class TransferJobApi
 {
-    private const string NotRunningMessage = "Nur laufende Ausführungen können abgebrochen werden.";
+    private const string NotRunningMessage = "Nur laufende und wartende Ausführungen können abgebrochen werden.";
 
     public static void MapTransferJobApi(this WebApplication app)
     {

@@ -131,7 +131,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Transfer-Backpressure und Sparse-Cache begrenzen den Cache-Bedarf der Secondary auf den un-übertragenen Rückstand
 - Free-Space-Guard auf den Primary-Empfangspfaden bricht kontrolliert ab, bevor der Cache-Datenträger vollläuft
 - Direkt-ins-Ziel-Streaming für LocalFolder- und SMB-Ziele: kein vollständiges Cache-Duplikat auf der Primary (SMB offset-adressiert via SMBLibrary), Integrität via Zurücklesen + SHA-256
-- Grazile Job-Abbrüche: laufende Ausführungen können abgebrochen werden (Zustand „Abgebrochen", kein Retry, Cleanup, Secondary-Abbruchsignal)
+- Grazile Job-Abbrüche: laufende und wartende Ausführungen können abgebrochen werden (Zustand „Abgebrochen", kein Retry, Cleanup, Secondary-Abbruchsignal)
 - parallele Quellgrößen-Ermittlung, damit %/ETA verfügbar sind, ohne den Transferstart zu blockieren
 - installierbar als PWA (Manifest, Service Worker, iOS-/Android-Icons, Safe Areas); ohne Verbindung zeigt MatBu eine Offline-Seite bzw. ein Banner und lädt die Ansicht nach der Wiederverbindung neu, damit keine veralteten Backup-Zustände stehen bleiben
 - **Über MatBu** (Klick auf die Version unten links im Menü oder im Benutzermenü): Version, Kanal, Build-Datum, Rolle; `robots.txt` (nichts indexieren) und `llms.txt`
@@ -154,7 +154,7 @@ Backup-Methode **Deduplizierend (empfohlen)** im Job. Quelle kann ein Ordner, ei
 - **Jede Version ist vollständig.** Es gibt keine Kette aus Voll- und Teilsicherungen; jede Version lässt sich einzeln löschen.
 - **Kein Zwischenspeichern:** Gelesen, verglichen, gepackt und übertragen wird im Strom. Weder die Primary noch die Secondary braucht Platz für eine Kopie der Quelle.
 - **Wenig Arbeitsspeicher:** MatBu richtet sich nach dem, was der Container bekommt. Ein Testlauf mit 2,5 GB, darunter 15.000 kleine Dateien, lief auch mit 192 MB je Container fehlerfrei durch; ohne Grenze belegte die Primary höchstens rund 420 MB, die Secondary rund 260 MB.
-- **Unterbrechungen:** Blöcke, die schon am Ziel liegen, gehen kein zweites Mal über die Leitung. Eine Version erscheint erst, wenn alle ihre Blöcke geschrieben und zurückgelesen sind.
+- **Unterbrechungen:** Ist die Leitung weg, wartet ein Lauf bis zu 30 Minuten und macht dann an derselben Stelle weiter; dauert es länger, wartet der Job (siehe [Unterbrechungen](#unterbrechungen)). Blöcke, die schon am Ziel liegen, gehen kein zweites Mal über die Leitung. Eine Version erscheint erst, wenn alle ihre Blöcke geschrieben und zurückgelesen sind.
 - **Dateien, die sich nicht lesen lassen,** brechen den Lauf nicht ab. Er endet mit Hinweisen, und der letzte lesbare Stand der Datei bleibt erhalten. Nur wenn eine SMB-Freigabe für 20 Dateien hintereinander nicht antwortet, hält MatBu sie für ausgefallen und beendet den Lauf ohne neue Version.
 - **Verschwindet ein großer Teil der Quelle,** etwa weil eine Festplatte nicht eingehängt ist, hält MatBu die alten Versionen fest, bis jemand das auf der Seite des Repositorys bestätigt.
 
@@ -319,7 +319,7 @@ Laufende Jobs zeigen ihren Fortschritt in Echtzeit. Auf der Detailseite gibt es 
 
 Die Quellgröße wird parallel zum Transfer ermittelt, sodass Lesen und Übertragen sofort starten und die Prozent-/ETA-Werte nachgeliefert werden, sobald die Größe feststeht: bei den älteren Methoden für LocalFolder-Quellen, bei der ersten deduplizierenden Version für jede Art von Quelle.
 
-Laufende Ausführungen lassen sich über den Abbrechen-Button in Liste, Dashboard und Detailseite stoppen (Administratoren und Operatoren; nicht für reine Benutzer-Rollen). Ein Abbruch ist grazil: der Lauf endet im Zustand **Abgebrochen** ohne automatischen Retry, Teilartefakte (Quell-Cache, Ziel-Checkpoint, Konsistenz-Lease) werden aufgeräumt, und ein auf einer Secondary laufendes Kommando wird über den Fortschritts-Kanal ebenfalls abgebrochen. Der Abbruchwunsch wird persistiert und überlebt einen Worker-Neustart.
+Laufende und wartende Ausführungen lassen sich über den Abbrechen-Button in Liste, Dashboard und Detailseite stoppen (Administratoren und Operatoren; nicht für reine Benutzer-Rollen). Ein Abbruch ist grazil: der Lauf endet im Zustand **Abgebrochen** ohne automatischen Retry, Teilartefakte (Quell-Cache, Ziel-Checkpoint, Konsistenz-Lease) werden aufgeräumt, und ein auf einer Secondary laufendes Kommando wird über den Fortschritts-Kanal ebenfalls abgebrochen. Der Abbruchwunsch wird persistiert und überlebt einen Worker-Neustart.
 
 ## Transfer-Cache und Backpressure
 
@@ -337,10 +337,13 @@ Große VM-Archive laufen so auf LocalFolder- **und** SMB-Zielen auch dann durch,
 
 ### Unterbrechungen
 
-- **Leitung oder Primary kurz weg:** Die Secondary wiederholt den betroffenen Block bis zu 10 Minuten lang. Kam er schon an, erkennt die Primary das am Offset; nichts wird doppelt geschrieben.
+- **Leitung kurz weg:** Eine tote Verbindung fällt nach etwa einer halben Minute auf, und die Arbeit geht spätestens etwa 30 Sekunden nach der Rückkehr weiter. Deduplizierende Backups, Restores und Proxmox-Backups überbrücken so bis zu 30 Minuten. Bei den älteren Methoden wiederholt die Secondary den betroffenen Block, bis das Kommando nach dem Idle-Timeout endet. Kam er schon an, erkennt die Primary das am Offset; nichts wird doppelt geschrieben.
+- **Standort länger nicht erreichbar:** Der Job wartet („Wartet auf <Standort>“), egal wie lange, und geht wenige Sekunden nach der Rückkehr von selbst weiter. Das kostet keinen Versuch, hält keinen anderen Job auf, übersteht einen Neustart und lässt sich abbrechen. Nach einer Stunde kommt einmal eine Benachrichtigung. Reißt derselbe Lauf mehr als fünfmal ab, ohne weiterzukommen, zählt das als Fehler.
+- **Versuche** (Tab „Aufbewahrung“ im Job) zählen nur echte Fehler. Jeder geplante oder von Hand ausgelöste Start hat wieder alle Versuche, auch wenn er einen gescheiterten Lauf fortsetzt.
 - **Neustart von Secondary, Primary oder NAS:** Der Lauf geht am Stand des Ziels weiter. Die Secondary archiviert die Quelle neu und vergleicht den Anfang per SHA-256 mit dem, was schon am Ziel liegt. Nur wenn beides gleich ist, wird fortgesetzt; hat sich die Quelle geändert, beginnt der Transfer von vorn (steht im Protokoll als „Fortsetzen“). Liegen Quelle und Ziel an derselben Secondary, beginnt der Lauf nach deren Neustart immer von vorn; dabei geht nichts über die Leitung.
 - **Stromausfall:** „Abgeschlossen“ heißt, dass das Archiv auf dem Datenträger liegt; erst danach werden alte Versionen gelöscht. Ein unvollständiges Archiv im Zwischenspeicher wird neu erstellt, ein unlesbarer Katalog kommt aus `.matbu/manifests` am Ziel. Unlesbare Einstellungen gelten als nicht eingerichtet, das Dashboard nennt sie. Eine unlesbare Schlüsseldatei in `/data/keys` heißt danach `….unreadable`; ist es die einzige, müssen die Passwörter neu eingegeben werden.
-- **Ein Lauf ohne Lebenszeichen** endet nach dem Idle-Timeout. Meldet sich die Secondary danach wieder, bricht sie das alte Kommando ab, statt neben dem neuen Versuch weiterzuarbeiten.
+- **Ein Lauf ohne Lebenszeichen** endet nach dem Idle-Timeout, solange die Secondary erreichbar ist. Hängt eine Quelle oder ein Ziel (etwa eine eingefrorene Freigabe), endet der Lauf nach dem Build-Stall-Fenster mit dem Grund; die Secondary bleibt dabei erreichbar.
+- **Mehrere Aufträge an einer Secondary:** Deduplizierende Läufe, Restores und das Durchsuchen von Ordnern laufen nebeneinander, die älteren Methoden nacheinander.
 - **Endprüfung großer Archive:** Sie läuft auf der Primary im Hintergrund, die Secondary fragt nach. Kein HTTP-Request bleibt dafür länger als 20 Sekunden offen, auch nicht hinter einem Reverse-Proxy.
 
 Ein Reverse-Proxy vor der Primary muss Anfragen bis 33 MiB durchlassen (Blockgröße 32 MiB), für den Katalog sehr großer Quellen entsprechend mehr.
@@ -358,9 +361,9 @@ Die Feineinstellungen für Transfer, Backpressure und Speicherplatz-Schutz werde
 | Mindest-Reserve (GiB) | 0 = automatisch (1/20 der Platte, 512 MiB–5 GiB) | Sicherheitsreserve für Free-Space-Guard und Archiv-Build |
 | Cache-Aufbewahrung (Std.) | 168 (7 Tage) | Aufbewahrung verwaister Transfer-Cache-Dateien |
 | Protokolle aufbewahren (Tage) | 180 | Alter, ab dem die Protokollschritte beendeter Läufe gelöscht werden; Läufe und Backupversionen bleiben |
-| Idle-Timeout (Sek.) | 120 | Idle-Timeout eines Secondary-Kommandos ohne Fortschritt |
+| Idle-Timeout (Sek.) | 120 | So lange darf ein Kommando einer erreichbaren Secondary ohne Fortschritt bleiben; bei den älteren Methoden auch, wenn sie nicht erreichbar ist |
 | Heartbeat-Intervall (Sek.) | 10 | Keepalive-Intervall während langer Build-/Schreibphasen |
-| Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt, bevor der Watchdog greift; gilt auch für deduplizierende Läufe, deren Quelle oder Ziel nicht mehr antwortet; für das Abschließen einer Version gilt das Vierfache |
+| Build-Stall-Fenster (Sek.) | 1800 | Obergrenze ohne beobachtbaren Fortschritt; danach endet jeder Lauf und jeder Restore, dessen Quelle oder Ziel nicht mehr antwortet; für das Abschließen einer Version gilt das Vierfache |
 
 Die zugehörigen `MATBU_*`-Variablen (`MATBU_TRANSFER_BACKLOG_HIGH_MIB`, `MATBU_TRANSFER_BACKLOG_LOW_MIB`, `MATBU_TRANSFER_SPARSE_CACHE`, `MATBU_SMB_STREAMING`, `MATBU_MIN_FREE_SPACE_GIB`, `MATBU_TRANSFER_CACHE_RETENTION_HOURS`, `MATBU_SECONDARY_COMMAND_IDLE_TIMEOUT_SECONDS`, `MATBU_SECONDARY_HEARTBEAT_SECONDS`, `MATBU_SECONDARY_BUILD_STALL_SECONDS`) werden weiterhin als Startwerte akzeptiert, sind für den Betrieb aber nicht mehr erforderlich.
 
@@ -377,7 +380,7 @@ GET /api/monitoring/health
 X-MatBu-Token: <monitoring-token>
 ```
 
-Der Endpunkt antwortet mit `200 Healthy`, wenn alle Objects erreichbar sind, kein Task aktuell im Fehlerzustand steht und innerhalb der letzten 24 Stunden kein Job fehlgeschlagen ist. Bei Problemen wird `503 Degraded` mit den betroffenen Objects, Tasks und der Anzahl aktueller Jobfehler geliefert. Ein Admin kann das Token mit `POST /api/monitoring/token/regenerate` rotieren. Das Token liegt persistent im Volume unter `/data/monitoring.token`.
+Der Endpunkt antwortet mit `200 Healthy`, wenn alle Objects erreichbar sind, kein Task aktuell im Fehlerzustand steht, innerhalb der letzten 24 Stunden kein Job fehlgeschlagen ist und keiner länger als eine Stunde auf einen Standort wartet. Bei Problemen wird `503 Degraded` mit den betroffenen Objects, Tasks und der Anzahl aktueller Jobfehler (`jobs.failed`) und wartender Jobs (`jobs.waiting`) geliefert. Ein Admin kann das Token mit `POST /api/monitoring/token/regenerate` rotieren. Das Token liegt persistent im Volume unter `/data/monitoring.token`.
 
 ## Plattform-API
 
@@ -422,7 +425,7 @@ Keine dieser Variablen ist erforderlich. Secondaries und der Worker-Container br
 
 ## Benachrichtigungen
 
-Unter **Einstellungen → Benachrichtigungen** (im Menü unter **Verwaltung**) können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
+Unter **Einstellungen → Benachrichtigungen** (im Menü unter **Verwaltung**) können Administratoren Webhook- und SMTP-Benachrichtigungen konfigurieren und getrennt testen. MatBu kann erfolgreiche und fehlgeschlagene Backup- sowie Restore-Jobs melden. Ein Fehler wird gemeldet, wenn kein weiterer Versuch geplant ist; wartet ein Job länger als eine Stunde auf einen Standort, wird das einmal gemeldet. Webhooks erhalten JSON mit Job, Route, Größen, Ziel und Fehlerdetails. Zustellungen werden in SQLite protokolliert, bei Fehlern bis zu dreimal wiederholt und nach einem Container-Neustart nicht doppelt versendet. Das SMTP-Passwort wird verschlüsselt in `/data/notifications.json` gespeichert; die Data-Protection-Schlüssel liegen ebenfalls im persistenten Volume.
 
 **Mail über MatSMTP.** Installiert Mattiverse MatSMTP, setzt es die `MATSMTP_*`-Variablen (siehe Tabelle oben). Dann gehen alle E-Mails von MatBu (Job-Benachrichtigungen und Test-E-Mail) über MatSMTP, mit dessen Server, Port, Verschlüsselung, Relay-Benutzer und dem Absender `MATSMTP_FROM`. Auf der Seite **Benachrichtigungen** stehen die SMTP-Felder (Host, Port, Benutzer, Passwort, Absender, TLS) dann ausgegraut mit einem Satz, wohin die E-Mails gehen; das Passwort wird nie angezeigt. In `/api/configure` sind diese Felder `fixed: true`, eine Änderung beantwortet `PUT /api/configure` mit `400`. E-Mail an/aus, Empfänger und Ereignisse bleiben einstellbar. Die eigenen SMTP-Einstellungen bleiben gespeichert und gelten wieder, sobald die Variablen fehlen; ohne sie verhält sich MatBu wie bisher.
 

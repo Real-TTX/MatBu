@@ -23,8 +23,9 @@ internal sealed class SecondaryRig : IDisposable
     /// <param name="target">Null: a folder.</param>
     /// <param name="targetInstance">1: the target belongs to the Primary.</param>
     /// <param name="sourceInstance">1: the source belongs to the Primary.</param>
+    /// <param name="network">What the Secondary talks to the Primary through; null = as in real life.</param>
     public SecondaryRig(BackupMethod method, BackupObject? source = null, BackupObject? target = null, (string Username, string Password)? credential = null, TransferSettings? settings = null,
-        long targetInstance = 2, long sourceInstance = 2)
+        long targetInstance = 2, long sourceInstance = 2, HttpMessageHandler? network = null)
     {
         Source = Directory.CreateDirectory(Path.Combine(_root, "source")).FullName;
         TargetFolder = Path.Combine(_root, "target");
@@ -55,7 +56,7 @@ internal sealed class SecondaryRig : IDisposable
             ["MATBU_PRIMARY_ENDPOINT"] = _primary.ClientOptions.BaseAddress.ToString(),
             ["MATBU_INSTANCE_TOKEN"] = Token
         };
-        _secondary = MatBuHost.Create(SecondaryData, variables, settings: settings);
+        _secondary = MatBuHost.Create(SecondaryData, variables, network, settings);
         _secondary.GetRequiredService<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
         OnPrimary<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
         // The worker reads its role when it starts, not when it is created.

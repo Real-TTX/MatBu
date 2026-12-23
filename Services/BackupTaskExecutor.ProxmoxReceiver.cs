@@ -83,8 +83,7 @@ public sealed partial class BackupTaskExecutor
         if (errors.Count > 0) throw new IOException($"{errors.Count} von {guests.Count} Gästen konnten nicht gesichert werden. {string.Join(" ", errors.Take(3))}");
         var all = store.Query(data => data.BackupSnapshots.Where(item => item.TransferJobId == job.Id).ToList());
         var (total, stored) = (all.Sum(item => item.TotalBytes), all.Sum(item => item.StoredBytes));
-        MarkTask(task.Id, "Gesichert");
-        MarkJob(job.Id, "Completed", total, total, destination, speed: 0, resolvedDestination: destination);
+        Complete(job.Id, total, destination);
         AppendStep(job.Id, "Abschluss", "Completed", $"{all.Count} Gäste gesichert: {RunFormat.Bytes(total)}, davon neu gespeichert {RunFormat.Bytes(stored)}. Weg: {route}.", $"{sourceInstance.Name} → {targetInstance.Name}", destination, stored, total);
         logger.LogInformation("Task {TaskId} ({TaskName}) had Proxmox save {Guests} guests; {Stored} bytes were new", task.Id, task.Name, all.Count, stored);
     }

@@ -81,7 +81,7 @@
                             </td>
                             <td data-label="Status">
                                 <span class="mat-pill @StateTone(task.State)" title="@(task.LastRun is null ? "Noch kein Lauf" : $"Letzter Lauf {task.LastRun.Value.InAppZone():dd.MM.yy HH:mm}")">@task.State</span>
-                                <small class="mat-muted mat-d-block mat-mt-1">@(row.WaitsForMac is not null ? $"Wartet: „{row.WaitsForMac}“ sichert gerade" : row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</small>
+                                <small class="mat-muted mat-d-block mat-mt-1">@(row.WaitsForMac is not null ? $"Wartet: „{row.WaitsForMac}“ sichert gerade" : row.WaitingPhase is { Length: > 0 } phase ? phase : row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</small>
                             </td>
                             <td data-label="Backup-Weg">
                                 <span><span class="mat-nowrap">@row.SourceName</span> @Ui.Icon("arrow-right") <span class="mat-nowrap">@row.TargetName</span></span>

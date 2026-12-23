@@ -16,7 +16,7 @@ public static class JobLanes
         if (!next.Deduplicated) return running.All(item => item.Deduplicated);
         return running.Count(item => item.Deduplicated) < MaximumDeduplicated && running.All(item => item.Deduplicated
             ? item.SourceInstanceId != next.SourceInstanceId
-            // A Secondary takes the next command only when one of the older kind is through, and the run would time out waiting for that.
+            // A Secondary of an earlier version takes the next command only when one of the older kind is through, and the run would time out waiting for that.
             : next.SourceInstanceId == PrimaryId || item.SourceInstanceId != next.SourceInstanceId && item.TargetInstanceId != next.SourceInstanceId);
     }
 

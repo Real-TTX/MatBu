@@ -19,7 +19,8 @@ public sealed record BackupTaskRow(
     IReadOnlyList<JobLabel> Labels,
     BackupStorageMetrics Storage,
     long? LatestVersionId,
-    string? WaitsForMac = null)
+    string? WaitsForMac = null,
+    string? WaitingPhase = null)
 {
     public string ScheduleText => BackupSchedule.Normalize(Task.Schedule);
 
@@ -169,6 +170,8 @@ public static class BackupTaskLogic
             .GroupBy(job => job.TaskId)
             .ToDictionary(group => group.Key, group => group.MaxBy(job => job.CreateDate)!.Id);
 
+        var waiting = data.TransferJobs.Where(job => job.State == TransferJobLogic.Waiting).ToLookup(job => job.TaskId, job => job.Phase);
+
         string ObjectName(long id) => objects.TryGetValue(id, out var item) ? item.Name : $"Object #{id}";
         string InstanceName(long objectId) => !objects.TryGetValue(objectId, out var item)
             ? "Unbekannt"
@@ -187,7 +190,8 @@ public static class BackupTaskLogic
                     .ToList(),
                 BackupStorageMetricsCalculator.Calculate(data, task.Id, task.Token),
                 latestVersions.TryGetValue(task.Id, out var versionId) ? versionId : null,
-                task.State == PlannedState ? TimeMachineRules.FindWriter(data, task, Biz.Now)?.Name : null))
+                task.State == PlannedState ? TimeMachineRules.FindWriter(data, task, Biz.Now)?.Name : null,
+                waiting[task.Id].FirstOrDefault()))
             .ToList();
 
         return new PagedList<BackupTaskRow>

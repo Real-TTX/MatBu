@@ -363,10 +363,15 @@ public static class RepositoryConnectionServices
     {
         services.AddSingleton<RepositorySessionRegistry>();
         services.AddSingleton<RepositoryRelay>();
-        // No limit for the total time (a slow line takes as long as it takes), connections are renewed so that a new address of the Primary is noticed. No log
-        // of single requests: a backup makes thousands of them, and their headers carry the token; for the same reason no redirect is followed to somewhere else.
+        // No limit for the total time: a slow line takes as long as it takes. No log of single requests: a backup makes thousands of them, and their headers carry
+        // the token; for the same reason no redirect is followed to somewhere else.
         services.AddHttpClient(PrimaryRepositoryTransport.ClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(30), PooledConnectionLifetime = TimeSpan.FromMinutes(10), AllowAutoRedirect = false, UseCookies = false })
+            .ConfigurePrimaryHttpMessageHandler(() =>
+            {
+                var handler = MatBuLine.CreateHandler();
+                handler.AllowAutoRedirect = false;
+                return handler;
+            })
             .RemoveAllLoggers();
         return services;
     }

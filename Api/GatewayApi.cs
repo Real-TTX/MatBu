@@ -74,7 +74,7 @@ public static class GatewayApi
             var token = context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "";
             if (!commands.IsOwnCommand(token, commandId)) return Results.NotFound();
             // Back-channel stop directive: if the command was cancelled, tell the secondary to abort on its heartbeat.
-            if (commands.IsCancelRequested(commandId)) return Results.Conflict(new { message = "Kommando abgebrochen." });
+            if (commands.FindStop(commandId) is { } stop) return Results.Conflict(stop);
             return commands.UpdateProgress(token, commandId, progress) ? Results.Ok() : Results.NotFound();
         });
         app.MapPost("/api/secondary/proxmox-report", async (HttpContext context, SecondaryCommandService commands, PersistentStore store, ProxmoxRuns runs, CancellationToken cancellationToken) =>

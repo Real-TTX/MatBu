@@ -217,8 +217,8 @@
         badge.classList.toggle('is-paused', phase.includes('pausiert'));
       }
 
-      // Cancel only while the run runs and was not asked to stop yet (the dangerous button of the button row with the space before it, or a row button).
-      const cancellable = job.state === 'Running' && job.cancelRequested !== true;
+      // Cancel only while the run runs or waits and was not asked to stop yet (the dangerous button of the button row with the space before it, or a row button).
+      const cancellable = ACTIVE.has(job.state) && job.cancelRequested !== true;
       for (const cancel of all('[data-job-actions] .mat-btn--danger, [data-job-actions] .mat-btn-row__spacer, [data-job-cancel]')) cancel.hidden = !cancellable;
 
       overall(job);

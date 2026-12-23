@@ -1,0 +1,105 @@
+using System.Net;
+using System.Net.Sockets;
+using MatBu.Models;
+using MatBu.Services;
+
+namespace MatBu.Tests.Engine;
+
+/// <summary>What a Secondary does on a line that is slow, silent or gone.</summary>
+public sealed class BadLineTests
+{
+    private static readonly Task<HttpResponseMessage?> AsUsual = Task.FromResult<HttpResponseMessage?>(null);
+
+    [Fact]
+    public async Task APollThatIsNeverAnsweredIsGivenUpAndAskedAgain()
+    {
+        var asked = 0;
+        await using var secondary = new LoneSecondary(worker => worker.RequestLimit = TimeSpan.FromMilliseconds(200));
+        // The connection died without a word.
+        secondary.Primary.Instead = async (request, ct) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/poll", StringComparison.Ordinal) || Interlocked.Increment(ref asked) != 1) return null;
+            await Task.Delay(Timeout.Infinite, ct);
+            return null;
+        };
+        await LoneSecondary.UntilAsync(() => Volatile.Read(ref asked) > 2, "It never asked again.");
+    }
+
+    [Fact]
+    public async Task ABlockTakesAsLongAsASlowLineNeedsAndShowsHowFarItIs()
+    {
+        await using var secondary = new LoneSecondary(worker => worker.RequestLimit = worker.BlockSilence = TimeSpan.FromMilliseconds(1500));
+        var uploads = 0;
+        AnswerIncremental(secondary, async (body, ct) =>
+        {
+            Interlocked.Increment(ref uploads);
+            var buffer = new byte[16 * 1024];
+            // About four seconds for the block, never long without a byte.
+            while (await body.ReadAsync(buffer, ct) > 0) await Task.Delay(15, ct);
+        });
+
+        var id = secondary.Primary.Give(SecondaryCommandKind.PrepareIncrementalSource, SourceWith(secondary, 4 * 1024 * 1024));
+
+        var completion = await secondary.Primary.CompletionOf(id);
+        Assert.True(completion.Success, completion.Error);
+        Assert.Equal(1, uploads);
+        Assert.Contains(secondary.Primary.Reports, report => report.Progress.BytesTransferred is > 0 and < 4 * 1024 * 1024);
+    }
+
+    [Fact]
+    public async Task ABlockThatStandsStillIsSentAgain()
+    {
+        await using var secondary = new LoneSecondary(worker => worker.BlockSilence = TimeSpan.FromMilliseconds(300));
+        var uploads = 0;
+        AnswerIncremental(secondary, async (body, ct) =>
+        {
+            if (Interlocked.Increment(ref uploads) == 1)
+            {
+                await body.ReadExactlyAsync(new byte[64 * 1024], ct);
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            await body.CopyToAsync(Stream.Null, ct);
+        });
+
+        var id = secondary.Primary.Give(SecondaryCommandKind.PrepareIncrementalSource, SourceWith(secondary, 1024 * 1024));
+
+        var completion = await secondary.Primary.CompletionOf(id);
+        Assert.True(completion.Success, completion.Error);
+        Assert.Equal(2, uploads);
+    }
+
+    [Fact]
+    public void ADeadConnectionIsFoundByTheSystemWithinHalfAMinute()
+    {
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        MatBuLine.Prepare(socket);
+        Assert.NotEqual(0, (int)socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive)!);
+        Assert.Equal(15, (int)socket.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime)!);
+        Assert.Equal(5, (int)socket.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval)!);
+        Assert.Equal(3, (int)socket.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount)!);
+    }
+
+    private static IncrementalSourceCommandPayload SourceWith(LoneSecondary secondary, int bytes)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(secondary.Root, "source")).FullName;
+        var content = new byte[bytes];
+        new Random(1).NextBytes(content);
+        File.WriteAllBytes(Path.Combine(folder, "a.bin"), content);
+        return new IncrementalSourceCommandPayload(3, "token", 4, new GatewaySourceRequest("", ObjectKind.LocalFolder, folder, null, null), 1, "key", BackupMethod.ReverseIncremental);
+    }
+
+    /// <summary>A Primary that misses every block of a manifest and has <paramref name="receive"/> read the blocks.</summary>
+    private static void AnswerIncremental(LoneSecondary secondary, Func<Stream, CancellationToken, Task> receive) => secondary.Primary.Instead = async (request, ct) =>
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        if (path.EndsWith("/incremental-manifest", StringComparison.Ordinal))
+        {
+            var manifest = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement;
+            var hashes = manifest.GetProperty("files").EnumerateArray().SelectMany(file => file.GetProperty("chunks").EnumerateArray()).Select(chunk => chunk.GetProperty("hash").GetString()!).ToList();
+            return PlayedPrimary.Answer(HttpStatusCode.OK, new IncrementalManifestUploadResult(true, hashes, 0, 0, 0, ""));
+        }
+        if (!path.Contains("/incremental-chunks/", StringComparison.Ordinal)) return await AsUsual;
+        await receive(await request.Content!.ReadAsStreamAsync(ct), ct);
+        return new HttpResponseMessage(HttpStatusCode.OK);
+    };
+}

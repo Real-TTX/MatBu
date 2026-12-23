@@ -51,7 +51,7 @@ public static class RepositoryApi
             {
                 // From here on the bytes have to move; the time the request waited for memory does not count.
                 guard.Moved();
-                return await RepositoryWire.ReceiveAsync(context.Request.Body, context.Request.ContentLength, guard.Moved, token);
+                return await ReceiveAsync(context, guard.Moved, token);
             }, guard.Token);
             guard.Moved();
             switch (state)
@@ -139,7 +139,7 @@ public static class RepositoryApi
             try
             {
                 guard.Moved();
-                var body = await RepositoryWire.ReceiveAsync(context.Request.Body, context.Request.ContentLength, () =>
+                var body = await ReceiveAsync(context, () =>
                 {
                     guard.Moved();
                     relay.Touch(call);
@@ -211,6 +211,19 @@ public static class RepositoryApi
             if (context.RequestAborted.IsCancellationRequested || context.Response.HasStarted) context.Abort();
             else if (exception is InvalidDataException || exception is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }) Refuse(context, StatusCodes.Status413PayloadTooLarge, RepositoryHeaders.Error);
             else Busy(context);
+        }
+    }
+
+    /// <summary>
+    /// A cancelled read leaves the body in the middle. Nothing can follow it on this connection, and Kestrel would report its own attempt to skip the rest as an error.
+    /// </summary>
+    private static async Task<byte[]> ReceiveAsync(HttpContext context, Action moved, CancellationToken cancellationToken)
+    {
+        try { return await RepositoryWire.ReceiveAsync(context.Request.Body, context.Request.ContentLength, moved, cancellationToken); }
+        catch (OperationCanceledException)
+        {
+            context.Abort();
+            throw;
         }
     }
 

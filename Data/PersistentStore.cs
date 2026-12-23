@@ -266,6 +266,10 @@ public sealed class PersistentStore
 
     public bool HasCommand(long instanceId, string transferId) => WithDatabase(db => db.SecondaryCommands.Any(command => command.InstanceId == instanceId && command.TransferId == transferId));
 
+    public List<JobStep> FindSteps(long jobId, string stage) => WithDatabase(db => db.JobSteps.AsNoTracking().Where(step => step.TransferJobId == jobId && step.Stage == stage).ToList());
+
+    public List<TransferJob> FindJobs(string state) => WithDatabase(db => db.TransferJobs.AsNoTracking().Where(job => job.State == state).ToList());
+
     /// <summary>The commands that wait for a Secondary or run on one.</summary>
     public List<SecondaryCommand> OpenCommands() => WithDatabase(db => db.SecondaryCommands.AsNoTracking().Where(command => command.State == "Queued" || command.State == "Running").ToList());
 
@@ -481,6 +485,15 @@ public sealed class PersistentStore
 
     /// <summary>Changes one job; false when it does not exist.</summary>
     public bool UpdateJob(long id, Action<TransferJob> change) => UpdateRow(id, change);
+
+    /// <summary>Changes a run and its job in one step: with two, an end in between leaves a job that is "Läuft" for ever. False when the run does not exist.</summary>
+    public bool UpdateRun(long jobId, Action<TransferJob, BackupTask?> change) => Write(db =>
+    {
+        var job = db.TransferJobs.FirstOrDefault(item => item.Id == jobId);
+        if (job is null) return false;
+        change(job, db.Tasks.FirstOrDefault(item => item.Id == job.TaskId));
+        return true;
+    });
 
     /// <summary>Changes one command; false when it does not exist.</summary>
     public bool UpdateCommand(long id, Action<SecondaryCommand> change) => UpdateRow(id, change);

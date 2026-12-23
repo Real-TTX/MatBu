@@ -61,7 +61,7 @@ public sealed partial class BackupTaskExecutor
         if (sourceInstance.Role == InstanceRole.Primary)
         {
             await using var session = await repositories.OpenAsync(target, SessionOf(order), cancellationToken);
-            result = await RunSnapshotHereAsync(order, session, new JobProgress(store, job.Id), cancellationToken);
+            result = await RunSnapshotHereAsync(order, session, new JobProgress(store, job.Id), targetInstance, cancellationToken);
         }
         else if (sourceInstance.Id == targetInstance.Id)
         {
@@ -101,7 +101,8 @@ public sealed partial class BackupTaskExecutor
         }
         // Before the first run.
         catch (RepositoryNotFoundException) { }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        // A target that is out of contact would keep the run itself waiting for the same time once more.
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !(isBefore && commands.IsAway(targetInstance)))
         {
             // A target that does not answer is reported by the run itself.
             logger.LogWarning(ex, "Old versions of task {TaskId} could not be deleted", task.Id);
@@ -122,36 +123,25 @@ public sealed partial class BackupTaskExecutor
     }
 
     /// <summary>
-    /// A frozen mount holds its caller in the kernel, and no cancellation ends that. Such a run is left behind: the job ends with a message and makes room for the
-    /// others, and a next run of the same group waits until this one is gone, because both would write the same state.
+    /// A run that hangs in a frozen mount is left behind: the job ends with a message and makes room for the others, and a next run of the same group waits until this
+    /// one is gone, because both would write the same state.
     /// </summary>
-    private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, CancellationToken cancellationToken)
+    private async Task<SnapshotRunResult> RunSnapshotHereAsync(SnapshotOrder order, IRepositorySession session, JobProgress progress, MatBuInstance targetInstance, CancellationToken cancellationToken)
     {
         if (_hanging.TryGetValue(order.Group, out var earlier) && !earlier.IsCompleted)
             throw new IOException("Der vorige Lauf hängt noch in einem Zugriff auf die Quelle oder das Ziel fest. Sobald sie wieder antworten oder MatBu neu gestartet wurde, geht es weiter.");
         var window = StallWindow ?? TimeSpan.FromSeconds(transferSettings.Read().SecondaryBuildStallSeconds);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var token = stop.Token;
-        var running = Task.Run(() => snapshotRunner.RunAsync(order, session, progress, token), CancellationToken.None);
-        var isStalled = false;
-        while (await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)) != running && !cancellationToken.IsCancellationRequested && !isStalled)
-            isStalled = progress.IsSilentFor(window);
-        if (!running.IsCompleted)
+        return await StallRules.WatchAsync(token => snapshotRunner.RunAsync(order, session, progress, token), () =>
         {
-            stop.Cancel();
-            if (await Task.WhenAny(running, Task.Delay(CancelPatience, CancellationToken.None)) != running)
-            {
-                _hanging[order.Group] = running;
-                logger.LogWarning("The run of {Group} hangs in its source or its target and is left behind", order.Group);
-                _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "The run of {Group} that was left behind has ended", order.Group), TaskScheduler.Default);
-                cancellationToken.ThrowIfCancellationRequested();
-                throw new IOException(Reason());
-            }
-        }
-        try { return await running; }
-        catch (OperationCanceledException) when (isStalled && !cancellationToken.IsCancellationRequested) { throw new IOException(Reason()); }
-
-        string Reason() => StallRules.Explain(window, progress.Current);
+            // The session bridges that for a while, and says so when it is too long.
+            if (commands.IsAway(targetInstance)) progress.CountFromNow();
+            return progress.IsSilentFor(window);
+        }, () => StallRules.Explain(window, progress.Current), CancelPatience, running =>
+        {
+            _hanging[order.Group] = running;
+            logger.LogWarning("The run of {Group} hangs in its source or its target and is left behind", order.Group);
+            _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "The run of {Group} that was left behind has ended", order.Group), TaskScheduler.Default);
+        }, cancellationToken);
     }
 
     private void RecordVersion(BackupTask task, TransferJob job, SnapshotRunResult result)
@@ -204,20 +194,19 @@ public sealed partial class BackupTaskExecutor
         foreach (var warning in result.Warnings.Take(shown)) AppendStep(job.Id, "Hinweis", "Warning", warning, sourceInstance.Name, job.SourceLocation);
         if (result.WarningCount > shown) AppendStep(job.Id, "Hinweis", "Warning", $"Insgesamt gibt es {RunFormat.Count(result.WarningCount)} Hinweise; nur die ersten stehen hier.", sourceInstance.Name, job.SourceLocation);
 
-        MarkJob(job.Id, "Completed", stats.Bytes, stats.Bytes, destination, speed: 0, resolvedDestination: destination);
+        // The connection was gone for so long that this version is not the backup this start was meant to make.
+        var isTooOld = result.WasCompletedBefore && DateTimeOffset.UtcNow - version.CreatedUtc > TimeSpan.FromHours(1);
+        Complete(job.Id, stats.Bytes, destination, taskState: isTooOld ? "Geplant" : "Gesichert");
         var saved = $"{RunFormat.Count(stats.Files)} Dateien, {RunFormat.Bytes(stats.Bytes)}. Gelesen: {RunFormat.Bytes(stats.ReadBytes)}, neu gespeichert: {RunFormat.Bytes(stats.StoredBytes)}.";
         AppendStep(job.Id, "Sicherung", "Completed", saved, targetInstance.Name, destination, stats.StoredBytes, stats.Bytes);
         if (result.SourceShrank)
             AppendStep(job.Id, "Retention", "Warning", $"Die Quelle ist stark geschrumpft (vorher {RunFormat.Count(result.ParentFiles)} Dateien, jetzt {RunFormat.Count(stats.Files)}). Alte Versionen bleiben deshalb erhalten, bis die Aufbewahrung im Job wieder freigegeben wird.", sourceInstance.Name, job.SourceLocation);
 
-        // The connection was gone for so long that this version is not the backup this start was meant to make.
-        if (result.WasCompletedBefore && DateTimeOffset.UtcNow - version.CreatedUtc > TimeSpan.FromHours(1))
+        if (isTooOld)
         {
             AppendStep(job.Id, "Abschluss", "Completed", $"Diese Version war schon am {version.CreatedUtc.InAppZone():dd.MM.yyyy HH:mm} fertig, nur die Bestätigung ging verloren. Die Quelle wird jetzt noch einmal gesichert.", $"{sourceInstance.Name} → {targetInstance.Name}", destination);
-            MarkTask(task.Id, "Geplant");
             return;
         }
-        MarkTask(task.Id, "Gesichert");
         AppendStep(job.Id, "Abschluss", "Completed", $"Backup erfolgreich und am Ziel geprüft. Weg: {route}.", $"{sourceInstance.Name} → {targetInstance.Name}", destination, stats.StoredBytes, stats.Bytes);
         logger.LogInformation("Task {TaskId} ({TaskName}) saved version {Version} with {Files} files; {Stored} bytes were new", task.Id, task.Name, version.Id, stats.Files, stats.StoredBytes);
     }
@@ -241,6 +230,9 @@ public sealed partial class BackupTaskExecutor
         {
             lock (_gate) return Stopwatch.GetElapsedTime(_movedAt) >= StallRules.PatienceFor(window, _last?.Current);
         }
+
+        /// <summary>The silence until now had another reason.</summary>
+        public void CountFromNow() { lock (_gate) _movedAt = Stopwatch.GetTimestamp(); }
 
         public void Report(SnapshotProgress value)
         {

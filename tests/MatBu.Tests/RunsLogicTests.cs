@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
@@ -162,6 +163,35 @@ public sealed class RunsLogicTests : IDisposable
 
         // Asking again changes nothing and is no error.
         Assert.Equal(CancelOutcome.Requested, TransferJobLogic.Cancel(Admin, 102));
+    }
+
+    [Fact]
+    public void Cancel_AlsoARunThatWaitsForItsSecondary()
+    {
+        _store.UpdateJob(102, job => job.State = TransferJobLogic.Waiting);
+        Assert.Equal(CancelOutcome.Requested, TransferJobLogic.Cancel(Operator, 102));
+        Assert.True(Job(102).CancelRequested);
+        Assert.Contains(TransferJobLogic.Waiting, TransferJobLogic.States);
+    }
+
+    /// <summary>It is no failure, so nothing else would tell the monitoring that there is no backup.</summary>
+    [Theory]
+    [InlineData(50, "Wartet auf Standort B", true)]
+    [InlineData(61, "Wartet auf Standort B", false)]
+    [InlineData(61, JobPhase.Queued, true)]
+    public void Health_ARunThatWaitsForItsSiteForMoreThanAnHourRaisesAnAlarm(int minutes, string phase, bool isHealthy)
+    {
+        _store.Update(data =>
+        {
+            data.Tasks.Clear();
+            data.TransferJobs.Clear();
+            data.TransferJobs.Add(new TransferJob { Id = 103, TaskId = 20, State = TransferJobLogic.Waiting, Phase = phase, UpdateDate = Now.AddMinutes(-minutes) });
+        });
+
+        var (healthy, payload) = MonitoringLogic.Health(Admin, null);
+
+        Assert.Equal(isHealthy, healthy);
+        Assert.Equal(isHealthy ? 0 : 1, JsonSerializer.SerializeToElement(payload).GetProperty("jobs").GetProperty("waiting").GetInt32());
     }
 
     [Fact]
