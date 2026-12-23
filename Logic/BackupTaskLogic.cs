@@ -170,7 +170,10 @@ public static class BackupTaskLogic
             .GroupBy(job => job.TaskId)
             .ToDictionary(group => group.Key, group => group.MaxBy(job => job.CreateDate)!.Id);
 
-        var waiting = data.TransferJobs.Where(job => job.State == TransferJobLogic.Waiting).ToLookup(job => job.TaskId, job => job.Phase);
+        // A run that bridges an outage still counts as running for the first half hour.
+        var waiting = data.TransferJobs
+            .Where(job => job.State == TransferJobLogic.Waiting || job.State == TransferJobLogic.Running && (job.Phase == JobPhase.WaitingFor(job.SourceInstanceName) || job.Phase == JobPhase.WaitingFor(job.TargetInstanceName)))
+            .ToLookup(job => job.TaskId, job => job.Phase);
 
         string ObjectName(long id) => objects.TryGetValue(id, out var item) ? item.Name : $"Object #{id}";
         string InstanceName(long objectId) => !objects.TryGetValue(objectId, out var item)

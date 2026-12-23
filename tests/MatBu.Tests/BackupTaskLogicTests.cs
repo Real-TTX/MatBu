@@ -319,6 +319,23 @@ public sealed class BackupTaskLogicTests : IDisposable
         Assert.Equal("Job 12", BackupTaskLogic.List(biz, new BackupTaskQuery(Sort: BackupTaskLogic.SortByUpdated)).Items[0].Task.Name);
     }
 
+    [Theory]
+    [InlineData("Running", "Wartet auf Standort B", "Wartet auf Standort B")]
+    [InlineData("Queued", "Wartet auf Standort B", "Wartet auf Standort B")]
+    [InlineData("Running", "Überträgt", null)]
+    [InlineData("Fehler", "Wartet auf Standort B", null)]
+    public void The_list_says_when_a_run_waits_for_a_site(string state, string phase, string? expected)
+    {
+        var biz = As(_admin);
+        var input = ValidTask();
+        input.Name = "Fotos";
+        BackupTaskLogic.Save(biz, null, input);
+        var id = BackupTaskLogic.List(biz, new BackupTaskQuery()).Items.Single().Task.Id;
+        biz.Store.Update(data => data.TransferJobs.Add(new TransferJob { Id = 7, TaskId = id, State = state, Phase = phase, SourceInstanceName = "Standort B", TargetInstanceName = "Primary" }));
+
+        Assert.Equal(expected, BackupTaskLogic.List(biz, new BackupTaskQuery()).Items.Single().WaitingPhase);
+    }
+
     [Fact]
     public void TheFormSavesTheScheduleFromItsParts()
     {
