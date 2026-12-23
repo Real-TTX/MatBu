@@ -1,6 +1,7 @@
 using System.Net;
 using MatBu.Data;
 using MatBu.Models;
+using MatBu.Platform;
 using MatBu.Services;
 using MatBu.Tests.Engine;
 using MatBu.Tests.Platform;
@@ -149,6 +150,20 @@ public sealed class UnreadableFilesTests
 
         settings.Save(new NotificationSettings { SmtpHost = "mail.example.com", SmtpUsername = "backup", SmtpPassword = "neu" });
         Assert.DoesNotContain("nicht mehr lesbar", await browser.GetStringAsync("/Settings/Notifications"));
+    }
+
+    [Fact]
+    public async Task Connections_that_cannot_be_looked_at_do_not_end_the_start()
+    {
+        using var site = new MatBuFactory();
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(site.DataPath, "matplatform")).FullName, "bindings.json");
+        await File.WriteAllTextAsync(path, "{}");
+        // Like a disk that does not answer, or the other container of the installation, which moves the same file at the same moment.
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        MatBuPlatform.SetAsideUnreadableFiles(site.DataPath, NullLogger.Instance);
+
+        Assert.True(File.Exists(path));
     }
 
     [Fact]

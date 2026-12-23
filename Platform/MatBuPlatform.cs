@@ -40,6 +40,12 @@ public sealed class MatBuPlatform(
                 if (document.RootElement.ValueKind != JsonValueKind.Null) continue;
             }
             catch (JsonException) { }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The other container of the installation has just moved it, or the disk does not answer: MatBu starts all the same.
+                logger.LogWarning(exception, "{File} cannot be looked at now", path);
+                continue;
+            }
             logger.LogError("{File} is unreadable and is now called {Aside}", path, DurableFile.SetAside(path) ?? path);
         }
     }
