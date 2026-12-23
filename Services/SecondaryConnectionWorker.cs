@@ -42,8 +42,7 @@ public sealed partial class SecondaryConnectionWorker(
 
     // Keepalive so the primary's idle watchdog does not kill a long-but-live build/transfer (Settings → Transfer).
     private TimeSpan HeartbeatInterval => TimeSpan.FromSeconds((transferSettings?.Read() ?? TransferSettings.FromEnvironmentDefaults()).SecondaryHeartbeatSeconds);
-    // Upper bound on how long the build may make no observable forward progress before we let the watchdog
-    // trip anyway (guards against masking a genuinely frozen source read).
+    // How long a command may show no sign of life before it is ended.
     private TimeSpan MaxSilentBuildWindow => StallWindow ?? TimeSpan.FromSeconds((transferSettings?.Read() ?? TransferSettings.FromEnvironmentDefaults()).SecondaryBuildStallSeconds);
     /// <summary>Instead of the setting, which begins at two minutes; used only by tests.</summary>
     internal TimeSpan? StallWindow { get; set; }
@@ -66,8 +65,6 @@ public sealed partial class SecondaryConnectionWorker(
     private static readonly TimeSpan CompletionPatience = new RepositoryConnectionOptions().Patience;
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(1);
     private readonly ConcurrentDictionary<long, (long SentAt, string Phase)> _lastProgress = new();
-    // Per-command cancellation, so a 409 stop directive on the /progress back-channel can abort the in-flight command.
-    private readonly ConcurrentDictionary<long, CancellationTokenSource> _commandCts = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -97,17 +94,18 @@ public sealed partial class SecondaryConnectionWorker(
                 if (problem is not null) logger.LogInformation("Connected to the Primary");
                 problem = null;
                 if (command is null) await Task.Delay(PollPause, stoppingToken);
-                else if (!StartInBackground(client, command, stoppingToken)) await HandleAsync(client, command, stoppingToken);
+                else Start(client, command, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
                 if (problem != ex.Message) logger.LogWarning(ex, "No connection to the Primary; trying again until it answers");
                 problem = ex.Message;
+                Interlocked.Exchange(ref _unreachableAt, Stopwatch.GetTimestamp());
                 await Task.Delay(RetryPause, stoppingToken);
             }
         }
-        await WaitForBackgroundAsync();
+        await WaitForCommandsAsync();
     }
 
     private async Task<SecondaryCommandEnvelope?> PollAsync(HttpClient client, CancellationToken cancellationToken)
@@ -144,13 +142,13 @@ public sealed partial class SecondaryConnectionWorker(
         public SecondaryCommandKind? KnownKind => Enum.TryParse<SecondaryCommandKind>(Kind.ToString(), ignoreCase: true, out var kind) && Enum.IsDefined(kind) ? kind : null;
     }
 
-    private async Task HandleAsync(HttpClient client, SecondaryCommandEnvelope command, CancellationToken appCancellation)
+    private async Task HandleAsync(HttpClient client, RunningCommand running, Task turn, Task earlier, CancellationToken appCancellation)
     {
-        using var cmdCts = CancellationTokenSource.CreateLinkedTokenSource(appCancellation);
-        _commandCts[command.Id] = cmdCts;
-        var cancellationToken = cmdCts.Token;
+        var command = running.Envelope;
+        var cancellationToken = running.Token;
         try
         {
+            await WaitForTurnAsync(client, command.Id, turn, earlier, cancellationToken);
             switch (command.Kind)
             {
                 case SecondaryCommandKind.ObjectTest:
@@ -223,7 +221,8 @@ public sealed partial class SecondaryConnectionWorker(
                 {
                     var payload = JsonSerializer.Deserialize<SecondaryArchiveExportPayload>(command.PayloadJson) ?? throw new InvalidOperationException("Restore-Export-Payload fehlt.");
                     var prepared = await RunWithHeartbeatAsync(client, command.Id, 0, 0, 0, JobPhase.Reading,
-                        ct => restoreArchives.PrepareSecondaryExportAsync(payload, command.TransferId, ct), cancellationToken);
+                        ct => restoreArchives.PrepareSecondaryExportAsync(payload, command.TransferId, ct),
+                        StillAnswers(payload.Kind, payload.Location, payload.SmbUsername, payload.SmbPassword), cancellationToken);
                     try
                     {
                         var length = new FileInfo(prepared.ArchivePath).Length;
@@ -249,7 +248,8 @@ public sealed partial class SecondaryConnectionWorker(
                         {
                             await archiveService.ApplyRestoreArchiveAsync(payload.Target.Kind, payload.Target.Location, archive, ct);
                             return true;
-                        }, cancellationToken);
+                            // Docker tells nothing about a volume.
+                        }, payload.Target.Kind == ObjectKind.DockerVolume ? TakesTimeFor(payload.TotalBytes) : StillAnswers(payload.Target), cancellationToken);
                         var destination = FormatRestoreDestination(payload.Target, payload.RestoreFolderName);
                         await CompleteAsync(client, command.Id, true, JsonSerializer.Serialize(destination), "", cancellationToken);
                     }
@@ -283,11 +283,11 @@ public sealed partial class SecondaryConnectionWorker(
                             ct,
                             payload.Source.IncludedPaths,
                             bytes => Interlocked.Exchange(ref scanned, bytes)),
-                        cancellationToken,
-                        () => Interlocked.Read(ref scanned));
+                        () => Interlocked.Read(ref scanned),
+                        cancellationToken, Counted.Read);
                     preparation.Manifest.Method = payload.Method;
                     var accepted = await RunWithHeartbeatAsync(client, command.Id, 0, preparation.Manifest.TotalBytes, preparation.Manifest.TotalBytes, JobPhase.Transferring,
-                        ct => UploadIncrementalManifestAsync(client, command.TransferId, preparation.Manifest, ct), cancellationToken);
+                        ct => UploadIncrementalManifestAsync(client, command.TransferId, preparation.Manifest, ct), HasItsOwnLimit, cancellationToken);
                     await PushIncrementalChunksAsync(client, command, preparation, accepted, cancellationToken);
                     await CompleteAsync(client, command.Id, true, JsonSerializer.Serialize(accepted with { MissingHashes = [] }, JsonOptions), "", cancellationToken);
                     TryDeleteDirectory(preparation.WorkingDirectory);
@@ -325,7 +325,7 @@ public sealed partial class SecondaryConnectionWorker(
                         ? null
                         : (payload.Target.SmbUsername!, payload.Target.SmbPassword!);
                     var result = await RunWithHeartbeatAsync(client, command.Id, manifest.StoredBytes, manifest.StoredBytes, 0, JobPhase.Writing,
-                        ct => incrementalRepository.ApplyWithoutPrimaryCatalogAsync(task, target, job, manifest, previous, credential, ct), cancellationToken);
+                        ct => incrementalRepository.ApplyWithoutPrimaryCatalogAsync(task, target, job, manifest, previous, credential, ct), StillAnswers(payload.Target), cancellationToken);
                     await CompleteAsync(client, command.Id, true, JsonSerializer.Serialize(result, JsonOptions), "", cancellationToken);
                     TryDeleteDirectory(incrementalSources.TransferDirectory(command.TransferId));
                     break;
@@ -356,7 +356,7 @@ public sealed partial class SecondaryConnectionWorker(
                         {
                             await incrementalRepository.CreateSnapshotArchiveAsync(task, target, payload.SnapshotToken, credential, outputPath, ct);
                             return true;
-                        }, cancellationToken);
+                        }, StillAnswers(payload.Target), cancellationToken);
                         var length = new FileInfo(outputPath).Length;
                         await PushSourceAsync(client, command, outputPath, 0, length, cancellationToken);
                         await CompleteAsync(client, command.Id, true, JsonSerializer.Serialize(new { Bytes = length }), "", cancellationToken);
@@ -391,7 +391,7 @@ public sealed partial class SecondaryConnectionWorker(
                             payload.RetainedSnapshotTokens,
                             credential,
                             ct),
-                        cancellationToken);
+                        StillAnswers(payload.Target), cancellationToken);
                     await CompleteAsync(client, command.Id, true, JsonSerializer.Serialize(result, JsonOptions), "", cancellationToken);
                     break;
                 }
@@ -413,28 +413,37 @@ public sealed partial class SecondaryConnectionWorker(
                 default: throw new InvalidOperationException($"Unbekannter Secondary-Befehl: {command.Kind}");
             }
         }
-        catch (OperationCanceledException) when (cmdCts.IsCancellationRequested && !appCancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (appCancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (running.StopReason is { } reason)
         {
-            // User-initiated cancel: report it (Complete maps it to "Cancelled" via the command flag) and
-            // reclaim the secondary's source cache. The command handlers' own finally blocks release any lease.
-            logger.LogInformation("Secondary command {CommandId} was cancelled by the user", command.Id);
+            // Report it (Complete maps a cancel to "Cancelled" via the command flag) and reclaim the secondary's
+            // source cache. The command handlers' own finally blocks release any lease.
+            if (reason == CancelledByUser) logger.LogInformation("Secondary command {CommandId} was cancelled by the user", command.Id);
+            else logger.LogWarning(ex, "Secondary command {CommandId} was ended: {Reason}", command.Id, reason);
             if (command.Kind is SecondaryCommandKind.ExportSource or SecondaryCommandKind.StreamSourceToTarget
                 && Guid.TryParse(command.TransferId, out _))
             {
                 try { transfers.CleanupSourceArtifacts(command.TransferId); } catch (Exception cleanupEx) { logger.LogWarning(cleanupEx, "Cancel cleanup failed for {CommandId}", command.Id); }
             }
-            await CompleteAsync(client, command.Id, false, "", "Vom Benutzer abgebrochen", CancellationToken.None);
+            await TryCompleteAsync(reason);
         }
-        catch (OperationCanceledException) when (appCancellation.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Secondary command {CommandId} failed", command.Id);
-            await CompleteAsync(client, command.Id, false, "", ex.Message, CancellationToken.None);
+            await TryCompleteAsync(ex.Message);
         }
         finally
         {
-            _commandCts.TryRemove(command.Id, out _);
+            _commands.TryRemove(command.Id, out _);
             _lastProgress.TryRemove(command.Id, out _);
+            running.Dispose();
+        }
+
+        async Task TryCompleteAsync(string error)
+        {
+            try { await CompleteAsync(client, command.Id, false, "", error, appCancellation); }
+            catch (OperationCanceledException) when (appCancellation.IsCancellationRequested) { }
+            catch (Exception ex) { logger.LogWarning(ex, "Command {CommandId} could not be answered; the Primary hands it out again", command.Id); }
         }
     }
 
@@ -503,7 +512,6 @@ public sealed partial class SecondaryConnectionWorker(
         long releasedUpTo = 0;
         long lastObservedAvailable = -1;
         long lastSourceBytes = -1;
-        var lastForwardAt = started.Elapsed;
         var lastHeartbeat = started.Elapsed;
         GatewayStreamingWriteResult? write = null;
         while (true)
@@ -523,7 +531,7 @@ public sealed partial class SecondaryConnectionWorker(
                     write = await RunWithHeartbeatAsync(
                         client, command.Id, synced, latest.EstimatedStoredBytes, latest.SourceBytes, JobPhase.Writing,
                         ct => transfers.SyncTargetCheckpointAsync(command.TransferId, payload.Target, availablePath, final: false, ct),
-                        cancellationToken);
+                        StillAnswers(payload.Target), cancellationToken);
                 }
                 catch (FileNotFoundException) when (File.Exists(finalPath))
                 {
@@ -543,13 +551,13 @@ public sealed partial class SecondaryConnectionWorker(
             {
                 // Liveness = the source is still being read/compressed (SourceBytes grows), the cache file
                 // grows, or we are deliberately throttled. File length alone misses long compressible spans.
-                if (available > lastObservedAvailable || latest.SourceBytes > lastSourceBytes || transfers.IsThrottled(command.TransferId)) lastForwardAt = started.Elapsed;
+                if (available > lastObservedAvailable || latest.SourceBytes > lastSourceBytes || transfers.IsThrottled(command.TransferId)) MarkMoved(command.Id);
                 lastObservedAvailable = Math.Max(lastObservedAvailable, available);
                 lastSourceBytes = Math.Max(lastSourceBytes, latest.SourceBytes);
-                if (started.Elapsed - lastHeartbeat >= HeartbeatInterval && started.Elapsed - lastForwardAt < MaxSilentBuildWindow)
+                if (started.Elapsed - lastHeartbeat >= HeartbeatInterval)
                 {
                     var phase = transfers.IsThrottled(command.TransferId) ? JobPhase.ReadPausedSlowTransfer : JobPhase.Reading;
-                    await ProgressAsync(client, command.Id, synced, latest.EstimatedStoredBytes, 0, cancellationToken, latest.SourceBytes, write?.WrittenBytes ?? 0, latest.SpeedBytesPerSecond, 0, phase, latest.EstimatedSourceBytes, latest.EstimatedStoredBytes);
+                    await ProgressAsync(client, command.Id, synced, latest.EstimatedStoredBytes, 0, cancellationToken, latest.SourceBytes, write?.WrittenBytes ?? 0, latest.SpeedBytesPerSecond, 0, phase, latest.EstimatedSourceBytes, latest.EstimatedStoredBytes, hasMoved: false);
                     lastHeartbeat = started.Elapsed;
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
@@ -561,7 +569,7 @@ public sealed partial class SecondaryConnectionWorker(
             write = await RunWithHeartbeatAsync(
                 client, command.Id, metrics.StoredBytes, metrics.StoredBytes, metrics.SourceBytes, JobPhase.Finalizing,
                 ct => transfers.SyncTargetCheckpointAsync(command.TransferId, payload.Target, archive, final: true, ct, metrics.StoredBytes, metrics.Sha256),
-                cancellationToken);
+                StillAnswers(payload.Target), cancellationToken);
             await ProgressAsync(client, command.Id, metrics.StoredBytes, metrics.StoredBytes, 0, cancellationToken, metrics.SourceBytes, write.WrittenBytes, 0, 0, JobPhase.Finalizing, metrics.SourceBytes, metrics.StoredBytes);
             return new SecondaryLocalStreamingResult(metrics, write.Destination);
         }
@@ -581,7 +589,6 @@ public sealed partial class SecondaryConnectionWorker(
         long releasedUpTo = 0;
         long lastObservedAvailable = -1;
         long lastSourceBytes = -1;
-        var lastForwardAt = started.Elapsed;
         var lastHeartbeat = started.Elapsed;
         // Continuing an earlier run: the archive is built again from the first byte, so its beginning is compared with what the Primary already
         // has. "verified" is how far that beginning has been read; from the checkpoint on nothing is compared, everything is sent.
@@ -618,7 +625,7 @@ public sealed partial class SecondaryConnectionWorker(
                 {
                     await EnsureResumableAsync(client, command.TransferId, offset, Convert.ToHexStringLower(prefix.GetHashAndReset()), ct);
                     return true;
-                }, cancellationToken);
+                }, TakesTimeFor(offset), cancellationToken);
                 resuming = false;
                 continue;
             }
@@ -663,13 +670,13 @@ public sealed partial class SecondaryConnectionWorker(
             {
                 transfers.ReportConsumed(command.TransferId, resuming ? verified : offset);
                 var current = progress();
-                if (available > lastObservedAvailable || current.SourceBytes > lastSourceBytes || transfers.IsThrottled(command.TransferId)) lastForwardAt = started.Elapsed;
+                if (available > lastObservedAvailable || current.SourceBytes > lastSourceBytes || transfers.IsThrottled(command.TransferId)) MarkMoved(command.Id);
                 lastObservedAvailable = Math.Max(lastObservedAvailable, available);
                 lastSourceBytes = Math.Max(lastSourceBytes, current.SourceBytes);
-                if (started.Elapsed - lastHeartbeat >= HeartbeatInterval && started.Elapsed - lastForwardAt < MaxSilentBuildWindow)
+                if (started.Elapsed - lastHeartbeat >= HeartbeatInterval)
                 {
                     var phase = resuming ? JobPhase.Resuming : transfers.IsThrottled(command.TransferId) ? JobPhase.ReadPausedSlowTransfer : JobPhase.Reading;
-                    await ProgressAsync(client, command.Id, offset, current.EstimatedStoredBytes, 0, cancellationToken, current.SourceBytes, 0, current.SpeedBytesPerSecond, 0, phase, current.EstimatedSourceBytes, current.EstimatedStoredBytes);
+                    await ProgressAsync(client, command.Id, offset, current.EstimatedStoredBytes, 0, cancellationToken, current.SourceBytes, 0, current.SpeedBytesPerSecond, 0, phase, current.EstimatedSourceBytes, current.EstimatedStoredBytes, hasMoved: false);
                     lastHeartbeat = started.Elapsed;
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
@@ -746,7 +753,7 @@ public sealed partial class SecondaryConnectionWorker(
                 var answer = await SendSourceChunkAsync(client, command, jobId, total, total, sha256, true, [], ct);
                 if (!answer.Pending) return answer;
             }
-        }, cancellationToken);
+        }, TakesTimeFor(total), cancellationToken);
         if (!result.Success || !result.Completed) throw new IOException(result.Message);
     }
 
@@ -785,7 +792,7 @@ public sealed partial class SecondaryConnectionWorker(
         {
             var hash = await ArchiveIntegrity.ComputeSha256Async(archivePath, ct);
             return (hash, await GetOffsetAsync(client, $"/api/secondary/transfers/{command.TransferId}/source-status?sha256={hash}", ct));
-        }, cancellationToken);
+        }, TakesTimeFor(total), cancellationToken);
         var started = Stopwatch.StartNew();
         while (offset < total)
         {
@@ -847,7 +854,7 @@ public sealed partial class SecondaryConnectionWorker(
                     Interlocked.Add(ref sent, count);
                 });
                 return request;
-            }, ct, BlockSilence), cancellationToken, () => Interlocked.Read(ref sent), isTransfer: true);
+            }, ct, BlockSilence), () => Interlocked.Read(ref sent), cancellationToken, Counted.Transferred);
             response.EnsureSuccessStatusCode();
             transferred += new FileInfo(path).Length;
             var speed = (long)(transferred / Math.Max(0.001, started.Elapsed.TotalSeconds));
@@ -877,7 +884,7 @@ public sealed partial class SecondaryConnectionWorker(
                 {
                     Interlocked.Exchange(ref received, 0);
                     return incrementalSources.ReceiveChunkAsync(command.TransferId, hash, body, stop);
-                }, ct), cancellationToken, () => Interlocked.Read(ref received), isTransfer: true);
+                }, ct), () => Interlocked.Read(ref received), cancellationToken, Counted.Transferred);
             var speed = (long)(transferred / Math.Max(0.001, started.Elapsed.TotalSeconds));
             await ProgressAsync(client, command.Id, transferred, total, speed, cancellationToken);
         }
@@ -885,7 +892,7 @@ public sealed partial class SecondaryConnectionWorker(
         {
             await incrementalSources.VerifyChangedChunksAsync(manifest, command.TransferId, ct);
             return true;
-        }, cancellationToken);
+        }, TakesTimeFor(manifest.StoredBytes), cancellationToken);
         return manifest;
     }
 
@@ -930,7 +937,7 @@ public sealed partial class SecondaryConnectionWorker(
                     await output.WriteAsync(block, cancellationToken);
                 offset = new FileInfo(partial).Length;
                 write = await RunWithHeartbeatAsync(client, command.Id, offset, status.TotalBytes, 0, JobPhase.Writing,
-                    ct => transfers.SyncTargetCheckpointAsync(command.TransferId, payload.Target, partial, final: false, ct), cancellationToken);
+                    ct => transfers.SyncTargetCheckpointAsync(command.TransferId, payload.Target, partial, final: false, ct), StillAnswers(payload.Target), cancellationToken);
                 var speed = (long)(offset / Math.Max(0.001, started.Elapsed.TotalSeconds));
                 await ProgressAsync(client, command.Id, offset, Math.Max(status.TotalBytes, status.AvailableBytes), speed, cancellationToken, 0, write.WrittenBytes, 0, speed);
                 lastHeartbeat = started.Elapsed;
@@ -946,7 +953,7 @@ public sealed partial class SecondaryConnectionWorker(
                     {
                         await ArchiveIntegrity.VerifySha256Async(partial, status.Sha256, ct);
                         return await transfers.SyncTargetCheckpointAsync(command.TransferId, payload.Target, partial, final: true, ct, status.TotalBytes, status.Sha256);
-                    }, cancellationToken);
+                    }, StillAnswers(payload.Target), cancellationToken);
                 }
                 catch (InvalidDataException)
                 {
@@ -984,7 +991,7 @@ public sealed partial class SecondaryConnectionWorker(
         try
         {
             return await RunWithHeartbeatAsync(client, command.Id, payload.TotalBytes, payload.TotalBytes, 0, JobPhase.Writing,
-                ct => transfers.ApplyTargetArchiveAsync(final, command.TransferId, payload.Target, ct), cancellationToken);
+                ct => transfers.ApplyTargetArchiveAsync(final, command.TransferId, payload.Target, ct), StillAnswers(payload.Target), cancellationToken);
         }
         finally { try { File.Delete(final); } catch { } }
     }
@@ -1000,7 +1007,7 @@ public sealed partial class SecondaryConnectionWorker(
         {
             try
             {
-                await ArchiveIntegrity.VerifySha256Async(final, expectedSha256, cancellationToken);
+                await VerifyAsync(final);
                 return final;
             }
             catch (InvalidDataException) { File.Delete(final); }
@@ -1042,17 +1049,20 @@ public sealed partial class SecondaryConnectionWorker(
             catch (Exception ex) when (IsRetriable(ex) && offset > before) { logger.LogWarning("Transfer {TransferId} continues at {Offset}: {Message}", command.TransferId, offset, ex.Message); }
         }
 
-        try
-        {
-            await RunWithHeartbeatAsync(client, command.Id, offset, offset, 0, JobPhase.Integrity, async ct =>
-            {
-                await ArchiveIntegrity.VerifySha256Async(partial, expectedSha256, ct);
-                return true;
-            }, cancellationToken);
-        }
+        try { await VerifyAsync(partial); }
         catch (InvalidDataException) { File.Delete(partial); throw; }
         File.Move(partial, final, overwrite: true);
         return final;
+
+        async Task VerifyAsync(string path)
+        {
+            var length = new FileInfo(path).Length;
+            await RunWithHeartbeatAsync(client, command.Id, length, length, 0, JobPhase.Integrity, async ct =>
+            {
+                await ArchiveIntegrity.VerifySha256Async(path, expectedSha256, ct);
+                return true;
+            }, TakesTimeFor(length), cancellationToken);
+        }
     }
 
     private static string FormatRestoreDestination(GatewayTargetRequest target, string restoreFolderName) => target.Kind == ObjectKind.DockerVolume
@@ -1155,6 +1165,7 @@ public sealed partial class SecondaryConnectionWorker(
     /// Tells the Primary how far a command is: at most once a second, except when the phase changes. A report that gets lost is no reason to
     /// stop the work; the answer 409 is, because the command was cancelled or given up.
     /// </summary>
+    /// <param name="hasMoved">False: it only says that the command still runs, which is no sign that its source and target do.</param>
     private async Task ProgressAsync(
         HttpClient client,
         long commandId,
@@ -1168,8 +1179,10 @@ public sealed partial class SecondaryConnectionWorker(
         long writeSpeed = 0,
         string? phase = null,
         long estimatedSource = 0,
-        long estimatedStored = 0)
+        long estimatedStored = 0,
+        bool hasMoved = true)
     {
+        if (hasMoved) MarkMoved(commandId);
         if (_lastProgress.TryGetValue(commandId, out var last) && last.Phase == (phase ?? "") && Stopwatch.GetElapsedTime(last.SentAt) < ProgressInterval && (total <= 0 || bytes < total)) return;
         _lastProgress[commandId] = (Stopwatch.GetTimestamp(), phase ?? "");
         await SendProgressAsync(client, commandId, new SecondaryCommandProgress(bytes, total, speed, "Secondary-Verbindung", bytesRead, bytesWritten, readSpeed, writeSpeed, phase, estimatedSource, estimatedStored), cancellationToken);
@@ -1192,10 +1205,10 @@ public sealed partial class SecondaryConnectionWorker(
             return;
         }
         using var answer = response;
-        // A 409 on the heartbeat is the primary's stop directive for a user-cancelled command: abort this command.
+        // A 409 on the heartbeat is the primary's stop directive: abort this command.
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            if (_commandCts.TryGetValue(commandId, out var cts)) cts.Cancel();
+            await StopAsync(commandId, response, cancellationToken);
             throw new OperationCanceledException($"Secondary-Kommando {commandId} wurde abgebrochen.");
         }
         if (!response.IsSuccessStatusCode) logger.LogDebug("Progress of command {CommandId} was answered with HTTP {Status}", commandId, (int)response.StatusCode);
@@ -1204,8 +1217,8 @@ public sealed partial class SecondaryConnectionWorker(
     /// <summary>
     /// Run a single long await (e.g. the final chunk PUT, during which the primary hashes the whole archive)
     /// while a background loop keeps posting heartbeats, so the primary's idle watchdog does not kill the
-    /// command at the very end. With <paramref name="activity"/> (a counter that grows while the operation moves on) the heartbeats stop
-    /// when nothing moves for longer than the stall window, so a frozen source is still noticed.
+    /// command at the very end. <paramref name="activity"/> is a counter that grows while the operation moves on;
+    /// when it does not for longer than the stall window, the command is ended.
     /// </summary>
     private async Task<T> RunWithHeartbeatAsync<T>(
         HttpClient client,
@@ -1215,26 +1228,27 @@ public sealed partial class SecondaryConnectionWorker(
         long sourceBytes,
         string phase,
         Func<CancellationToken, Task<T>> operation,
+        Func<long> activity,
         CancellationToken cancellationToken,
-        Func<long>? activity = null,
-        bool isTransfer = false)
+        Counted counted = Counted.Nothing)
     {
+        MarkMoved(commandId);
         using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var pump = Task.Run(async () =>
         {
-            var movedAt = Stopwatch.GetTimestamp();
-            long moved = -1;
+            long moved = 0;
             try
             {
                 while (!pumpCts.Token.IsCancellationRequested)
                 {
                     await Task.Delay(HeartbeatInterval, pumpCts.Token);
                     if (pumpCts.Token.IsCancellationRequested) break;
-                    var current = activity?.Invoke() ?? 0;
-                    if (activity is null || current != moved) (moved, movedAt) = (current, Stopwatch.GetTimestamp());
-                    if (Stopwatch.GetElapsedTime(movedAt) >= MaxSilentBuildWindow) continue;
-                    var (sent, read) = isTransfer ? (bytes + current, sourceBytes) : (bytes, Math.Max(sourceBytes, current));
-                    try { await ProgressAsync(client, commandId, sent, total, 0, pumpCts.Token, read, 0, 0, 0, phase, sourceBytes, total); }
+                    var current = activity();
+                    if (current != moved) MarkMoved(commandId);
+                    moved = current;
+                    var sent = counted == Counted.Transferred ? bytes + current : bytes;
+                    var read = counted == Counted.Read ? Math.Max(sourceBytes, current) : sourceBytes;
+                    try { await ProgressAsync(client, commandId, sent, total, 0, pumpCts.Token, read, 0, 0, 0, phase, sourceBytes, total, hasMoved: false); }
                     catch { /* heartbeat is best-effort */ }
                 }
             }
@@ -1250,6 +1264,50 @@ public sealed partial class SecondaryConnectionWorker(
             try { await pump; } catch { /* ignore */ }
         }
     }
+
+    /// <summary>What the activity of a step counts, for the live view.</summary>
+    private enum Counted { Nothing, Read, Transferred }
+
+    private void MarkMoved(long commandId)
+    {
+        if (_commands.TryGetValue(commandId, out var command)) command.Moved();
+    }
+
+    private Func<long> StillAnswers(GatewayTargetRequest target) => StillAnswers(target.Kind, target.Location, target.SmbUsername, target.SmbPassword);
+
+    /// <summary>The sign of life of a step that counts nothing itself: its folder or share still answers, if only with an error. A frozen one does not.</summary>
+    private Func<long> StillAnswers(ObjectKind kind, string location, string? username, string? password)
+    {
+        // Every question is a sign-in at a share.
+        var pause = TimeSpan.FromTicks(Math.Min(TimeSpan.FromMinutes(1).Ticks, MaxSilentBuildWindow.Ticks / 4));
+        long answers = 0;
+        var askedAt = Stopwatch.GetTimestamp();
+        var question = Task.CompletedTask;
+        return () =>
+        {
+            if (question.IsCompleted && Stopwatch.GetElapsedTime(askedAt) >= pause)
+            {
+                askedAt = Stopwatch.GetTimestamp();
+                question = Task.Run(async () =>
+                {
+                    try { await tester.TestAsync(new BackupObject { Kind = kind, Direction = ObjectDirection.Source, Location = location }, username, password, CancellationToken.None); }
+                    catch (Exception ex) { logger.LogDebug(ex, "{Location} answers with an error", location); }
+                    Interlocked.Increment(ref answers);
+                });
+            }
+            return Interlocked.Read(ref answers);
+        };
+    }
+
+    /// <summary>The sign of life of a step that reads this much and tells nothing meanwhile: it moves for as long as that may take on a slow disk.</summary>
+    private static Func<long> TakesTimeFor(long bytes)
+    {
+        var (began, allowed) = (Stopwatch.GetTimestamp(), TimeSpan.FromSeconds(bytes / (4.0 * 1024 * 1024)));
+        return () => Math.Min(Stopwatch.GetElapsedTime(began).Ticks, allowed.Ticks);
+    }
+
+    /// <summary>For a step that ends by itself when nothing moves.</summary>
+    private static long HasItsOwnLimit() => Stopwatch.GetTimestamp();
 
     private async Task CompleteAsync(HttpClient client, long commandId, bool success, string result, string error, CancellationToken cancellationToken)
     {
