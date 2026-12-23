@@ -303,6 +303,8 @@ internal sealed class MemoryShare
     /// <summary>So many more bytes fit.</summary>
     public long Room { get; set; } = long.MaxValue;
     public bool RefusesFlush { get; set; }
+    /// <summary>A server that does not give a file the name of another one, although it was asked to replace it.</summary>
+    public bool CannotReplace { get; set; }
     /// <summary>An older server that names neither file ids nor kinds of links.</summary>
     public bool KnowsOnlySimpleLists { get; set; }
     /// <summary>As Windows does it: while a program has a file open, the folder shows it as it was before.</summary>
@@ -492,7 +494,7 @@ internal sealed class MemoryShare
                 {
                     case FileRenameInformationType2 rename:
                         if (!share._nodes.ContainsKey(ParentOf(rename.FileName))) return NTStatus.STATUS_OBJECT_PATH_NOT_FOUND;
-                        if (share._nodes.TryGetValue(rename.FileName, out var present) && present != node && !rename.ReplaceIfExists) return NTStatus.STATUS_OBJECT_NAME_COLLISION;
+                        if (share._nodes.TryGetValue(rename.FileName, out var present) && present != node && (!rename.ReplaceIfExists || share.CannotReplace)) return NTStatus.STATUS_OBJECT_NAME_COLLISION;
                         share._nodes.Remove(share.PathOf(node));
                         share._nodes[rename.FileName] = node;
                         return NTStatus.STATUS_SUCCESS;

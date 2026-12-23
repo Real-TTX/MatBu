@@ -14,6 +14,7 @@ namespace MatBu.Services;
 public sealed partial class SmbClientService
 {
     private const string PartialSuffix = ".partial";
+    private const string PreviousSuffix = ".matbu-previous";
     // Well below the negotiated maximum: one request must not use up the 16 credits SMBLibrary asks for (64 KiB each).
     private const int MaxSlice = 256 * 1024;
     private const long FlushInterval = 64L * 1024 * 1024;
@@ -252,6 +253,22 @@ public sealed partial class SmbClientService
         {
             using var file = share.TryOpenForReading(share.PathOf(fileName));
             return file is not null;
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// The same for a file that MatBu replaces. On a server that cannot replace, a run that ended in between (<see cref="SmbShare.Replace"/>) leaves only the previous
+    /// file under its other name; it gets its name back here.
+    /// </summary>
+    public Task<bool> ReplacedFileExistsAsync(string location, string relativePath, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    {
+        var (directory, fileName) = SplitRelativeFile(relativePath);
+        return RunAsync(AppendDirectory(location, directory), credential, share =>
+        {
+            var path = share.PathOf(fileName);
+            using (var file = share.TryOpenForReading(path))
+                if (file is not null) return true;
+            return share.TryRename(path + PreviousSuffix, path);
         }, cancellationToken);
     }
 
@@ -496,27 +513,44 @@ public sealed partial class SmbClientService
         }
 
         /// <summary>Gives a finished file its name and replaces a previous one. A server that cannot replace keeps the previous file until the new one is in place.</summary>
-        public void Replace(string from, string to)
+        /// <param name="flushes">False: the caller can do without a name that survives a power failure of the server, and saves the wait for its disk.</param>
+        public void Replace(string from, string to, bool flushes = true)
         {
-            var status = Rename(from, to);
+            var status = Rename(from, to, flushes);
             if (status is NTStatus.STATUS_OBJECT_NAME_COLLISION or NTStatus.STATUS_ACCESS_DENIED)
             {
-                var previous = to + ".matbu-previous";
+                var previous = to + PreviousSuffix;
                 Delete(previous);
                 var moved = Rename(to, previous);
                 if (moved != NTStatus.STATUS_SUCCESS) throw Failure("Abschluss (vorherige Datei beiseitelegen)", moved);
-                status = Rename(from, to);
+                status = Rename(from, to, flushes);
                 if (status == NTStatus.STATUS_SUCCESS) Delete(previous);
                 else Rename(previous, to);
             }
             if (status != NTStatus.STATUS_SUCCESS) throw Failure("Abschluss (Umbenennen)", status);
         }
 
-        private NTStatus Rename(string from, string to)
+        /// <summary>False when there is no such file.</summary>
+        public bool TryRename(string from, string to)
         {
-            var status = Open(from, AccessMask.DELETE | AccessMask.SYNCHRONIZE, CreateDisposition.FILE_OPEN, out var file);
+            var status = Rename(from, to);
+            return status == NTStatus.STATUS_SUCCESS || (SmbStatus.IsNotFound(status) ? false : throw Failure("Umbenennen", status));
+        }
+
+        private NTStatus Rename(string from, string to, bool flushes = true)
+        {
+            const AccessMask renames = AccessMask.DELETE | AccessMask.SYNCHRONIZE;
+            // Only a file open for writing can be flushed. Where that is not allowed, renaming still may be.
+            var status = Open(from, renames | AccessMask.GENERIC_WRITE, CreateDisposition.FILE_OPEN, out var file);
+            if (status == NTStatus.STATUS_ACCESS_DENIED) status = Open(from, renames, CreateDisposition.FILE_OPEN, out file);
             using (file)
-                return file is null ? status : store.SetFileInformation(file.Handle, new FileRenameInformationType2 { ReplaceIfExists = true, RootDirectory = 0, FileName = to });
+            {
+                if (file is null) return status;
+                status = store.SetFileInformation(file.Handle, new FileRenameInformationType2 { ReplaceIfExists = true, RootDirectory = 0, FileName = to });
+                // The new name has to survive a power failure of the server as well. A refusal is no error: the content was flushed before.
+                if (status == NTStatus.STATUS_SUCCESS && flushes) file.TryFlush();
+                return status;
+            }
         }
     }
 

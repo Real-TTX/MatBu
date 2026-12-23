@@ -52,7 +52,7 @@ public sealed partial class SmbClientService
             if (share.Find(share.FullPath(partial), partial) is not null)
             {
                 share.SetState(share.FullPath(partial), isFolder: false, modified, attributes & ~(int)SmbFileAttributes.ReadOnly);
-                share.Replace(share.FullPath(partial), share.FullPath(path));
+                share.Replace(share.FullPath(partial), share.FullPath(path), flushes: false);
             }
             share.SetState(share.FullPath(path), isFolder: false, modified, attributes);
             return true;
