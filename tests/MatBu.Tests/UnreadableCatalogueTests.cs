@@ -19,6 +19,14 @@ public sealed class UnreadableCatalogueTests
         return cases;
     }
 
+    /// <summary>As a power failure leaves it: the content never reached the disk, the time of the last write did.</summary>
+    private static void Empty(string path)
+    {
+        var written = File.GetLastWriteTimeUtc(path);
+        File.WriteAllBytes(path, []);
+        File.SetLastWriteTimeUtc(path, written);
+    }
+
     [Theory]
     [MemberData(nameof(Cases))]
     public async Task Empty_catalogues_come_back_from_the_target(BackupMethod method, ObjectKind target)
@@ -27,7 +35,7 @@ public sealed class UnreadableCatalogueTests
         var versions = new List<(TransferJob Job, SortedDictionary<string, byte[]> Content)>();
         var large = RandomNumberGenerator.GetBytes(9 * MiB);
         for (var version = 1; version <= 2; version++) await SaveAsync(version);
-        foreach (var catalogue in Directory.GetFiles(rig.CatalogPath, "*.json", SearchOption.AllDirectories)) await File.WriteAllBytesAsync(catalogue, []);
+        foreach (var catalogue in Directory.GetFiles(rig.CatalogPath, "*.json", SearchOption.AllDirectories)) Empty(catalogue);
 
         await SaveAsync(3);
 
@@ -54,7 +62,7 @@ public sealed class UnreadableCatalogueTests
         rig.Write("a.bin", RandomNumberGenerator.GetBytes(5 * MiB));
         var first = await rig.RunSuccessfullyAsync();
         var token = rig.Store.Read().BackupSnapshots.Single(item => item.TransferJobId == first.Id).Token;
-        foreach (var catalogue in Directory.GetFiles(rig.CatalogPath, "*.json", SearchOption.AllDirectories)) await File.WriteAllBytesAsync(catalogue, []);
+        foreach (var catalogue in Directory.GetFiles(rig.CatalogPath, "*.json", SearchOption.AllDirectories)) Empty(catalogue);
         await rig.Target.WriteAsync($"{rig.RepositoryBase}/.matbu/manifests/{token}.json", []);
         rig.Write("b.bin", "b"u8.ToArray());
 
@@ -79,7 +87,7 @@ public sealed class UnreadableCatalogueTests
             var job = await rig.RunSuccessfullyAsync();
             versions.Add((rig.Store.Read().BackupSnapshots.Single(item => item.TransferJobId == job.Id).Token, job, rig.SourceContent()));
         }
-        await File.WriteAllBytesAsync(Path.Combine(rig.CatalogPath, "snapshots", versions[1].Token + ".json"), []);
+        Empty(Path.Combine(rig.CatalogPath, "snapshots", versions[1].Token + ".json"));
 
         await rig.Get<ReverseIncrementalRepositoryService>().ApplyRetentionAsync(rig.Task, rig.Store.Read().Objects.Single(item => item.Id == 2), [versions[0].Token],
             [versions[1].Token, versions[2].Token], rig.Target.Credential, default);
@@ -97,8 +105,8 @@ public sealed class UnreadableCatalogueTests
         IncrementalBackupManifest? last = null;
         await ApplyAsync();
         var catalogue = Path.Combine(rig.CatalogPath, "latest.json");
-        await File.WriteAllBytesAsync(catalogue, []);
-        if (empty == "snapshots") await File.WriteAllBytesAsync(Assert.Single(Directory.GetFiles(Path.Combine(rig.CatalogPath, "snapshots"))), []);
+        Empty(catalogue);
+        if (empty == "snapshots") Empty(Assert.Single(Directory.GetFiles(Path.Combine(rig.CatalogPath, "snapshots"))));
         RandomNumberGenerator.Fill(content.AsSpan(0, 100));
 
         await ApplyAsync();
