@@ -211,8 +211,9 @@ public sealed class GatewayTransferService(
         // Without the checksum the archive is one of an earlier attempt: the source has not confirmed yet that it is still the same.
         var completed = File.Exists(final) && ArchiveIntegrity.IsSha256(job?.ArchiveSha256);
         var total = completed ? available : Math.Max(0, job?.TotalBytes ?? 0);
-        var failed = job?.State is "Fehler" or "Failed";
-        return new GatewayStreamStatus(available, completed, total, completed ? job!.ArchiveSha256 : "", failed, failed ? job?.Error ?? "Streaming source failed." : "");
+        // A run that waits for the site of its source brings nothing more either. A target that went on asking would keep every other older method there from its turn.
+        var failed = job is { State: not ("Running" or "Completed") };
+        return new GatewayStreamStatus(available, completed, total, completed ? job!.ArchiveSha256 : "", failed, failed ? string.IsNullOrEmpty(job!.Error) ? job.Phase : job.Error : "");
     }
 
     public Stream OpenIncomingSourceRange(string transferId, long offset, long maxBytes)

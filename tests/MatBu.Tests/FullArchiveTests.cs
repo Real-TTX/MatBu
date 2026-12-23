@@ -219,6 +219,22 @@ public sealed class FullArchiveTests : IDisposable
         }
     }
 
+    /// <summary>The target Secondary does the older methods one after the other: as long as it asks for more of this archive, every other job there stands still.</summary>
+    [Fact]
+    public async Task The_target_does_not_wait_with_a_run_whose_source_is_out_of_contact()
+    {
+        using var rig = new SecondaryRig(BackupMethod.Full, sourceInstance: 3);
+        rig.Store.Update(data => data.Instances.Add(new MatBuInstance { Id = 3, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true }));
+        rig.OnPrimary<TransferSettingsStore>().Save(new TransferSettings { SecondaryIdleTimeoutSeconds = 5 });
+        rig.OnPrimary<SecondaryCommandService>().AwayAfter = TimeSpan.FromSeconds(3);
+
+        Assert.Equal("Queued", (await rig.RunAsync()).State);
+
+        var target = rig.Store.Query(data => data.SecondaryCommands.Single(command => command.Kind == SecondaryCommandKind.ImportStreamingTarget)).Id;
+        await LoneSecondary.UntilAsync(() => rig.Store.FindCommand(target)!.State == "Failed", "The target still asks for the archive.");
+        Assert.Contains("Standort C", rig.Store.FindCommand(target)!.Error);
+    }
+
     [Fact]
     public async Task An_archive_that_did_not_survive_a_power_failure_is_sent_again()
     {
