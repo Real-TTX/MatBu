@@ -128,15 +128,17 @@ public sealed class WaitingJobTests : IAsyncDisposable
 
     /// <summary>A run of Proxmox that goes on leaves out the guests it has saved already.</summary>
     [Theory]
-    [InlineData(1, "Fehler", 1)]
-    [InlineData(48, "Abgebrochen", 2)]
-    public async Task Proxmox_starts_anew_after_a_long_wait(int hours, string expected, int runs)
+    [InlineData(1, 1, "Fehler", 1)]
+    [InlineData(72, 1, "Fehler", 1)]
+    [InlineData(72, 48, "Abgebrochen", 2)]
+    public async Task Proxmox_starts_anew_after_a_long_wait(int began, int waits, string expected, int runs)
     {
         _rig.Store.Update(data =>
         {
             var source = data.Objects.Single(item => item.Id == 1);
             (source.InstanceId, source.Kind, source.Location) = (1, ObjectKind.Proxmox, "https://127.0.0.1:1/pve");
-            data.TransferJobs.Add(new TransferJob { Id = 5, TaskId = 3, TransferId = Guid.NewGuid().ToString("N"), State = "Queued", CreateDate = DateTimeOffset.UtcNow.AddHours(-hours) });
+            var now = DateTimeOffset.UtcNow;
+            data.TransferJobs.Add(new TransferJob { Id = 5, TaskId = 3, TransferId = Guid.NewGuid().ToString("N"), State = "Queued", CreateDate = now.AddHours(-began), UpdateDate = now.AddHours(-waits) });
         });
 
         await _rig.RunAsync();
