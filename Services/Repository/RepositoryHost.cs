@@ -181,7 +181,7 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
             var path = Path.Combine(_folder, "instance-id");
             if (File.Exists(path) && File.ReadAllText(path).Trim() is { Length: 32 } id) return id;
             id = Guid.NewGuid().ToString("N");
-            WriteFile(path, id);
+            DurableFile.Write(path, id);
             return id;
         }
     }
@@ -204,19 +204,8 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
             var places = ReadPlaces();
             change(places);
             Directory.CreateDirectory(_folder);
-            WriteFile(Path.Combine(_folder, "places.json"), System.Text.Encoding.UTF8.GetString(RepositoryJson.ToBytes(places)));
+            DurableFile.Write(Path.Combine(_folder, "places.json"), RepositoryJson.ToBytes(places));
         }
-    }
-
-    private static void WriteFile(string path, string content)
-    {
-        var temporary = path + ".new";
-        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write))
-        {
-            file.Write(System.Text.Encoding.UTF8.GetBytes(content));
-            file.Flush(flushToDisk: true);
-        }
-        File.Move(temporary, path, overwrite: true);
     }
 
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();

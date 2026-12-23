@@ -177,13 +177,8 @@ public sealed class ProxmoxReceiverHost(
     private string SettingsPath => Path.Combine(_folder, "settings");
 
     /// <summary>With the password of the share in it, so it is encrypted like everything of that kind.</summary>
-    private void Save(ReceiverSettings settings)
-    {
-        Directory.CreateDirectory(_folder);
-        var temporary = SettingsPath + ".new";
-        File.WriteAllText(temporary, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings))));
-        File.Move(temporary, SettingsPath, overwrite: true);
-    }
+    private void Save(ReceiverSettings settings) =>
+        DurableFile.Write(SettingsPath, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings))));
 
     private ReceiverSettings Load()
     {

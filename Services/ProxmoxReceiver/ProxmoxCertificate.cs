@@ -42,6 +42,8 @@ public static class ProxmoxCertificate
                 file.Flush(flushToDisk: true);
             }
             File.Move(partial, path, overwrite: true);
+            // Lost, it would be made again with another fingerprint, and Proxmox would refuse it.
+            Repository.PosixFile.FlushFolder(Path.GetDirectoryName(Path.GetFullPath(path))!);
         }
         finally { File.Delete(partial); }
     }

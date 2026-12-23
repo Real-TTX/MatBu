@@ -867,9 +867,9 @@ public sealed class GatewayTransferService(
         if (total <= 0 && !rate.IsDue()) return;
         store.UpdateJob(jobId, job =>
         {
-            // Never resurrect a job that is already terminal or has a pending cancel: a late in-flight source
-            // chunk must not flip an "Abgebrochen"/"Fehler"/"Completed" job back to "Running".
-            if (job.CancelRequested || job.State is "Abgebrochen" or "Fehler" or "Failed" or "Completed") return;
+            // Never resurrect a job that is already terminal, waits for its site or has a pending cancel: a late in-flight source
+            // chunk must not flip an "Abgebrochen"/"Fehler"/"Completed"/"Queued" job back to "Running".
+            if (job.CancelRequested || job.State is "Abgebrochen" or "Fehler" or "Failed" or "Completed" or "Queued") return;
             job.State = "Running";
             job.Phase = written < transferred ? JobPhase.Writing : JobPhase.Transferring;
             job.BytesTransferred = transferred;
