@@ -26,6 +26,13 @@ public static class Ownership
         throw new ForbiddenException(version.OwnerUserId > 0 ? "Diese Dateien kann nur öffnen, wem der Computer gehört." : "Diese Dateien gehören zu keinem deiner Computer.");
     }
 
+    /// <summary>Where on the server the backups lie is for administrators and operators; everybody else reads only that it is MatBu.</summary>
+    public static TransferJob WithoutPlaces(this Biz biz, TransferJob job)
+    {
+        if (!biz.CanEdit) (job.TargetLocation, job.CheckpointPath, job.ResolvedDestination) = ("", "", job.ResolvedDestination.Length > 0 ? "MatBu" : "");
+        return job;
+    }
+
     /// <summary>The steps of a run as this person may read them.</summary>
     public static bool MayRead(this Biz biz, JobStep step, long ownerUserId) => ownerUserId == 0 || step.Stage != HintStage || biz.Owns(ownerUserId);
 }

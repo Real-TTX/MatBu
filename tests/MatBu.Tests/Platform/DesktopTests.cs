@@ -89,6 +89,55 @@ public sealed class DesktopTests : IDisposable
     }
 
     [Fact]
+    public async Task The_code_of_a_computer_survives_signing_in()
+    {
+        var start = await Json(await _site.CreateClient().PostAsJsonAsync("/api/desktop/v1/device/start", new { deviceName = "PC-ANNA", platform = "windows", systemVersion = "Windows 11" }));
+        var code = start.GetProperty("userCode").GetString()!;
+        SetPassword(Anna, "anna");
+        var browser = _site.CreateClient(new() { AllowAutoRedirect = false });
+        Assert.StartsWith("/Login", SignIn.Path(await browser.GetAsync("/Connect?code=" + code)));
+
+        await SignInAsync(browser, "anna");
+        Assert.Equal("/Connect?code=" + code, SignIn.Path(await browser.GetAsync("/")));
+        var page = await browser.GetStringAsync("/Connect?code=" + code);
+        Assert.Contains("PC-ANNA", page);
+        // Opening the page connects nothing, and afterwards the start page is the start page again.
+        Assert.Empty(DesktopLogic.Mine(As(Anna)).Computers);
+        Assert.Equal("/Computers", SignIn.Path(await browser.GetAsync("/")));
+
+        var form = new Dictionary<string, string> { ["__RequestVerificationToken"] = SignIn.AntiforgeryToken(page), ["Code"] = code };
+        Assert.Equal("/Computers", SignIn.Path(await browser.PostAsync("/Connect", new FormUrlEncodedContent(form))));
+        Assert.Equal("PC-ANNA", Assert.Single(DesktopLogic.Mine(As(Anna)).Computers).Device.Name);
+    }
+
+    [Fact]
+    public async Task People_see_only_pages_that_are_theirs()
+    {
+        await ConnectAsync(Anna, "PC-ANNA");
+        await ConnectAsync(Bert, "PC-BERT");
+        SetPassword(Anna, "anna");
+        var browser = _site.CreateClient(new() { AllowAutoRedirect = false });
+        await SignInAsync(browser, "anna");
+
+        var mine = await browser.GetStringAsync("/Computers");
+        Assert.Contains("PC-ANNA", mine);
+        Assert.DoesNotContain("PC-BERT", mine);
+        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync($"/Computers/Details?id={DeviceOf(Anna)}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await browser.GetAsync($"/Computers/Details?id={DeviceOf(Bert)}")).StatusCode);
+        foreach (var link in new[] { "/Tasks", "/Objects", "/Protocol", "/Users" })
+        {
+            Assert.DoesNotContain($"href=\"{link}\"", await browser.GetStringAsync("/Jobs"));
+            Assert.Equal(HttpStatusCode.Forbidden, (await browser.GetAsync(link)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await browser.GetAsync("/Users/Computers")).StatusCode);
+
+        var admin = await _site.AdminAsync();
+        var all = await admin.GetStringAsync("/Computers");
+        Assert.Contains("PC-ANNA", all);
+        Assert.Contains("PC-BERT", all);
+    }
+
+    [Fact]
     public async Task A_refused_code_and_a_person_without_space_get_no_token()
     {
         var client = _site.CreateClient();
@@ -291,6 +340,16 @@ public sealed class DesktopTests : IDisposable
     {
         Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
         return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    private long DeviceOf(long userId) => Store.Query(data => data.DesktopDevices.Single(device => device.UserId == userId).Id);
+
+    private void SetPassword(long userId, string name) => UserLogic.Save(Admin, userId, name, UserRole.User, HeadlessFactory.Password);
+
+    private static async Task SignInAsync(HttpClient browser, string name)
+    {
+        var page = await browser.GetStringAsync("/Login?local=1");
+        Assert.Equal(HttpStatusCode.Redirect, (await SignIn.PostLocalFormAsync(browser, "/Login?local=1", page, name, HeadlessFactory.Password)).StatusCode);
     }
 
     private async Task<Computer> ConnectAsync(long userId, string name)

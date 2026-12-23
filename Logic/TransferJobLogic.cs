@@ -96,7 +96,7 @@ public static class TransferJobLogic
     public static IReadOnlyList<TransferJob> List(Biz biz, IReadOnlyCollection<long>? ids = null, string? state = null)
     {
         biz.RequireSignedIn();
-        var query = biz.Store.ReadOverview().TransferJobs.Where(job => biz.MaySee(job.OwnerUserId));
+        var query = biz.Store.ReadOverview().TransferJobs.Where(job => biz.MaySee(job.OwnerUserId)).Select(biz.WithoutPlaces);
         if (ids is not null)
         {
             var wanted = ids.ToHashSet();
@@ -118,7 +118,7 @@ public static class TransferJobLogic
         biz.RequireSignedIn();
         var data = biz.Store.ReadOverview();
         var names = new RouteNames(data);
-        var rows = data.TransferJobs.Where(job => biz.MaySee(job.OwnerUserId)).Select(names.Row);
+        var rows = data.TransferJobs.Where(job => biz.MaySee(job.OwnerUserId)).Select(biz.WithoutPlaces).Select(names.Row);
 
         if (filter.LabelId is { } labelId)
         {
@@ -155,6 +155,8 @@ public static class TransferJobLogic
             return null;
         }
 
+        job = biz.WithoutPlaces(job);
+        if (!biz.CanEdit) foreach (var step in data.JobSteps) step.Location = "";
         var steps = data.JobSteps.Where(step => step.TransferJobId == id && biz.MayRead(step, job.OwnerUserId)).OrderBy(step => step.Sequence).ToList();
         var task = data.Tasks.FirstOrDefault(item => item.Id == job.TaskId);
         var source = data.Objects.FirstOrDefault(item => item.Id == (job.SourceObjectId != 0 ? job.SourceObjectId : task?.SourceId ?? 0));
@@ -173,13 +175,13 @@ public static class TransferJobLogic
             FirstOf(job.TaskName, task?.Name, $"Job #{job.TaskId}"),
             new RunEndpoint(
                 FirstOf(job.SourceObjectName, source?.Name, "Unbekannte Quelle"),
-                FirstOf(job.SourceObjectKind, source?.Kind.ToString(), "—"),
+                job.OwnerUserId > 0 ? "Computer" : FirstOf(job.SourceObjectKind, source?.Kind.ToString(), "—"),
                 FirstOf(job.SourceLocation, source?.Location, "—"),
                 FirstOf(job.SourceInstanceName, InstanceName(sourceInstanceId), "Unbekannte Instanz")),
             new RunEndpoint(
                 FirstOf(job.TargetObjectName, target?.Name, "Unbekanntes Ziel"),
                 FirstOf(job.TargetObjectKind, target?.Kind.ToString(), "—"),
-                FirstOf(job.TargetLocation, target?.Location, "—"),
+                FirstOf(job.TargetLocation, biz.CanEdit ? target?.Location : null, "—"),
                 FirstOf(job.TargetInstanceName, InstanceName(targetInstanceId), "Unbekannte Instanz")),
             sourceInstanceId > 0 && targetInstanceId > 0 && sourceInstanceId != targetInstanceId,
             actualDestination);

@@ -123,6 +123,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Monitoring-Health-Endpunkt mit persistentem Admin-Token
 - deduplizierende Backups in einen gemeinsamen Blockspeicher (Repository) mit zweiter Kopie, laufender Prüfung und eigener Seite je Ziel
 - Empfang von Proxmox VE wie ein Proxmox Backup Server: laufende VMs schicken nur geänderte Blöcke
+- Computer von Personen: im Browser verbinden, jede Person sieht nur ihre eigenen Dateien, Speicherplatz je Person (Serverteil; das Programm für den Rechner fehlt noch)
 - Time-Machine-Server für Macs mit eigener Platzgrenze je Zugang, auf der Primary und an jeder Secondary
 - Kommandozeile zum Auflisten, Prüfen und Wiederherstellen ohne MatBu-Server
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
@@ -294,6 +295,37 @@ Time Machine hält seine Stände in einem einzigen Image. Gegen einen Ausfall de
 - Fehlt der Ordner eines Zugangs, der schon Backups hatte, legt MatBu keinen neuen an: Meist ist nur die Platte nicht eingehängt.
 - Den Server gibt es nur im Docker-Image, das dafür Samba enthält. Er läuft nur, solange es einen aktiven Zugang gibt.
 - Geprüft mit macOS 27.2 an einem Mac mini, mit Port 14450 und dem Dienst `announce`: vollständiges Backup mit Time Machine, weitere Backups bis an die Grenze (bei 10 GB höchstens 0,13 GB darüber), Löschen alter Stände und Wiederherstellen einzelner Dateien mit gleicher Prüfsumme. Nicht geprüft: ein verschlüsseltes Backup, das Wiederherstellen eines ganzen Macs und ein Backup über die Adresse statt über den Namen im Netz.
+
+## Computer von Personen
+
+Personen sichern die Dateien ihres eigenen Rechners (Windows, Mac) zu MatBu, ohne Freigabe auf dem Rechner und ohne Admin. Der Teil im Server ist fertig; das Programm für den Rechner gibt es noch nicht.
+
+### Einrichten
+
+1. **Computer → Vorgabe für neue Personen**: Ziel, Speicherplatz und Aufbewahrung festlegen und einschalten. Für eine einzelne Person geht das unter **Benutzer → Person → Computer sichern**. Der Speicherplatz gilt für alle Computer einer Person zusammen.
+2. Der Rechner zeigt einen Code und öffnet MatBu im Browser. Die Person meldet sich an wie sonst auch, vergleicht den Code und wählt **Verbinden**.
+
+### Was gilt
+
+- Eine Person sieht nur ihre eigenen Computer, Läufe und Dateien. Administratoren und Operatoren sehen Computer, Zustand und Größe aller Personen, aber keine Dateinamen, und können deren Dateien in MatBu nicht öffnen. Verschlüsselt sind sie nicht: Wer an das Ziel selbst kommt, kann sie lesen.
+- Ein verbundener Computer kann Versionen anlegen und lesen, aber nichts löschen und keine Aufbewahrung ändern. Alte Versionen löscht nur MatBu nach der Aufbewahrung, einen Computer mit allen Versionen nur ein Administrator.
+- Fehlt gegenüber der letzten Version auffällig viel, bleiben die alten Versionen stehen, bis jemand die Aufbewahrung freigibt.
+- Ist der Speicherplatz voll, kommt nichts Neues dazu. Die vorhandenen Versionen bleiben. Blöcke, die zwei Personen gleich haben, liegen nur einmal am Ziel, zählen aber bei beiden.
+- **Trennen** macht das Token des Computers sofort ungültig. Verbindet dieselbe Person einen Computer mit demselben Namen wieder, führt er seine Versionen weiter.
+- Bricht die Verbindung ab oder startet der Rechner neu, geht derselbe Lauf weiter. Meldet sich ein Computer fünf Minuten nicht, wartet sein Lauf; nach 14 Tagen gilt er als fehlgeschlagen.
+
+### Schnittstelle
+
+`/api/desktop/v1`, mit dem Token des Computers als `Authorization: Bearer` (außer `info`, `device/start` und `device/poll`). MatBu speichert vom Token nur den SHA-256-Wert.
+
+| Endpunkt | Zweck |
+| --- | --- |
+| `GET info` | Version und Fähigkeiten |
+| `POST device/start`, `POST device/poll`, `DELETE device` | verbinden, auf die Bestätigung warten, sich selbst trennen |
+| `POST hello` | sich melden; Antwort: Platz, Zustand, letzte Version |
+| `POST runs`, `POST runs/{id}/progress`, `POST runs/{id}/finish` | Lauf beginnen oder fortsetzen, Stand melden, abschließen |
+| `GET computers`, `POST versions/{id}/session` | eigene Computer mit ihren Versionen, eine davon lesen |
+| `GET sessions/{id}`, `POST sessions/{id}/{operation}` | Sitzung mit dem Repository, wie zwischen Primary und Secondary |
 
 ## Backup-Methoden
 

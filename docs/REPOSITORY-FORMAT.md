@@ -74,6 +74,8 @@ Zwei Zeilen: das JSON der Version in einer Zeile, darunter der SHA-256 dieser Ze
 
 Zugangsdaten stehen nie darin. Unbekannte Felder werden übergangen.
 
+`owner` steht nur bei Versionen vom Computer einer Person: eine zufällige Kennung dieser Person, kein Name. Eine Sitzung mit Kennung sieht nur Versionen mit derselben Kennung und erfährt nicht, ob jemand anderes denselben Block schon hat; sie muss ihn selbst schicken. Wer welche Blöcke hat und wie viel Platz das ist, steht im Index auf dem Server und wird aus den Versionen wieder aufgebaut.
+
 ### Dateien: das Verzeichnis
 
 `manifest` nennt der Reihe nach die Blöcke des Verzeichnisses. `dir` und `name` sind der erste Eintrag im jeweiligen Block, so findet man einen Ordner, ohne alles zu lesen. Unverpackt ist ein solcher Block Text mit einer Zeile JSON je Eintrag:

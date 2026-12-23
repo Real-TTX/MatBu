@@ -26,7 +26,7 @@
                     <span class="mat-error" asp-validation-for="Desktop.TargetId"></span>
                 </div>
                 <div class="mat-field @Ui.Invalid(ViewData, "Desktop.LimitGiB")">
-                    <label class="mat-label" asp-for="Desktop.LimitGiB">Speicherplatz in GB</label>
+                    <label class="mat-label" asp-for="Desktop.LimitGiB">Speicherplatz in GiB</label>
                     <input class="mat-input" asp-for="Desktop.LimitGiB" type="number" min="0" inputmode="numeric" />
                     <span class="mat-hint">0 = ohne Grenze. Ist er voll, kommt nichts Neues dazu.</span>
                     <span class="mat-error" asp-validation-for="Desktop.LimitGiB"></span>

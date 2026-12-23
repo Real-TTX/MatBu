@@ -3,7 +3,7 @@
 @using MatBu.Logic
 @{
     ViewData["Title"] = Model.ShowsPeople ? "Computer" : "Meine Computer";
-    ViewData["Sub"] = Model.Mine is { LimitBytes: > 0 } space ? $"{RunFormat.Bytes(space.UsedBytes)} von {RunFormat.Bytes(space.LimitBytes)} deines Speicherplatzes belegt." : null;
+    ViewData["Sub"] = Model.Mine is { LimitBytes: > 0, Computers.Count: > 0 } space ? $"{RunFormat.Bytes(space.UsedBytes)} von {RunFormat.Bytes(space.LimitBytes)} deines Speicherplatzes belegt." : null;
 }
 
 @if (Model.Mine.IsFull || Model.Mine.IsAlmostFull)

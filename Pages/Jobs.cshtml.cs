@@ -20,6 +20,7 @@ public class JobsModel : AppPageModel
     public PagedList<TransferJobRow> List { get; private set; } = PagedList<TransferJobRow>.Create([], 1);
     public IReadOnlyList<JobLabel> Labels { get; private set; } = [];
     public bool CanEdit => Biz.CanEdit;
+    public bool MayCancel(TransferJob job) => (Biz.CanEdit || Biz.Owns(job.OwnerUserId)) && TransferJobLogic.IsActive(job.State);
 
     /// <summary>The state of the list (search, filters, sort and page), so a link or a form of a row comes back to the same view.</summary>
     public Dictionary<string, string> RouteValues => Query
@@ -57,7 +58,7 @@ public class JobsModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        new ActionItem("Protokoll öffnen", "list") { Url = Url.Page("/Protocol/Index") },
+        CanEdit ? new ActionItem("Protokoll öffnen", "list") { Url = Url.Page("/Protocol/Index") } : null,
     ])
     { UnderList = true };
 

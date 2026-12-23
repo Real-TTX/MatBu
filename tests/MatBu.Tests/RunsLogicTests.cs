@@ -97,6 +97,10 @@ public sealed class RunsLogicTests : IDisposable
         _store.UpdateJob(100, job => job.OwnerUserId = 3);
         Assert.Equal([100], Ids(TransferJobLogic.History(Viewer, new TransferJobFilter())));
         Assert.Equal([100], TransferJobLogic.List(Viewer).Select(job => job.Id));
+        // Where it lies on the server is nothing for people.
+        Assert.DoesNotContain("/archive", System.Text.Json.JsonSerializer.Serialize(TransferJobLogic.Get(Viewer, 100)));
+        Assert.DoesNotContain("/archive", System.Text.Json.JsonSerializer.Serialize(TransferJobLogic.List(Viewer)));
+        Assert.Equal("/archive/fotos-1.tar", TransferJobLogic.Get(Operator, 100)!.ActualDestination);
         Assert.NotNull(TransferJobLogic.Get(Viewer, 100));
         Assert.Throws<ForbiddenException>(() => ProtocolLogic.List(Viewer, new ProtocolFilter()));
     }

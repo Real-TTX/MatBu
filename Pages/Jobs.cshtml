@@ -3,10 +3,13 @@
 @using MatBu.Logic
 @{
     ViewData["Title"] = "Historie";
-    ViewData["Sub"] = "Gelaufene Jobs mit Backup-Weg, Ziel, Live-Fortschritt und Ergebnis.";
+    ViewData["Sub"] = Model.CanEdit ? "Gelaufene Jobs mit Backup-Weg, Ziel, Live-Fortschritt und Ergebnis." : "Alle Sicherungen deiner Computer.";
 }
 
-@await Html.PartialAsync("_JobTabs")
+@if (Model.CanEdit)
+{
+    @await Html.PartialAsync("_JobTabs")
+}
 
 @* data-jobs-live: jobs-live.js keeps the rows of runs that are not finished up to date. *@
 <div class="mat-list" data-jobs-live>
@@ -98,13 +101,13 @@
                         <td class="mat-table__cell-actions">
                             <div class="mat-table__actions">
                                 <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="Ausführung @job.Id öffnen" data-tip="Protokoll und Details">@Ui.Icon("file-text")</a>
-                                @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0)
+                                @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0 && job.OwnerUserId == 0)
                                 {
                                     <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId">
                                         <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="Ausführung @job.Id wiederholen" data-tip="Wiederholen">@Ui.Icon("refresh")</button>
                                     </form>
                                 }
-                                @if (Model.CanEdit && TransferJobLogic.IsActive(job.State))
+                                @if (Model.MayCancel(job))
                                 {
                                     <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="button" data-job-cancel="@job.Id" hidden="@job.CancelRequested" aria-label="Ausführung @job.Id abbrechen" data-tip="Abbrechen">@Ui.Icon("stop")</button>
                                 }
