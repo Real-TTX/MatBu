@@ -94,13 +94,19 @@ public static class IncrementalManifestJson
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static async Task WriteAsync(string path, IncrementalBackupManifest manifest, CancellationToken cancellationToken)
+    public static Task WriteAsync(string path, IncrementalBackupManifest manifest, CancellationToken cancellationToken) =>
+        DurableFile.WriteAsync(path, output => JsonSerializer.SerializeAsync(output, manifest, Options, cancellationToken));
+
+    /// <summary>Null when there is no such file, or when a power failure left one that nobody can read.</summary>
+    public static async Task<IncrementalBackupManifest?> TryReadAsync(string path, ILogger logger, CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var partial = path + ".partial";
-        await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 128 * 1024, FileOptions.Asynchronous))
-            await JsonSerializer.SerializeAsync(output, manifest, Options, cancellationToken);
-        File.Move(partial, path, overwrite: true);
+        if (!File.Exists(path)) return null;
+        try { return await ReadAsync(path, cancellationToken); }
+        catch (Exception exception) when (exception is JsonException or InvalidDataException)
+        {
+            logger.LogWarning(exception, "{Path} is unreadable", path);
+            return null;
+        }
     }
 
     public static async Task<IncrementalBackupManifest> ReadAsync(string path, CancellationToken cancellationToken)

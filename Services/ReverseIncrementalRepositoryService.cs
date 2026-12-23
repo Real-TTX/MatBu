@@ -20,23 +20,66 @@ public sealed class ReverseIncrementalRepositoryService(
 
     public string RepositoryRelativeBase(BackupTask task) => $"MatBu/task-{task.Id}-{task.Token[..Math.Min(8, task.Token.Length)]}";
 
-    public async Task<IncrementalBackupManifest?> LoadPreviousManifestAsync(string taskToken, CancellationToken cancellationToken)
+    public Task<IncrementalBackupManifest?> LoadPreviousManifestAsync(string taskToken, CancellationToken cancellationToken) =>
+        LoadLatestAsync(new BackupTask { Token = taskToken }, null, null, cancellationToken);
+
+    public Task<IncrementalBackupManifest?> LoadPreviousManifestAsync(BackupTask task, BackupObject target, MatBuInstance targetInstance, CancellationToken cancellationToken) =>
+        LoadLatestAsync(task, targetInstance.Role == InstanceRole.Primary ? target : null, store.GetSmbCredential(target.Id), cancellationToken);
+
+    /// <summary>The last complete version, or null when there is none.</summary>
+    /// <param name="target">When this instance can read it: every version has a copy of its catalogue there, for the case that the own one is unreadable.</param>
+    private async Task<IncrementalBackupManifest?> LoadLatestAsync(BackupTask task, BackupObject? target, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
-        var latest = CatalogLatestPath(taskToken);
-        return File.Exists(latest) ? await IncrementalManifestJson.ReadAsync(latest, cancellationToken) : null;
+        var path = CatalogLatestPath(task.Token);
+        if (!File.Exists(path)) return null;
+        if (await IncrementalManifestJson.TryReadAsync(path, logger, cancellationToken) is { } latest) return latest;
+
+        // Never an older one: the files at the target would look as if somebody else had changed them.
+        var snapshots = new DirectoryInfo(Path.GetDirectoryName(CatalogSnapshotPath(task.Token, "any"))!);
+        var newest = snapshots.Exists ? snapshots.EnumerateFiles("*.json").MaxBy(file => file.LastWriteTimeUtc) : null;
+        var found = newest is null ? null : await FindSnapshotManifestAsync(task, Path.GetFileNameWithoutExtension(newest.Name), target, credential, cancellationToken);
+        if (found is null)
+        {
+            logger.LogError("The catalogue of task {TaskToken} is unreadable and has no copy; everything is transferred again", task.Token);
+            return null;
+        }
+        await IncrementalManifestJson.WriteAsync(newest!.FullName, found, cancellationToken);
+        await IncrementalManifestJson.WriteAsync(path, found, cancellationToken);
+        return found;
     }
 
-    public async Task<IncrementalBackupManifest?> LoadBaselineManifestAsync(string taskToken, CancellationToken cancellationToken)
+    /// <summary>The version a Differential compares with, or null when there is none.</summary>
+    public async Task<IncrementalBackupManifest?> LoadBaselineManifestAsync(BackupTask task, BackupObject target, MatBuInstance targetInstance, CancellationToken cancellationToken)
     {
-        var baseline = CatalogBaselinePath(taskToken);
-        return File.Exists(baseline) ? await IncrementalManifestJson.ReadAsync(baseline, cancellationToken) : null;
+        var path = CatalogBaselinePath(task.Token);
+        if (!File.Exists(path)) return null;
+        if (await IncrementalManifestJson.TryReadAsync(path, logger, cancellationToken) is { } baseline) return baseline;
+
+        var token = (await LoadPreviousManifestAsync(task, target, targetInstance, cancellationToken))?.BaselineSnapshotToken;
+        var found = string.IsNullOrWhiteSpace(token)
+            ? null
+            : await FindSnapshotManifestAsync(task, token, targetInstance.Role == InstanceRole.Primary ? target : null, store.GetSmbCredential(target.Id), cancellationToken);
+        if (found is not null) await IncrementalManifestJson.WriteAsync(path, found, cancellationToken);
+        // The next version becomes the one to compare with.
+        else DurableFile.SetAside(path);
+        return found;
     }
 
-    public async Task<IncrementalBackupManifest> LoadSnapshotManifestAsync(string taskToken, string snapshotToken, CancellationToken cancellationToken)
+    /// <summary>The catalogue of a version from here or, when it is missing or unreadable here, its copy at the target; null when neither can be read.</summary>
+    private async Task<IncrementalBackupManifest?> FindSnapshotManifestAsync(BackupTask task, string snapshotToken, BackupObject? target, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
-        var path = CatalogSnapshotPath(taskToken, snapshotToken);
-        if (!File.Exists(path)) throw new FileNotFoundException($"Der Reverse-Incremental-Snapshot '{snapshotToken}' wurde nicht gefunden.", path);
-        return await IncrementalManifestJson.ReadAsync(path, cancellationToken);
+        if (await IncrementalManifestJson.TryReadAsync(CatalogSnapshotPath(task.Token, snapshotToken), logger, cancellationToken) is { } own) return own;
+        if (target is null) return null;
+        var copy = $"{RepositoryRelativeBase(task)}/.matbu/manifests/{SafeToken(snapshotToken)}.json";
+        if (target.Kind != ObjectKind.Smb) return await IncrementalManifestJson.TryReadAsync(Path.Combine(target.Location, copy.Replace('/', Path.DirectorySeparatorChar)), logger, cancellationToken);
+        if (!await smbClient.RelativeFileExistsAsync(target.Location, copy, credential, cancellationToken)) return null;
+        var local = Path.Combine(_dataPath, "transfer-cache", $"catalogue-{Guid.NewGuid():N}.json");
+        try
+        {
+            await smbClient.DownloadRelativeFileAsync(target.Location, copy, local, credential, cancellationToken);
+            return await IncrementalManifestJson.TryReadAsync(local, logger, cancellationToken);
+        }
+        finally { TryDelete(local); }
     }
 
     public async Task<string> CreateSnapshotArchiveAsync(
@@ -47,8 +90,9 @@ public sealed class ReverseIncrementalRepositoryService(
         string outputPath,
         CancellationToken cancellationToken)
     {
-        var selected = await LoadSnapshotManifestAsync(task.Token, snapshotToken, cancellationToken);
-        var latest = await LoadPreviousManifestAsync(task.Token, cancellationToken)
+        var selected = await FindSnapshotManifestAsync(task, snapshotToken, target, credential, cancellationToken)
+            ?? throw new InvalidDataException($"Der Katalog der Version '{snapshotToken}' ist nicht lesbar und hat auch am Ziel keine Kopie.");
+        var latest = await LoadLatestAsync(task, target, credential, cancellationToken)
             ?? throw new InvalidDataException("Das Latest-Manifest des Reverse-Incremental-Repositories fehlt.");
         if (!selected.RepositoryKey.Equals(latest.RepositoryKey, StringComparison.Ordinal))
             throw new InvalidDataException("Snapshot und aktuelles Repository gehören nicht zum selben Ziel.");
@@ -69,7 +113,8 @@ public sealed class ReverseIncrementalRepositoryService(
             var partial = outputPath + ".partial";
             TryDelete(partial);
             await Task.Run(() => TarFile.CreateFromDirectory(treeRoot, partial, includeBaseDirectory: false), cancellationToken);
-            File.Move(partial, outputPath, overwrite: true);
+            DurableFile.Flush(partial);
+            DurableFile.Rename(partial, outputPath);
             return outputPath;
         }
         finally
@@ -102,6 +147,7 @@ public sealed class ReverseIncrementalRepositoryService(
         CancellationToken cancellationToken)
     {
         await sources.VerifyChangedChunksAsync(manifest, job.TransferId, cancellationToken);
+        previous ??= await LoadLatestAsync(task, target, credential, cancellationToken);
         var result = target.Kind switch
         {
             ObjectKind.LocalFolder => await ApplyLocalAsync(task, target, job, manifest, previous, cancellationToken),
@@ -141,9 +187,10 @@ public sealed class ReverseIncrementalRepositoryService(
         var chunkRoot = Path.Combine(metadataRoot, "chunks");
         var stagingRoot = Path.Combine(metadataRoot, "staging", job.TransferId);
         var manifestPath = Path.Combine(metadataRoot, "manifests", manifest.SnapshotToken + ".json");
-        Directory.CreateDirectory(currentRoot);
-        Directory.CreateDirectory(chunkRoot);
-        Directory.CreateDirectory(stagingRoot);
+        DurableFile.CreateFolder(currentRoot);
+        DurableFile.CreateFolder(chunkRoot);
+        DurableFile.CreateFolder(stagingRoot);
+        var changedFolders = new HashSet<string>(StringComparer.Ordinal);
         var interrupted = await InterruptedRuns.ReadAsync(Path.Combine(metadataRoot, "staging"), logger, cancellationToken);
         await IncrementalManifestJson.WriteAsync(Path.Combine(stagingRoot, InterruptedRuns.JournalName(manifest)), manifest, cancellationToken);
 
@@ -167,10 +214,11 @@ public sealed class ReverseIncrementalRepositoryService(
             var staged = EnsureWithin(stagingRoot, Path.Combine(stagingRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar) + ".partial"));
             Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
             await BuildFileAsync(staged, file, oldInput, hash => Task.FromResult<string?>(Path.Combine(chunkRoot, hash[..2], hash + ".chunk")), job.TransferId, cancellationToken);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            DurableFile.CreateFolder(Path.GetDirectoryName(destination)!);
             // Windows does not replace a file that is open.
             if (oldInput is not null) await oldInput.DisposeAsync();
             File.Move(staged, destination, overwrite: true);
+            changedFolders.Add(Path.GetDirectoryName(destination)!);
             File.SetLastWriteTimeUtc(destination, file.LastWriteDate.UtcDateTime);
         }
 
@@ -187,6 +235,7 @@ public sealed class ReverseIncrementalRepositoryService(
             await PreserveAllOldChunksLocalAsync(oldInput, oldFile, chunkRoot, cancellationToken);
             await oldInput.DisposeAsync();
             File.Delete(path);
+            changedFolders.Add(Path.GetDirectoryName(path)!);
         }
 
         // Only an interrupted run knew them: neither the last complete version nor this one has these files.
@@ -194,9 +243,13 @@ public sealed class ReverseIncrementalRepositoryService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = EnsureWithin(currentRoot, Path.Combine(currentRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
-            if (File.Exists(path) && interrupted.Published(relativePath, await HashFileAsync(path, cancellationToken))) File.Delete(path);
+            if (!File.Exists(path) || !interrupted.Published(relativePath, await HashFileAsync(path, cancellationToken))) continue;
+            File.Delete(path);
+            changedFolders.Add(Path.GetDirectoryName(path)!);
         }
 
+        // The catalogue must not know more than the disk has; after it the journals go.
+        foreach (var folder in changedFolders) DurableFile.FlushFolder(folder);
         await IncrementalManifestJson.WriteAsync(manifestPath, manifest, cancellationToken);
         logger.LogInformation("Reverse incremental snapshot {SnapshotToken} published to {Destination}", manifest.SnapshotToken, currentRoot);
         return new IncrementalApplyResult(currentRoot, manifest.TotalBytes, manifest.StoredBytes, manifest.ReusedBytes, manifest.Files.Count, manifestPath);
@@ -352,7 +405,9 @@ public sealed class ReverseIncrementalRepositoryService(
                 // Unchanged, or already published by an interrupted run: checked on the share, without a copy in the cache.
                 if ((oldFile is null || oldFile.ContentHash.Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase)) &&
                     await smbClient.RelativeFileMatchesAsync(target.Location, remoteCurrent, file.Length, file.ContentHash, credential, cancellationToken)) continue;
-                if (await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))
+                var isKnown = oldFile is not null || interrupted.EntriesOf(file.RelativePath).Any();
+                if (isKnown ? await smbClient.ReplacedFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)
+                    : await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken))
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
                     await smbClient.DownloadRelativeFileAsync(target.Location, remoteCurrent, oldLocal, credential, cancellationToken);
@@ -381,7 +436,7 @@ public sealed class ReverseIncrementalRepositoryService(
         foreach (var oldFile in oldFiles.Values.Where(file => !newPaths.Contains(file.RelativePath)))
         {
             var remoteCurrent = $"{currentBase}/{oldFile.RelativePath}";
-            if (!await smbClient.RelativeFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)) continue;
+            if (!await smbClient.ReplacedFileExistsAsync(target.Location, remoteCurrent, credential, cancellationToken)) continue;
             var oldLocal = Path.Combine(stagingRoot, "deleted", oldFile.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(oldLocal)!);
             await smbClient.DownloadRelativeFileAsync(target.Location, remoteCurrent, oldLocal, credential, cancellationToken);
@@ -551,16 +606,16 @@ public sealed class ReverseIncrementalRepositoryService(
         var destination = Path.Combine(chunkRoot, chunk.Hash[..2], chunk.Hash + ".chunk");
         if (File.Exists(destination)) return;
         if (oldInput is null) throw LostChunk(oldFile, chunk);
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        DurableFile.CreateFolder(Path.GetDirectoryName(destination)!);
         var partial = destination + ".partial";
         await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
             oldInput.Position = chunk.Offset;
             await CopyExactAndVerifyAsync(oldInput, output, chunk.Length, chunk.Hash, cancellationToken);
             await output.FlushAsync(cancellationToken);
-            output.Flush(flushToDisk: true);
+            DurableFile.Flush(output);
         }
-        File.Move(partial, destination, overwrite: false);
+        DurableFile.Rename(partial, destination);
     }
 
     private static InvalidDataException LostChunk(IncrementalFileManifest oldFile, IncrementalChunkManifest chunk) =>
@@ -637,9 +692,9 @@ public sealed class ReverseIncrementalRepositoryService(
         (string Username, string Password)? credential,
         CancellationToken cancellationToken)
     {
-        var expiredManifests = await LoadCatalogManifestsAsync(task.Token, expiredSnapshotTokens, cancellationToken);
-        var retainedManifests = await LoadCatalogManifestsAsync(task.Token, retainedSnapshotTokens, cancellationToken);
-        var latest = await LoadPreviousManifestAsync(task.Token, cancellationToken);
+        var expiredManifests = await LoadCatalogManifestsAsync(task, expiredSnapshotTokens, target, credential, cancellationToken);
+        var retainedManifests = await LoadCatalogManifestsAsync(task, retainedSnapshotTokens, target, credential, cancellationToken);
+        var latest = await LoadLatestAsync(task, target, credential, cancellationToken);
         if (latest is not null) retainedManifests.Add(latest);
 
         var retainedHashes = retainedManifests
@@ -699,15 +754,17 @@ public sealed class ReverseIncrementalRepositoryService(
     }
 
     private async Task<List<IncrementalBackupManifest>> LoadCatalogManifestsAsync(
-        string taskToken,
+        BackupTask task,
         IEnumerable<string> snapshotTokens,
+        BackupObject target,
+        (string Username, string Password)? credential,
         CancellationToken cancellationToken)
     {
         var result = new List<IncrementalBackupManifest>();
         foreach (var token in snapshotTokens.Where(token => !string.IsNullOrWhiteSpace(token)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var path = CatalogSnapshotPath(taskToken, token);
-            if (File.Exists(path)) result.Add(await IncrementalManifestJson.ReadAsync(path, cancellationToken));
+            if (await FindSnapshotManifestAsync(task, token, target, credential, cancellationToken) is { } manifest) result.Add(manifest);
+            else logger.LogWarning("Version {SnapshotToken} of task {TaskId} has no readable catalogue, neither here nor at the target", token, task.Id);
         }
         return result;
     }

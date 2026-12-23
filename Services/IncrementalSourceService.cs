@@ -45,12 +45,9 @@ public sealed class IncrementalSourceService(
         var chunks = ChunkDirectory(transferId);
         Directory.CreateDirectory(chunks);
 
-        if (File.Exists(manifestPath))
-        {
-            var cached = await IncrementalManifestJson.ReadAsync(manifestPath, cancellationToken);
-            if (cached.ChunkSizeBytes == chunkSize && cached.TaskToken == taskToken && AllChunksPresent(cached, transferId))
-                return new IncrementalSourcePreparation(cached, workingDirectory, chunks, manifestPath);
-        }
+        var cached = await IncrementalManifestJson.TryReadAsync(manifestPath, logger, cancellationToken);
+        if (cached is not null && cached.ChunkSizeBytes == chunkSize && cached.TaskToken == taskToken && AllChunksPresent(cached, transferId))
+            return new IncrementalSourcePreparation(cached, workingDirectory, chunks, manifestPath);
 
         ResetWorkingDirectory(workingDirectory);
         Directory.CreateDirectory(chunks);

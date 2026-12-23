@@ -157,9 +157,9 @@ public static class GatewayApi
                 return Results.BadRequest(new { message = "Der Incremental-Transfer gehört zu keinem aktiven Job." });
 
             var repositoryKey = repository.BuildRepositoryKey(task, target, targetInstance);
-            var previous = await repository.LoadPreviousManifestAsync(task.Token, cancellationToken);
+            var previous = await repository.LoadPreviousManifestAsync(task, target, targetInstance, cancellationToken);
             var baseline = manifest.Method == BackupMethod.Differential
-                ? await repository.LoadBaselineManifestAsync(task.Token, cancellationToken)
+                ? await repository.LoadBaselineManifestAsync(task, target, targetInstance, cancellationToken)
                 : null;
             var comparison = manifest.Method == BackupMethod.Differential ? baseline : previous;
             manifest.ParentSnapshotToken = previous?.SnapshotToken ?? "";

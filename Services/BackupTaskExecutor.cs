@@ -365,9 +365,9 @@ public sealed partial class BackupTaskExecutor(
     {
         var transferId = EnsureTransferId(job);
         var repositoryKey = incrementalRepository.BuildRepositoryKey(task, target, targetInstance);
-        var previous = await incrementalRepository.LoadPreviousManifestAsync(task.Token, cancellationToken);
+        var previous = await incrementalRepository.LoadPreviousManifestAsync(task, target, targetInstance, cancellationToken);
         var baseline = task.Method == BackupMethod.Differential
-            ? await incrementalRepository.LoadBaselineManifestAsync(task.Token, cancellationToken)
+            ? await incrementalRepository.LoadBaselineManifestAsync(task, target, targetInstance, cancellationToken)
             : null;
         var comparison = task.Method == BackupMethod.Differential ? baseline : previous;
 
