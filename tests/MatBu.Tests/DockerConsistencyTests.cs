@@ -127,6 +127,64 @@ public sealed class DockerConsistencyTests : IAsyncLifetime
         Assert.Equal("running", _docker.Containers["db"]);
     }
 
+    [Theory]
+    [InlineData("paused")] // The engine refused to let it go.
+    [InlineData("running")] // It goes on, but the lease waits for its second look.
+    public async Task What_an_earlier_backup_left_does_not_let_a_container_go_during_the_next_one(string left)
+    {
+        await Start().BeginAsync(Pause("db, web"), default);
+        _docker.Containers["db"] = left;
+        var service = Start();
+        var lease = await service.BeginAsync(Pause("db"), default);
+
+        await service.RecoverPendingAsync(default);
+
+        Assert.Equal("paused", _docker.Containers["db"]);
+        Assert.Equal("running", _docker.Containers["web"]);
+        await service.EndAsync(Pause("db"), lease, default);
+        await WaitUntilAsync(() => _docker.Containers["db"] == "running" && !File.Exists(LeasePath));
+    }
+
+    [Fact]
+    public async Task A_command_an_earlier_backup_left_does_not_run_during_the_next_one()
+    {
+        var settings = new BackupConsistencySettings(BackupConsistencyMode.DockerExec, "db", "freeze", "thaw", 30);
+        await Start().BeginAsync(settings, default);
+        var service = Start();
+        var lease = await service.BeginAsync(settings, default);
+        _requests.Clear();
+
+        await service.RecoverPendingAsync(default);
+
+        Assert.Empty(_requests);
+        await service.EndAsync(settings, lease, default);
+        await WaitUntilAsync(() => !File.Exists(LeasePath));
+        Assert.Equal(["exec db", "exec db"], _requests);
+    }
+
+    [Fact]
+    public async Task A_backup_that_begins_while_a_container_is_let_go_pauses_it_again()
+    {
+        await Start().BeginAsync(Pause("db"), default);
+        var service = Start();
+        Task<DockerConsistencyLease>? begin = null;
+        _docker.Request = request =>
+        {
+            if (request != "unpause db" || begin is not null) return Answer(request);
+            begin = service.BeginAsync(Pause("db"), default);
+            // Time enough for a backup that does not wait to see a container that still stands.
+            begin.Wait(TimeSpan.FromMilliseconds(500));
+            return Answer(request);
+        };
+
+        await service.RecoverPendingAsync(default);
+
+        var lease = await begin!;
+        Assert.Equal("paused", _docker.Containers["db"]);
+        await service.EndAsync(Pause("db"), lease, default);
+        Assert.Equal("running", _docker.Containers["db"]);
+    }
+
     [Fact]
     public async Task The_command_after_a_backup_runs_also_when_the_process_ended_during_the_one_before()
     {

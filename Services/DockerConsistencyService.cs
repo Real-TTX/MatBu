@@ -31,8 +31,10 @@ public sealed class DockerConsistencyService
     private readonly IDataProtector _protector;
     private readonly string _leasePath;
     private readonly object _leaseGate = new();
-    /// <summary>The leases of the backups that run in this process.</summary>
-    private readonly HashSet<string> _inUse = [];
+    /// <summary>The leases of the backups that run in this process, with all containers such a backup relies on: also one that stood still before it.</summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _inUse = [];
+    /// <summary>Held while a backup looks at its containers and while containers nobody uses are released, so that neither changes what the other has just seen.</summary>
+    private readonly SemaphoreSlim _look = new(1, 1);
     private bool _isRepeating;
     private static readonly JsonSerializerOptions LeaseJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -53,16 +55,23 @@ public sealed class DockerConsistencyService
         if (settings.Mode == Models.BackupConsistencyMode.None)
             return new("", settings.Mode, [], "");
 
+        // Not a part of the timeout: what is released at this moment has its own.
+        await _look.WaitAsync(cancellationToken);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
-        var lease = settings.Mode switch
+        DockerConsistencyLease lease;
+        try
         {
-            Models.BackupConsistencyMode.DockerPause => await PlanPauseAsync(settings, timeout.Token),
-            Models.BackupConsistencyMode.DockerExec => await PlanCommandsAsync(settings, timeout.Token),
-            _ => throw new InvalidOperationException("Unbekannter Konsistenzmodus.")
-        };
-        // On the disk before the first container stands still: whatever happens from here on, somebody knows that it has to go on.
-        Persist(settings, lease);
+            (lease, var containers) = settings.Mode switch
+            {
+                Models.BackupConsistencyMode.DockerPause => await PlanPauseAsync(settings, timeout.Token),
+                Models.BackupConsistencyMode.DockerExec => await PlanCommandsAsync(settings, timeout.Token),
+                _ => throw new InvalidOperationException("Unbekannter Konsistenzmodus.")
+            };
+            // On the disk before the first container stands still: whatever happens from here on, somebody knows that it has to go on.
+            Persist(settings, lease, containers);
+        }
+        finally { _look.Release(); }
         try
         {
             if (lease.Mode == Models.BackupConsistencyMode.DockerPause) await PauseAllAsync(lease.PausedContainerIds, timeout.Token);
@@ -112,11 +121,23 @@ public sealed class DockerConsistencyService
     /// <summary>False when something is left.</summary>
     private async Task<bool> ReleaseUnusedAsync(CancellationToken cancellationToken)
     {
+        await _look.WaitAsync(cancellationToken);
+        try { return await ReleaseUnusedNowAsync(cancellationToken); }
+        finally { _look.Release(); }
+    }
+
+    private async Task<bool> ReleaseUnusedNowAsync(CancellationToken cancellationToken)
+    {
         foreach (var item in Unused())
         {
+            // A container a backup relies on now stays as it is until that backup is over.
+            var held = ContainersInUse();
+            if (held.Contains(item.Lease.ExecContainer)) continue;
+            var ids = item.Lease.PausedContainerIds.Where(id => !held.Contains(id)).ToList();
             try
             {
-                await ReleaseAsync(item.Settings, item.Lease, cancellationToken);
+                await ReleaseAsync(item.Settings, item.Lease with { PausedContainerIds = ids }, cancellationToken);
+                if (ids.Count < item.Lease.PausedContainerIds.Count) continue;
                 _logger.LogWarning("Recovered unfinished Docker consistency lease {LeaseId} ({Mode})", item.Lease.Id, item.Lease.Mode);
             }
             // A command that never succeeds is not repeated for ever; a paused container is.
@@ -173,21 +194,23 @@ public sealed class DockerConsistencyService
     }
 
     /// <summary>The containers to pause. One that stands still already was paused by somebody else, who also decides when it goes on.</summary>
-    private static async Task<DockerConsistencyLease> PlanPauseAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
+    private static async Task<(DockerConsistencyLease Lease, IReadOnlyList<string> Containers)> PlanPauseAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
     {
         var names = ParseContainers(settings.ContainerNames);
         if (names.Count == 0) throw new InvalidOperationException("Für Docker Pause ist mindestens ein Container erforderlich.");
         var ids = new List<string>();
+        var all = new List<string>();
         using var client = CreateDockerClient();
         foreach (var name in names)
         {
             var container = await InspectAsync(client, name, cancellationToken) ?? throw NotFound(name);
             EnsureNotSelf(container);
+            all.Add(container.Id);
             if (container.State.Paused || ids.Contains(container.Id)) continue;
             if (!container.State.Running) throw new InvalidOperationException($"Container '{name}' läuft nicht und kann nicht pausiert werden.");
             ids.Add(container.Id);
         }
-        return new(Guid.NewGuid().ToString("N"), Models.BackupConsistencyMode.DockerPause, ids, "");
+        return (new(Guid.NewGuid().ToString("N"), Models.BackupConsistencyMode.DockerPause, ids, ""), all);
     }
 
     private static async Task PauseAllAsync(IReadOnlyList<string> containerIds, CancellationToken cancellationToken)
@@ -200,7 +223,7 @@ public sealed class DockerConsistencyService
         }
     }
 
-    private static async Task<DockerConsistencyLease> PlanCommandsAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
+    private static async Task<(DockerConsistencyLease Lease, IReadOnlyList<string> Containers)> PlanCommandsAsync(BackupConsistencySettings settings, CancellationToken cancellationToken)
     {
         var names = ParseContainers(settings.ContainerNames);
         if (names.Count != 1) throw new InvalidOperationException("Für Docker Exec muss genau ein Container angegeben werden.");
@@ -210,7 +233,7 @@ public sealed class DockerConsistencyService
         if (!container.State.Running || container.State.Paused) throw new InvalidOperationException($"Container '{names[0]}' ist nicht ausführbar.");
         if (string.IsNullOrWhiteSpace(settings.PreCommand) && string.IsNullOrWhiteSpace(settings.PostCommand))
             throw new InvalidOperationException("Für Docker Exec ist mindestens ein Pre- oder Post-Kommando erforderlich.");
-        return new(Guid.NewGuid().ToString("N"), Models.BackupConsistencyMode.DockerExec, [], container.Id);
+        return (new(Guid.NewGuid().ToString("N"), Models.BackupConsistencyMode.DockerExec, [], container.Id), [container.Id]);
     }
 
     private static async Task ExecAsync(string containerId, string command, CancellationToken cancellationToken)
@@ -277,7 +300,7 @@ public sealed class DockerConsistencyService
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToList();
 
-    private void Persist(BackupConsistencySettings settings, DockerConsistencyLease lease)
+    private void Persist(BackupConsistencySettings settings, DockerConsistencyLease lease, IReadOnlyList<string> containers)
     {
         lock (_leaseGate)
         {
@@ -285,7 +308,7 @@ public sealed class DockerConsistencyService
             entries.RemoveAll(item => item.Lease.Id == lease.Id);
             entries.Add(new PersistedLease(settings, lease, DateTimeOffset.UtcNow));
             WritePersistedLocked(entries);
-            _inUse.Add(lease.Id);
+            _inUse[lease.Id] = containers;
         }
     }
 
@@ -316,7 +339,12 @@ public sealed class DockerConsistencyService
     /// <summary>The leases no backup in this process works with.</summary>
     private IReadOnlyList<PersistedLease> Unused()
     {
-        lock (_leaseGate) return [.. ReadPersistedLocked().Where(item => !_inUse.Contains(item.Lease.Id))];
+        lock (_leaseGate) return [.. ReadPersistedLocked().Where(item => !_inUse.ContainsKey(item.Lease.Id))];
+    }
+
+    private HashSet<string> ContainersInUse()
+    {
+        lock (_leaseGate) return [.. _inUse.Values.SelectMany(ids => ids)];
     }
 
     private IReadOnlyList<PersistedLease> ReadPersistedLocked()
