@@ -141,6 +141,7 @@ else if (view.Groups.Count > 0)
     <div class="mat-card__head"><icon name="server" /><h2 class="mat-card__title">Direkt von Proxmox sichern</h2></div>
     <div class="mat-card__body mat-stack">
         <p>Proxmox VE spricht MatBu wie einen Proxmox Backup Server an und schickt von laufenden VMs nur die geänderten Blöcke. Jeder Proxmox-Server oder -Cluster bekommt einen eigenen Zugang.</p>
+        <p class="mat-hint">Nur für Proxmox im selben Netz wie dieses Ziel einrichten, denn nach einer Unterbrechung beginnt es von vorn. An einen anderen Standort bringt die Versionen das zweite Ziel.</p>
         @foreach (var row in view.Accesses)
         {
             var access = row.Access;

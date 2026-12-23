@@ -101,7 +101,7 @@
                                     <optgroup label="@instance.Name · @instance.Role">
                                         @foreach (var item in items)
                                         {
-                                            <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
+                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @item.Kind</option>
                                         }
                                     </optgroup>
                                 }
@@ -120,7 +120,7 @@
                                     <optgroup label="@instance.Name · @instance.Role">
                                         @foreach (var item in items)
                                         {
-                                            <option value="@item.Id" data-kind="@item.Kind">@item.Name · @item.Kind</option>
+                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @item.Kind</option>
                                         }
                                     </optgroup>
                                 }
@@ -137,6 +137,8 @@
                             <span class="mat-hint">Ziele sind nach der Instanz gruppiert, die auf das jeweilige Netzwerk zugreift. <a asp-page="/Objects/Index">Objects verwalten</a></span>
                             <span class="mat-error" asp-validation-for="Input.TargetId" aria-live="polite"></span>
                         </div>
+                        @* js/task-form.js shows it by the choice, as BackupRoutePolicy.Warn does. *@
+                        <div class="mat-alert mat-alert--warning mat-field--full" id="proxmox-route-warning" role="status" hidden="@(!Model.HasRouteWarning)">@Ui.Icon("alert")<div class="mat-alert__body">@MatBu.Services.BackupRoutePolicy.ProxmoxOverTheLine</div></div>
                         <div class="mat-field mat-field--full" id="source-selection-field" data-show-if="#source-object" data-show-value="@(browsableSources.Count > 0 ? string.Join(",", browsableSources) : "-")">
                             <span class="mat-label" id="source-selection-label">Zu sichernde Inhalte</span>
                             <div class="mat-row">

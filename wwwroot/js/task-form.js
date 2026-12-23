@@ -13,6 +13,7 @@
   if (!form) return;
   const byId = id => document.getElementById(id);
   const kindOf = select => (select && select.selectedOptions[0] && select.selectedOptions[0].dataset.kind) || '';
+  const instanceOf = select => (select && select.selectedOptions[0] && select.selectedOptions[0].dataset.instance) || '';
   const changed = element => element.dispatchEvent(new Event('change', { bubbles: true }));
 
   const source = byId('source-object');
@@ -71,11 +72,13 @@
     updateProxmox();
   }
 
-  // ---- guests of Proxmox in a repository: how long they stay is set at the access, not at the job
+  // ---- guests of Proxmox in a repository: how long they stay is set at the access, not at the job; and Proxmox had better be where the target is
   function updateProxmox() {
     const on = !!method && method.value === 'Deduplicated' && kindOf(source) === 'Proxmox';
     const note = byId('proxmox-retention-note');
     if (note) note.hidden = !on;
+    const warning = byId('proxmox-route-warning');
+    if (warning) warning.hidden = !on || !instanceOf(target) || instanceOf(source) === instanceOf(target);
     form.querySelectorAll('[data-not-for-proxmox]').forEach(card => card.classList.toggle('matbu-is-off', on));
   }
 

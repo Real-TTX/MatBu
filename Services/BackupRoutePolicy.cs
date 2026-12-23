@@ -22,6 +22,15 @@ public static class BackupRoutePolicy
         return null;
     }
 
+    public const string ProxmoxOverTheLine = "Reißt die Leitung zum anderen Standort ab, beginnt Proxmox von vorn. Besser ein Ziel im Netz von Proxmox wählen und bei dessen Proxmox-Zugang dieses hier als zweites Ziel eintragen.";
+
+    /// <summary>
+    /// What is allowed but does not work well. Proxmox sends to the receiver itself, and its protocol offers only the blocks of the last complete version: a first
+    /// backup that takes longer than the line holds never ends. The copy to a second target finds its blocks again.
+    /// </summary>
+    public static string? Warn(BackupTask task, BackupObject? source, BackupObject? target) =>
+        task.Method == BackupMethod.Deduplicated && source?.Kind == ObjectKind.Proxmox && target is not null && CanHoldRepository(target) && source.InstanceId != target.InstanceId ? ProxmoxOverTheLine : null;
+
     private const string RepositoryTargetNeeded = "Deduplizierende Backups brauchen als Ziel einen Ordner oder eine SMB-Freigabe.";
 
     private static bool CanHoldRepository(BackupObject target) => target.Kind is ObjectKind.LocalFolder or ObjectKind.Smb;
