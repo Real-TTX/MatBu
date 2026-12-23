@@ -63,6 +63,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private readonly Dictionary<ChunkId, TaskCompletionSource> _removing = [];
     // Packs of which nothing can be read, not even what they hold. They stay where they are, and the next check asks for them again.
     private readonly HashSet<ChunkId> _unreadablePacks = [];
+    // Notes at the target that cannot be read: nobody waits for them a second time.
+    private readonly HashSet<string> _unreadableMarks = [];
     // Notes that are on their way to the target.
     private readonly HashSet<string> _marksInWork = [];
     private volatile bool _disposed;
@@ -529,18 +531,23 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private async Task<T> ReadTargetFileAsync<T>(Func<Task<T>> read, bool isKnownAsDamaged, CancellationToken cancellationToken)
     {
         var delay = _options.FirstRetryDelay;
+        var hasFailed = false;
         for (var left = isKnownAsDamaged ? 0 : 5; ; left--)
         {
+            var isAnswered = true;
             try { return await read(); }
             catch (Exception ex) when ((_storage.IsTransient(ex) || _storage.IsUnreadable(ex)) && !cancellationToken.IsCancellationRequested)
             {
-                if (_storage.IsTransient(ex)) Interlocked.Increment(ref _survivedErrors);
+                isAnswered = false;
+                hasFailed |= _storage.IsTransient(ex);
                 await RetryAsync(() => EnsurePresentAsync(cancellationToken), cancellationToken);
                 if (left == 0) throw new InvalidDataException($"Die Datei lässt sich nicht lesen ({ex.Message})", ex);
                 _logger.LogWarning("A file of repository {Repository} cannot be read, next try in {Delay}: {Message}", Location, delay, ex.Message);
                 await Task.Delay(delay, _options.Clock, cancellationToken);
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(30).Ticks));
             }
+            // One that never goes away says something about this file and nothing about the target; it must not lead to a comparison every time somebody opens the repository.
+            finally { if (hasFailed && isAnswered) Interlocked.Increment(ref _survivedErrors); }
         }
     }
 

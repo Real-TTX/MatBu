@@ -314,11 +314,15 @@ public sealed partial class RepositoryEngine
             if (there <= here) continue;
             try
             {
-                if (await ReadTargetFileAsync(() => _storage.ReadFileAsync("marks/" + file, 1024 * 1024, cancellationToken), isKnownAsDamaged: false, cancellationToken) is not { } content) continue;
+                if (await ReadTargetFileAsync(() => _storage.ReadFileAsync("marks/" + file, 1024 * 1024, cancellationToken), _unreadableMarks.Contains(file!), cancellationToken) is not { } content) continue;
                 var value = RepositoryJson.FromBytes<SnapshotMark>(content);
                 _index.Mark(id, value.Notes ?? "", value.Protected, there);
             }
-            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { _logger.LogWarning("Unreadable note {File} in {Repository}", file, Location); }
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+            {
+                _unreadableMarks.Add(file!);
+                _logger.LogWarning("Unreadable note {File} in {Repository}", file, Location);
+            }
         }
     }
 }

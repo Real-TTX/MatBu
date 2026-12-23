@@ -311,4 +311,35 @@ public sealed class RepositoryIndexTests
             Assert.Equal(files["a"], (await fixture.ReadAsync(version.Id))["a"]);
         }
     }
+
+    [Theory]
+    [InlineData("marks/")]
+    [InlineData("snapshots/")]
+    public async Task A_file_that_stays_unreadable_is_no_reason_to_look_at_all_packs_again_and_again(string folder)
+    {
+        FaultyStorage storage = null!;
+        string? unreadable = null;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner) { Unreadable = unreadable });
+        if (folder == "marks/") await fixture.SaveAsync(Files(1));
+        var index = await KeepIndexAsync(fixture);
+        if (folder == "marks/") await ManageAsync(fixture, async session => await session.MarkSnapshotAsync((await session.ListSnapshotsAsync(null, default))[0].Id, "x", null, default));
+        else await fixture.SaveAsync(Files(1));
+        if (folder == "marks/") await WaitForMarksAsync(fixture, 1);
+        unreadable = Path.GetFileName(Assert.Single(Directory.GetFiles(Path.Combine(fixture.Folder, folder))));
+        await PutBackAsync(fixture, index);
+
+        int lists = 0, reads = 0;
+        storage.BeforeList = name => { if (name == "packs") lists++; };
+        storage.BeforeRead = path =>
+        {
+            if (path.StartsWith(folder, StringComparison.Ordinal)) reads++;
+            return Task.CompletedTask;
+        };
+        for (var time = 0; time < 3; time++) Assert.Single(await fixture.VersionsAsync());
+        Assert.Equal((0, 0), (lists, reads));
+        // After an hour it is tried once more, without the patience for a target that does not answer.
+        fixture.Clock.Advance(TimeSpan.FromHours(2));
+        for (var time = 0; time < 3; time++) Assert.Single(await fixture.VersionsAsync());
+        Assert.Equal((1, 1), (lists, reads));
+    }
 }
