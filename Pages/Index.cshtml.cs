@@ -1,4 +1,5 @@
 using MatBu.Logic;
+using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages;
 
@@ -18,9 +19,13 @@ public class IndexModel : AppPageModel
         _ => "Guten Abend",
     };
 
-    public void OnGet()
+    public IActionResult OnGet()
     {
+        if (Request.Cookies[ConnectModel.CodeCookie] is { Length: > 0 } code) return RedirectToPage("/Connect", new { code });
+        // Whoever only backs up their own computers has no use for the figures of the jobs.
+        if (!CanEdit) return RedirectToPage("/Computers/Index");
         Overview = DashboardLogic.Overview(Biz);
         LostHints = DashboardLogic.LostHints(Biz);
+        return Page();
     }
 }

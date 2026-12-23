@@ -23,11 +23,15 @@
 
     var menu = new List<(string? Group, List<(string Href, string Icon, string Text, bool Active)> Items)>
     {
-        (null, [
+        !Biz.CanEdit ? (null, [
+            ("/Computers", "monitor", "Meine Computer", IsActive("/Computers", "/Connect", "/Restore")),
+            ("/Jobs", "list", "Historie", IsActive("/Jobs")),
+        ]) : (null, [
             ("/", "dashboard", "Dashboard", IsActive("/")),
             ("/Tasks", "list-checks", "Jobs", IsActive("/Tasks", "/Jobs", "/Restore")),
             ("/Objects", "database", "Objects", IsActive("/Objects")),
             ("/Instances", "server", "Instanzen", IsActive("/Instances")),
+            ("/Computers", "monitor", "Computer", IsActive("/Computers", "/Connect")),
             ("/Protocol", "list", "Protokoll", IsActive("/Protocol")),
         ]),
     };

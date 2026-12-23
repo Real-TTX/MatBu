@@ -27,7 +27,7 @@
                             <option value="@role">@UserLogic.RoleLabel(role)</option>
                         }
                     </select>
-                    <span class="mat-hint">Administratoren verwalten alles, Operatoren Jobs, Objects und Instanzen, Benutzer sehen nur.@(Model.LinkedWithIdentity ? " Liefert MatIdentity eine Rolle, gilt sie bei der nächsten Anmeldung." : "")</span>
+                    <span class="mat-hint">Administratoren verwalten alles, Operatoren Jobs, Objects und Instanzen, Benutzer sichern ihre eigenen Computer.@(Model.LinkedWithIdentity ? " Liefert MatIdentity eine Rolle, gilt sie bei der nächsten Anmeldung." : "")</span>
                     <span class="mat-error" asp-validation-for="Role"></span>
                 </div>
                 <div class="mat-field @Ui.Invalid(ViewData, "Password")">

@@ -6,7 +6,7 @@
     var run = Model.Run;
     ViewData["Title"] = $"{run.TaskName} · Ausführung #{job.Id}";
     ViewData["Sub"] = $"Versuch {Math.Max(1, job.Attempt)} · Transfer-ID {job.TransferId}";
-    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Jobs", Url.Page("/Tasks/Index")), ("Historie", Url.Page("/Jobs")) };
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { Model.Job.OwnerUserId > 0 ? ("Computer", Url.Page("/Computers/Index")) : ("Jobs", Url.Page("/Tasks/Index")), ("Historie", Url.Page("/Jobs")) };
     var selectedSourcePaths = MatBu.Services.SourceSelection.Parse(job.SourceSelectionJson);
     var tabs = Model.Tabs;
     var isActive = TransferJobLogic.IsActive(job.State);

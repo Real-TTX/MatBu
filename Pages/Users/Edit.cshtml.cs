@@ -18,6 +18,7 @@ public class EditModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         ActionItem.Save(),
+        Id is null ? null : new ActionItem("Computer sichern", "monitor") { Url = Url.Page("/Users/Computers", new { id = Id }) },
         ActionItem.Back(Url.Page("/Users/Index")!),
         Id is null || Id == CurrentUser?.Id ? null : ActionItem.Delete(Url.Page("/Users/Edit", "Delete", new { id = Id })!, "Benutzer wirklich löschen?"),
     ]);

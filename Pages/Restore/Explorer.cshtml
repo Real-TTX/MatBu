@@ -6,7 +6,7 @@
     var version = Model.Version;
     ViewData["Title"] = $"Dateien · {Model.TaskName}";
     ViewData["Sub"] = "Versionen, Ordner und Dateien eines Backups: herunterladen oder in ein Ziel wiederherstellen.";
-    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Jobs", Url.Page("/Tasks/Index")) };
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { Model.IsOfComputer ? ("Computer", Url.Page("/Computers/Index")) : ("Jobs", Url.Page("/Tasks/Index")) };
     var columns = Model.ShowRestoreForm ? 6 : 5;
 }
 

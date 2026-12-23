@@ -17,7 +17,7 @@ public class DetailsModel : AppPageModel
     public TransferJob Job => Run.Job;
 
     /// <summary>Administrators and operators cancel a run that runs or waits and was not asked to stop yet.</summary>
-    public bool CanCancel => Biz.CanEdit && TransferJobLogic.IsActive(Job.State) && !Job.CancelRequested;
+    public bool CanCancel => (Biz.CanEdit || Biz.Owns(Job.OwnerUserId)) && TransferJobLogic.IsActive(Job.State) && !Job.CancelRequested;
 
     public TabsModel Tabs => new()
     {
@@ -32,7 +32,7 @@ public class DetailsModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        TransferJobLogic.IsRestorable(Job) && Job.Method != BackupMethod.ProxmoxNative
+        Biz.MayOpenFiles(Job.OwnerUserId) && TransferJobLogic.IsRestorable(Job) && Job.Method != BackupMethod.ProxmoxNative
             ? new ActionItem("Dateien durchsuchen", "folder") { Url = Url.Page("/Restore/Explorer", new { id = Job.Id, taskId = Job.TaskId }) }
             : null,
         ActionItem.Back(Url.Page("/Jobs")!, "Zur Historie"),

@@ -1,0 +1,46 @@
+@page
+@model MatBu.Pages.ConnectModel
+@{
+    ViewData["Title"] = "Computer verbinden";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Computer", Url.Page("/Computers/Index")) };
+}
+
+@if (Model.Obstacle is { } obstacle)
+{
+    <div class="mat-alert mat-alert--warning" role="alert"><icon name="alert" /><div class="mat-alert__body">@obstacle</div></div>
+}
+else if (Model.Computer is { } computer)
+{
+    <form method="post" class="mat-form">
+        <partial name="_FormErrors" />
+        <input type="hidden" asp-for="Code" />
+        <section class="mat-card">
+            <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">Ist das dein Computer?</h2></div>
+            <div class="mat-card__body mat-stack">
+                <div><strong>@computer.Name</strong>@if (computer.SystemVersion.Length > 0) { <span class="mat-muted"> · @computer.SystemVersion</span> }</div>
+                <div>Code: <span class="mat-mono">@Model.Code</span></div>
+                <p>Er sichert seine Dateien dann in dein Konto <strong>@Model.CurrentUser!.UserName</strong> und kann deine Sicherungen lesen. Verbinde ihn nur, wenn du das gerade selbst dort gestartet hast.</p>
+                <div class="mat-row">
+                    <button class="mat-btn mat-btn--primary" type="submit"><icon name="check" /><span>Verbinden</span></button>
+                    <button class="mat-btn mat-btn--secondary" type="submit" asp-page-handler="Refuse"><icon name="x" /><span>Ablehnen</span></button>
+                </div>
+            </div>
+        </section>
+    </form>
+}
+else
+{
+    <form method="get" class="mat-form" novalidate>
+        <section class="mat-card">
+            <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">Code vom Computer eingeben</h2></div>
+            <div class="mat-card__body mat-stack">
+                <div class="mat-field @Ui.Invalid(ViewData, "Code")">
+                    <label class="mat-label" asp-for="Code">Code</label>
+                    <input class="mat-input mat-mono" asp-for="Code" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" />
+                    <span class="mat-error" asp-validation-for="Code"></span>
+                </div>
+                <div class="mat-row"><button class="mat-btn mat-btn--primary" type="submit"><span>Weiter</span></button></div>
+            </div>
+        </section>
+    </form>
+}

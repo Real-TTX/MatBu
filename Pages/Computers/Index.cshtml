@@ -1,0 +1,64 @@
+@page
+@model MatBu.Pages.Computers.IndexModel
+@using MatBu.Logic
+@{
+    ViewData["Title"] = Model.ShowsPeople ? "Computer" : "Meine Computer";
+    ViewData["Sub"] = Model.Mine is { LimitBytes: > 0 } space ? $"{RunFormat.Bytes(space.UsedBytes)} von {RunFormat.Bytes(space.LimitBytes)} deines Speicherplatzes belegt." : null;
+}
+
+@if (Model.Mine.IsFull || Model.Mine.IsAlmostFull)
+{
+    <div class="mat-alert mat-alert--warning" role="alert"><icon name="alert" /><div class="mat-alert__body"><strong>@(Model.Mine.IsFull ? "Dein Speicherplatz ist voll." : "Dein Speicherplatz ist fast voll.")</strong> Deine Sicherungen bleiben erhalten. Bitte deinen Admin um mehr Platz.</div></div>
+}
+
+<div class="mat-list">
+    @if (Model.Rows.Count == 0)
+    {
+        <div class="mat-empty mat-empty--first">
+            <span class="mat-empty__icon"><icon name="monitor" /></span>
+            <div class="mat-empty__title">Noch kein Computer verbunden</div>
+            <p>@(Model.Mine.Obstacle ?? "Starte MatBu auf deinem Computer und gib hier den Code ein, den es dir zeigt.")</p>
+        </div>
+    }
+    else
+    {
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">Computer</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Computer</th>
+                        @if (Model.ShowsPeople) { <th scope="col">Person</th> }
+                        <th scope="col">Letzte Sicherung</th>
+                        <th scope="col" class="mat-num">Größe</th>
+                        <th scope="col" class="mat-num mat-hide-sm">Versionen</th>
+                        <th scope="col">Status</th>
+                        <th scope="col"><span class="mat-sr-only">Aktionen</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in Model.Rows)
+                    {
+                        var (state, tone) = MatBu.Pages.Computers.IndexModel.StateOf(row, Model.Now);
+                        <tr>
+                            <td data-label="Computer" class="mat-table__primary"><a asp-page="/Computers/Details" asp-route-id="@row.Device.Id">@row.Device.Name</a><div class="mat-muted">@row.PlatformName</div></td>
+                            @if (Model.ShowsPeople) { <td data-label="Person">@row.UserName</td> }
+                            <td data-label="Letzte Sicherung">@(row.LastVersion is { } last ? last.CreateDate.InAppZone().ToString("dd.MM.yyyy HH:mm") : "–")</td>
+                            <td data-label="Größe" class="mat-num mat-table__keep-label">@(row.LastVersion is { } size ? RunFormat.Bytes(size.TotalBytes) : "–")</td>
+                            <td data-label="Versionen" class="mat-num mat-hide-sm">@row.VersionCount</td>
+                            <td data-label="Status"><span class="mat-pill mat-pill--@tone">@state</span></td>
+                            <td class="mat-table__cell-actions">
+                                @if (row.LastVersion is { } version && Model.IsMine(row))
+                                {
+                                    <div class="mat-table__actions"><a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Restore/Explorer" asp-route-id="@version.Id" aria-label="Dateien von @row.Device.Name" data-tip="Dateien">@Ui.Icon("folder")</a></div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <partial name="_ActionBar" model="Model.Actions" />
+</div>

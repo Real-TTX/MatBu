@@ -29,6 +29,7 @@ public class ExplorerModel : AppPageModel
     public TransferJob? Version => Explorer.Version;
     public string TaskName => Version is not null && !string.IsNullOrWhiteSpace(Version.TaskName) ? Version.TaskName : Explorer.Task.Name;
     public bool CanEdit => Biz.CanEdit;
+    public bool IsOfComputer => Version is { OwnerUserId: > 0 };
 
     /// <summary>Administrators and operators restore; the form only makes sense when the archive could be read.</summary>
     public bool ShowRestoreForm => Version is not null && Explorer.Error is null && CanEdit && !IsOfProxmox;
@@ -70,7 +71,7 @@ public class ExplorerModel : AppPageModel
             ? new ActionItem("Backup jetzt ausführen", "play", ActionKind.Primary) { FormAction = Url.Page("/Tasks/Index", "Run", new { id = Explorer.Task.Id }) }
             : null,
         Version is null ? null : new ActionItem("Ausführungsprotokoll", "file-text") { Url = Url.Page("/Jobs/Details", new { id = Version.Id }) },
-        ActionItem.Back(Url.Page("/Tasks/Index")!, "Zurück zu den Jobs"),
+        IsOfComputer ? ActionItem.Back(Url.Page("/Computers/Index")!, "Zurück zu den Computern") : ActionItem.Back(Url.Page("/Tasks/Index")!, "Zurück zu den Jobs"),
     ])
     { UnderList = true };
 

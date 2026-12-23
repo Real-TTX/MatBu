@@ -1,0 +1,42 @@
+@page
+@model MatBu.Pages.Computers.DetailsModel
+@using MatBu.Logic
+@{
+    var row = Model.Row;
+    var (state, tone) = MatBu.Pages.Computers.IndexModel.StateOf(row, DateTimeOffset.UtcNow);
+    ViewData["Title"] = row.Device.Name;
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Computer", Url.Page("/Computers/Index")) };
+    string When(DateTimeOffset? date) => date is { } value ? value.InAppZone().ToString("dd.MM.yyyy HH:mm") : "–";
+}
+
+<partial name="_FormErrors" />
+
+@if (row.IsHeld)
+{
+    <div class="mat-alert mat-alert--warning" role="alert"><icon name="alert" /><div class="mat-alert__body"><strong>Viele Dateien fehlen seit der letzten Sicherung.</strong> Alte Versionen bleiben erhalten, bis das jemand freigibt.</div></div>
+}
+@if (row.LastRun is { State: TransferJobLogic.Failed } failed)
+{
+    <div class="mat-alert mat-alert--danger" role="alert"><icon name="x-circle" /><div class="mat-alert__body"><strong>Die letzte Sicherung ist fehlgeschlagen.</strong> @failed.Error</div></div>
+}
+
+<section class="mat-card">
+    <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">@row.PlatformName</h2><span class="mat-pill mat-pill--@tone mat-ms-auto">@state</span></div>
+    <div class="mat-card__body">
+        <dl class="mat-kv">
+            <dt>Person</dt><dd>@row.UserName</dd>
+            <dt>Letzte Sicherung</dt><dd>@if (row.LastVersion is { } last) { <a asp-page="/Jobs/Details" asp-route-id="@last.Id">@When(last.CreateDate)</a> } else { <span>–</span> }</dd>
+            <dt>Größe</dt><dd>@(row.LastVersion is { } size ? RunFormat.Bytes(size.TotalBytes) : "–")</dd>
+            <dt>Versionen</dt><dd>@row.VersionCount</dd>
+            <dt>Zuletzt gemeldet</dt><dd>@When(row.Device.LastSeenDate)</dd>
+            <dt>MatBu dort</dt><dd>@(row.Device.AppVersion.Length > 0 ? row.Device.AppVersion : "–")</dd>
+        </dl>
+    </div>
+</section>
+
+@if (!Model.IsMine)
+{
+    <p class="mat-muted">Die Dateien kann nur @row.UserName öffnen.</p>
+}
+
+<partial name="_ActionBar" model="Model.Actions" />

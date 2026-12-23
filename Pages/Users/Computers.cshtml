@@ -1,0 +1,67 @@
+@page
+@model MatBu.Pages.Users.ComputersModel
+@using MatBu.Logic
+@{
+    ViewData["Title"] = Model.Id is null ? "Vorgabe für neue Personen" : $"Computer von {Model.UserName}";
+    ViewData["Sub"] = Model.Id is null ? "Gilt, sobald jemand den ersten Computer verbindet." : "Gilt für alle Computer dieser Person zusammen.";
+    ViewData["Crumbs"] = Model.Id is null
+        ? new List<(string Text, string? Url)> { ("Computer", Url.Page("/Computers/Index")) }
+        : new List<(string Text, string? Url)> { ("Benutzer", Url.Page("/Users/Index")), (Model.UserName!, Url.Page("/Users/Edit", new { id = Model.Id })) };
+}
+
+<form method="post" class="mat-form" novalidate>
+    <partial name="_FormErrors" />
+
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">Computer sichern</h2></div>
+        <div class="mat-card__body mat-stack">
+            <label class="mat-check"><input asp-for="Desktop.Enabled" /><span class="mat-check__text"><strong>@(Model.Id is null ? "Neue Personen dürfen ihre Computer sichern" : "Darf eigene Computer sichern")</strong></span></label>
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Desktop.TargetId")">
+                    <label class="mat-label" asp-for="Desktop.TargetId">Ziel</label>
+                    <select class="mat-select" asp-for="Desktop.TargetId">
+                        <option value="0">Bitte wählen</option>
+                        @foreach (var target in Model.Targets) { <option value="@target.Id">@target.Name</option> }
+                    </select>
+                    <span class="mat-error" asp-validation-for="Desktop.TargetId"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Desktop.LimitGiB")">
+                    <label class="mat-label" asp-for="Desktop.LimitGiB">Speicherplatz in GB</label>
+                    <input class="mat-input" asp-for="Desktop.LimitGiB" type="number" min="0" inputmode="numeric" />
+                    <span class="mat-hint">0 = ohne Grenze. Ist er voll, kommt nichts Neues dazu.</span>
+                    <span class="mat-error" asp-validation-for="Desktop.LimitGiB"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Desktop.Retention")">
+                    <label class="mat-label" asp-for="Desktop.Retention">Aufbewahrung</label>
+                    <select class="mat-select" asp-for="Desktop.Retention">
+                        @foreach (var choice in BackupTaskLogic.RetentionChoices) { <option value="@choice">@choice</option> }
+                    </select>
+                    <span class="mat-error" asp-validation-for="Desktop.Retention"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Desktop.KeepAtLeast")">
+                    <label class="mat-label" asp-for="Desktop.KeepAtLeast">Versionen mindestens</label>
+                    <input class="mat-input" asp-for="Desktop.KeepAtLeast" type="number" min="1" max="1000" inputmode="numeric" />
+                    <span class="mat-error" asp-validation-for="Desktop.KeepAtLeast"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Desktop.CopyTargetId")">
+                    <label class="mat-label" asp-for="Desktop.CopyTargetId">Zweite Kopie</label>
+                    <select class="mat-select" asp-for="Desktop.CopyTargetId">
+                        <option value="0">Keine</option>
+                        @foreach (var target in Model.Targets) { <option value="@target.Id">@target.Name</option> }
+                    </select>
+                    <span class="mat-error" asp-validation-for="Desktop.CopyTargetId"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Desktop.CopyRetention")">
+                    <label class="mat-label" asp-for="Desktop.CopyRetention">Aufbewahrung der Kopie</label>
+                    <select class="mat-select" asp-for="Desktop.CopyRetention">
+                        <option value="">Wie am Ziel</option>
+                        @foreach (var choice in BackupTaskLogic.RetentionChoices) { <option value="@choice">@choice</option> }
+                    </select>
+                    <span class="mat-error" asp-validation-for="Desktop.CopyRetention"></span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <partial name="_ActionBar" model="Model.Actions" />
+</form>
