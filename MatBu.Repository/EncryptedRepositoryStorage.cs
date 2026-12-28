@@ -13,8 +13,7 @@ namespace MatBu.Services.Repository;
 /// </summary>
 public sealed class EncryptedRepositoryStorage(IRepositoryStorage inner, RepositoryKey key) : IRepositoryStorage
 {
-    // 15 segments with their tags and the head fit into 1 MiB, a size the pool keeps without waste; 63 into 4 MiB.
-    private const int PieceLength = 1024 * 1024;
+    // With their tags they fit into 4 MiB, a size the pool keeps without waste.
     private const int SegmentsPerRead = 63;
     private const int MaximumHeads = 4096;
     /// <summary>The heads of the files that were read last: a restore reads every pack in many parts.</summary>
@@ -219,77 +218,129 @@ public sealed class EncryptedRepositoryStorage(IRepositoryStorage inner, Reposit
 
     // ---- Writing ------------------------------------------------------------------------------------------------------------------
 
-    public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
+    public async Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken)
     {
         if (IsReadable(path))
         {
-            await inner.WriteAsync(path, content, hash, replacedTo, cancellationToken);
+            await inner.WriteAsync(path, content, replacedTo, cancellationToken);
             return;
         }
-        var rented = new List<byte[]>();
-        try
-        {
-            var (stored, storedHash) = Encrypt(path, content, hash, rented);
-            await inner.WriteAsync(path, stored, storedHash, replacedTo, cancellationToken);
-            _heads.TryRemove(path, out _);
-        }
-        finally { foreach (var piece in rented) ArrayPool<byte>.Shared.Return(piece); }
+        // The salt comes from the hash: other content must never leave with it.
+        content.EnsureUnchanged(path);
+        using var encrypted = new EncryptedContent(key, path, content);
+        await inner.WriteAsync(path, encrypted, replacedTo, cancellationToken);
+        _heads.TryRemove(path, out _);
     }
 
-    /// <summary>The complete encrypted file in pieces of about 1 MiB, which are the only additional memory a write needs.</summary>
-    private (IReadOnlyList<ReadOnlyMemory<byte>> Stored, ChunkId Hash) Encrypt(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, List<byte[]> rented)
+    /// <summary>
+    /// A file as it lies at the target, encrypted only while somebody reads it: one segment is all it keeps. Its hash is known as soon as it was read once from the start to the
+    /// end, as every write does; whoever wants it before has it encrypted once more.
+    /// </summary>
+    private sealed class EncryptedContent : FileContent, IDisposable
     {
-        var length = content.Sum(part => (long)part.Length);
-        var header = EncryptedFile.CreateHeader(length, key.SaltOf(hash));
-        using var cipher = new EncryptedFile.Cipher(key, header, path);
-        using var plainHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using var storedHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var stored = new List<ReadOnlyMemory<byte>>();
-        var left = EncryptedFile.StoredLengthOf(length);
-        var piece = Rent();
-        header.CopyTo(piece, 0);
-        var used = header.Length;
-        var (part, position) = (0, 0);
-        for (long number = 0; number < EncryptedFile.SegmentsOf(length); number++)
-        {
-            var count = (int)Math.Min(EncryptedFile.SegmentLength, length - number * EncryptedFile.SegmentLength);
-            if (piece.Length - used < count + EncryptedFile.TagLength)
-            {
-                Close();
-                piece = Rent();
-                used = 0;
-            }
-            var segment = piece.AsSpan(used, count);
-            for (var open = segment; open.Length > 0;)
-            {
-                var source = content[part].Span[position..];
-                if (source.Length > open.Length) source = source[..open.Length];
-                source.CopyTo(open);
-                open = open[source.Length..];
-                position += source.Length;
-                if (position == content[part].Length) (part, position) = (part + 1, 0);
-            }
-            plainHash.AppendData(segment);
-            cipher.Encrypt(number, segment, piece.AsSpan(used + count, EncryptedFile.TagLength));
-            used += count + EncryptedFile.TagLength;
-        }
-        Close();
-        // The storage behind this one compares only what was encrypted. And the salt comes from the hash: other content must never leave with it.
-        if (new ChunkId(plainHash.GetHashAndReset()) != hash) throw new InvalidDataException($"Der Inhalt von '{path}' hat sich im Arbeitsspeicher dieses Computers verändert.");
-        return (stored, new ChunkId(storedHash.GetHashAndReset()));
+        private readonly FileContent _plain;
+        private readonly string _path;
+        private readonly byte[] _header;
+        private readonly EncryptedFile.Cipher _cipher;
+        private readonly long _segments;
+        private readonly IncrementalHash _plainHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private readonly IncrementalHash _storedHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        /// <summary>The segment a piece ends in: the next piece begins with the rest of it.</summary>
+        private readonly byte[] _kept = new byte[EncryptedFile.StoredSegmentLength];
+        private long _keptNumber = -1;
+        private long _nextToHash;
+        private ChunkId? _hash;
 
-        byte[] Rent()
+        public EncryptedContent(RepositoryKey key, string path, FileContent plain)
         {
-            var array = ArrayPool<byte>.Shared.Rent((int)Math.Min(PieceLength, left));
-            rented.Add(array);
-            return array;
+            _plain = plain;
+            _path = path;
+            _header = EncryptedFile.CreateHeader(plain.Length, key.SaltOf(plain.Hash));
+            _cipher = new EncryptedFile.Cipher(key, _header, path);
+            _segments = EncryptedFile.SegmentsOf(plain.Length);
+            Length = EncryptedFile.StoredLengthOf(plain.Length);
         }
 
-        void Close()
+        public override long Length { get; }
+
+        public override ChunkId Hash
         {
-            storedHash.AppendData(piece, 0, used);
-            stored.Add(piece.AsMemory(0, used));
-            left -= used;
+            get
+            {
+                while (_hash is null)
+                {
+                    _keptNumber = -1;
+                    Keep(_nextToHash);
+                }
+                return _hash.Value;
+            }
+        }
+
+        public override void Read(long offset, Span<byte> target)
+        {
+            if (offset < _header.Length)
+            {
+                var head = _header.AsSpan((int)offset);
+                if (head.Length > target.Length) head = head[..target.Length];
+                head.CopyTo(target);
+                target = target[head.Length..];
+                offset += head.Length;
+            }
+            while (target.Length > 0)
+            {
+                var (number, skip) = Math.DivRem(offset - _header.Length, EncryptedFile.StoredSegmentLength);
+                var length = StoredLengthOf(number);
+                if (skip == 0 && target.Length >= length && number != _keptNumber) Encrypt(number, target[..length]);
+                else
+                {
+                    Keep(number);
+                    length = Math.Min(length - (int)skip, target.Length);
+                    _kept.AsSpan((int)skip, length).CopyTo(target);
+                }
+                target = target[length..];
+                offset += length;
+            }
+        }
+
+        private int StoredLengthOf(long number) => (int)Math.Min(EncryptedFile.StoredSegmentLength, Length - _header.Length - number * EncryptedFile.StoredSegmentLength);
+
+        private void Keep(long number)
+        {
+            if (number == _keptNumber) return;
+            _keptNumber = -1;
+            Encrypt(number, _kept.AsSpan(0, StoredLengthOf(number)));
+            _keptNumber = number;
+        }
+
+        private void Encrypt(long number, Span<byte> stored)
+        {
+            var segment = stored[..^EncryptedFile.TagLength];
+            _plain.Read(number * EncryptedFile.SegmentLength, segment);
+            if (number == 0 && _hash is null)
+            {
+                _plainHash.GetHashAndReset();
+                _storedHash.GetHashAndReset();
+                _storedHash.AppendData(_header);
+                _nextToHash = 0;
+            }
+            // After a lost connection a part of the file may be read for a second time.
+            var isNext = _hash is null && number == _nextToHash;
+            if (isNext) _plainHash.AppendData(segment);
+            _cipher.Encrypt(number, segment, stored[^EncryptedFile.TagLength..]);
+            if (!isNext) return;
+            _storedHash.AppendData(stored);
+            if (++_nextToHash < _segments) return;
+            // The storage behind this one compares only what was encrypted.
+            _nextToHash = 0;
+            if (new ChunkId(_plainHash.GetHashAndReset()) != _plain.Hash) throw Changed(_path);
+            _hash = new ChunkId(_storedHash.GetHashAndReset());
+        }
+
+        public void Dispose()
+        {
+            _cipher.Dispose();
+            _plainHash.Dispose();
+            _storedHash.Dispose();
         }
     }
 

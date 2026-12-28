@@ -41,14 +41,7 @@ public sealed partial class RepositoryEngine
                 var chunk = chunks[index];
                 var isNew = !owned[index] && !mine.ContainsKey(chunk.Id);
                 if (isNew && limit > 0 && used + chunk.Data.Length > limit) throw new RepositoryLimitException($"Der Platz ist voll: {ByteSize(used)} von {ByteSize(limit)} sind belegt.");
-                await WaitForRoomAsync(cancellationToken);
-                bool isStored;
-                lock (_gate)
-                {
-                    session.ThrowIfUnusable();
-                    session.RememberRun();
-                    isStored = Store(session, chunk, today);
-                }
+                var isStored = await StoreAsync(session, chunk, today, cancellationToken);
                 if (isNew)
                 {
                     mine.Add(chunk.Id, chunk.Data.Length);

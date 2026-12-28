@@ -64,7 +64,10 @@ public interface IRepositorySession : IAsyncDisposable
     /// <summary>For each block whether the repository lacks it. The others are kept from cleanup from now on.</summary>
     Task<bool[]> MissingAsync(IReadOnlyList<ChunkId> ids, CancellationToken cancellationToken);
 
-    /// <summary>Hands blocks over; they are safe only after <see cref="FlushAsync"/> or <see cref="CommitAsync"/>. Returns the stored bytes that were new.</summary>
+    /// <summary>
+    /// Hands blocks over; they are safe only after <see cref="FlushAsync"/> or <see cref="CommitAsync"/>. Returns the stored bytes that were new. Their memory belongs to the caller
+    /// again as soon as the call has ended.
+    /// </summary>
     Task<long> PutAsync(IReadOnlyList<StoredChunk> chunks, CancellationToken cancellationToken);
 
     /// <summary>Everything handed over so far is written, read back and has its name at the target.</summary>

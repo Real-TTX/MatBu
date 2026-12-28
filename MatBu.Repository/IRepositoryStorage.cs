@@ -71,10 +71,10 @@ public interface IRepositoryStorage : IDisposable
     Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Writes "incoming/&lt;guid&gt;.partial", flushes, reads it back, compares it with <paramref name="hash"/> and gives it its name. If the name
+    /// Writes "incoming/&lt;guid&gt;.partial", flushes, reads it back, compares it with the hash of <paramref name="content"/> and gives it its name. If the name
     /// is taken, the file there is read: the same content is accepted, other content (a damaged file) is moved to <paramref name="replacedTo"/> first.
     /// </summary>
-    Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken);
+    Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken);
 
     /// <summary>Renames within the repository and creates the folder of the new name; false when there is nothing to move. An existing file is not replaced.</summary>
     Task<bool> MoveAsync(string from, string to, CancellationToken cancellationToken);

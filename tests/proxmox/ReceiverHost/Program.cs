@@ -67,10 +67,10 @@ internal sealed class TestStorage(IRepositoryStorage inner, string hangFile) : I
 {
     public string Location => inner.Location;
     public long ConnectionLosses => inner.ConnectionLosses;
-    public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
+    public async Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken)
     {
         while (File.Exists(hangFile)) await Task.Delay(200, cancellationToken);
-        await inner.WriteAsync(path, content, hash, replacedTo, cancellationToken);
+        await inner.WriteAsync(path, content, replacedTo, cancellationToken);
     }
     public async Task<StorageSpace?> GetSpaceAsync(CancellationToken cancellationToken) =>
         await inner.GetSpaceAsync(cancellationToken) is { } space ? space with { TotalBytes = Math.Min(space.TotalBytes, 8L << 30), FreeBytes = Math.Min(space.FreeBytes, 8L << 30) } : null;

@@ -48,14 +48,14 @@ public sealed class SmbRepositoryStorage : IRepositoryStorage
 
     public Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken) => _smb.ReadThroughAsync(_root, Check(path), reader, _credential, cancellationToken);
 
-    public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
+    public async Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken)
     {
         Check(path);
         Check(replacedTo);
         var losses = ForgetFoldersAfterLoss();
         var unfinished = new List<string>();
         var answers = true;
-        try { await _smb.PublishAsync(_root, path, content, hash, replacedTo, unfinished, _folders, _credential, cancellationToken); }
+        try { await _smb.PublishAsync(_root, path, content, replacedTo, unfinished, _folders, _credential, cancellationToken); }
         catch (Exception ex)
         {
             answers = ex is OperationCanceledException ? losses == ConnectionLosses : !IsTransient(ex);

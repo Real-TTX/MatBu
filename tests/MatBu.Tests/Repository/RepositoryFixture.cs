@@ -21,6 +21,7 @@ internal sealed class RepositoryFixture : IAsyncDisposable
     public TestClock Clock { get; } = new();
     public RepositoryEngine Engine { get; private set; } = null!;
     public Func<IRepositoryStorage, IRepositoryStorage> Wrap { get; set; } = storage => storage;
+    public PackMemory PackMemory { get; set; } = PackMemory.Shared;
     /// <summary>Makes the repository an encrypted one.</summary>
     public RepositoryKey? Key { get; set; }
     public LocalSeal? Seal => Key is null ? null : new LocalSeal(Key);
@@ -50,6 +51,7 @@ internal sealed class RepositoryFixture : IAsyncDisposable
             TakeOver = takeOver,
             Key = Key,
             Clock = Clock,
+            PackMemory = PackMemory,
             FirstRetryDelay = TimeSpan.FromMilliseconds(1),
             Patience = TimeSpan.FromSeconds(1)
         }, NullLogger.Instance, CancellationToken.None);

@@ -382,43 +382,48 @@ public sealed partial class RepositoryEngine
     private async Task<long?> RewriteAsync(List<PackInfo> unit, Dictionary<int, (BitArray Slots, long Bytes)> live, int unusedSince, bool now, CancellationToken cancellationToken)
     {
         var written = new List<(ChunkId Id, ChunkKind Kind, long Size, IReadOnlyList<PackEntry> Entries)>();
-        var builder = new PackBuilder(unit[0].Kind);
+        var builder = new PackBuilder(unit[0].Kind, _options.PackMemory);
         async Task CloseAsync()
         {
             if (builder.Count == 0) return;
-            var (content, id, length) = builder.Finish();
+            var content = builder.Finish();
             // The room that is kept free is there for this. Not in the daily run: what that removes lies in the trash for three days, so it gives nothing back at first.
-            await StorePackAsync(content, id, length, cancellationToken, mayUseReserve: now);
-            written.Add((id, builder.Kind, length, builder.Entries));
-            builder = new PackBuilder(unit[0].Kind);
+            await StorePackAsync(content, cancellationToken, mayUseReserve: now);
+            written.Add((content.Hash, builder.Kind, content.Length, builder.Entries));
+            builder.Dispose();
+            builder = new PackBuilder(unit[0].Kind, _options.PackMemory);
         }
 
-        foreach (var pack in unit)
+        try
         {
-            if (!live.TryGetValue(pack.No, out var needed)) continue;
-            IReadOnlyList<PackEntry> entries;
-            try { entries = (await ReadPackTableAsync(pack.Path, pack.Size, cancellationToken)).Entries; }
-            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
+            foreach (var pack in unit)
             {
-                await EnsurePresentAsync(cancellationToken);
-                MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
-                throw new RepositoryDamagedException(ex.Message);
-            }
-            await foreach (var (entry, data) in ReadNeededAsync(pack, [.. entries.Where((_, slot) => slot < needed.Slots.Length && needed.Slots[slot])], cancellationToken))
-            {
-                if (builder.Find(entry.Id) is not null) continue;
-                var chunk = new StoredChunk(entry.Id, pack.Kind, entry.Encoding, entry.RawLength, data);
-                try { ChunkCodec.Verify(chunk); }
-                catch (InvalidDataException ex)
+                if (!live.TryGetValue(pack.No, out var needed)) continue;
+                IReadOnlyList<PackEntry> entries;
+                try { entries = (await ReadPackTableAsync(pack.Path, pack.Size, cancellationToken)).Entries; }
+                catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException)
                 {
-                    MarkPack(pack, PackState.Damaged);
-                    throw new RepositoryDamagedException(ex.Message, [entry.Id]);
+                    await EnsurePresentAsync(cancellationToken);
+                    MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
+                    throw new RepositoryDamagedException(ex.Message);
                 }
-                builder.Add(chunk);
-                if (builder.IsFull) await CloseAsync();
+                await foreach (var (entry, data) in ReadNeededAsync(pack, [.. entries.Where((_, slot) => slot < needed.Slots.Length && needed.Slots[slot])], cancellationToken))
+                {
+                    if (builder.Contains(entry.Id)) continue;
+                    var chunk = new StoredChunk(entry.Id, pack.Kind, entry.Encoding, entry.RawLength, data);
+                    try { ChunkCodec.Verify(chunk); }
+                    catch (InvalidDataException ex)
+                    {
+                        MarkPack(pack, PackState.Damaged);
+                        throw new RepositoryDamagedException(ex.Message, [entry.Id]);
+                    }
+                    builder.Add(chunk);
+                    if (builder.IsFull) await CloseAsync();
+                }
             }
+            await CloseAsync();
         }
-        await CloseAsync();
+        finally { builder.Dispose(); }
 
         await EnsureOwnerAsync(cancellationToken);
         List<PackInfo> old, gone;
