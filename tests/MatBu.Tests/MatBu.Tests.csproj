@@ -22,7 +22,8 @@
   <ItemGroup>
     <!-- The MatUi icon sprite of the app itself (wwwroot/matui, a copy of the toolkit): the icons a platform definition may name. -->
     <None Include="..\..\wwwroot\matui\matui-icons.svg" Link="Fixtures\matui-icons.svg" CopyToOutputDirectory="PreserveNewest" />
-    <!-- A repository with the data folder that belongs to it, made by MatBu 0.7.48. -->
+    <!-- Made by MatBu 0.7.48: a repository with what is kept about it, and a whole data folder. -->
     <None Update="Repository\Fixtures\repository-0.7.48.zip" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Engine\Fixtures\matbu-0.7.48.zip" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

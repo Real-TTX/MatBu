@@ -10,6 +10,7 @@ using MatBu.Services;
 using MatBu.Services.Desktop;
 using MatBu.Services.Repository;
 using MatBu.Tests.Engine;
+using MatBu.Tests.Repository;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -195,6 +196,38 @@ public sealed class DesktopTests : IDisposable
         await pc.FinishAsync(second, result);
         Assert.Equal((0, 0), (result.Snapshot.Stats.NewBytes, result.Snapshot.Stats.StoredBytes));
         Assert.Equal(2, DesktopLogic.Mine(As(Anna)).Computers.Single().VersionCount);
+    }
+
+    /// <summary>The computers of people send readable blocks to MatBu, and MatBu encrypts them. Whoever takes the archive away learns not even the names.</summary>
+    [Fact]
+    public async Task Backups_through_the_server_into_an_encrypted_target_are_encrypted_there_and_come_back()
+    {
+        var key = RepositoryKey.Create();
+        Store.Update(data => Store.SetTargetKey(data, Target, key, isConfirmed: false, 0));
+        var pc = await ConnectAsync(Anna, "PC-ANNA");
+        Write("anna/Personalakten/Kündigung Müller.bin", 3 * MiB);
+        File.WriteAllText(Path.Combine(_root, "anna", "Personalakten", "Brief Müller.txt"), "Hiermit kündigen wir das Arbeitsverhältnis");
+        var runId = Guid.NewGuid().ToString("N");
+
+        // Nobody has kept the key yet: nothing is written, and the computer is told that somebody has to see to the server.
+        var refused = await pc.Client.PostAsJsonAsync("/api/desktop/v1/runs", new { runId });
+        Assert.False(refused.IsSuccessStatusCode, await refused.Content.ReadAsStringAsync());
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "archiv"), "*", SearchOption.AllDirectories));
+        RepositoryLogic.ConfirmKey(Admin, Target, key.Id, isKept: true);
+
+        var version = await pc.SaveAsync("anna");
+        File.AppendAllText(Path.Combine(_root, "anna", "Personalakten", "Brief Müller.txt"), " fristlos");
+        var second = await pc.SaveAsync("anna");
+        await pc.RestoreAsync(second, "zurück");
+        AssertSame("anna", "zurück");
+        // On the website as well.
+        var explorer = await RestoreLogic.OpenAsync(As(Anna), version, null, "Personalakten", null, null, CancellationToken.None);
+        Assert.Contains(explorer!.Entries, entry => entry.Name == "Brief Müller.txt");
+
+        var names = Secrets.FormsOf("Personalakten", "Müller", "Hiermit", "Kündigung");
+        var kept = new[] { "source-state", "repositories" }.Select(name => Path.Combine(_site.DataPath, name)).Where(Directory.Exists).ToList();
+        Assert.NotEmpty(kept);
+        Secrets.AssertNone([Path.Combine(_root, "archiv"), .. kept], names, Secrets.FormsOf(key));
     }
 
     [Fact]
