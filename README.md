@@ -125,6 +125,7 @@ Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle übe
 - Empfang von Proxmox VE wie ein Proxmox Backup Server: laufende VMs schicken nur geänderte Blöcke
 - Computer von Personen: im Browser verbinden, jede Person sieht nur ihre eigenen Dateien, Speicherplatz je Person (mit [MatBu Desktop](https://github.com/Real-TTX/MatBuDesktop) für Windows und Mac)
 - Time-Machine-Server für Macs mit eigener Platzgrenze je Zugang, auf der Primary und an jeder Secondary
+- Ziele, deren Sicherungen nur mit einem Schlüssel lesbar sind, auch an einer Secondary
 - Kommandozeile zum Auflisten, Prüfen und Wiederherstellen ohne MatBu-Server
 - Full, Forward Incremental, Differential und Reverse Incremental mit SHA-256-Chunk-Katalogen
 - Proxmox VE als Quelle mit API-Token, VM-/CT-Auswahl und `vzdump`-Snapshots
@@ -189,7 +190,27 @@ docker run --rm -v /mnt/nas/backup:/ziel:ro -v /mnt/neu:/ausgabe ghcr.io/real-tt
 
 Der Aufbau der Dateien steht in [docs/REPOSITORY-FORMAT.md](docs/REPOSITORY-FORMAT.md).
 
-**Die Blöcke sind nicht verschlüsselt.** Wer das Ziel lesen kann, kann auch die Daten lesen. Ein Ziel außer Haus gehört deshalb auf ein verschlüsseltes Volume.
+### Verschlüsseln
+
+Ohne Verschlüsselung kann jeder, der an das Ziel kommt, die Daten lesen. Für ein Ziel außer Haus oder auf einem fremden NAS deshalb unter **Objects → Ziel** die Option **Sicherungen verschlüsseln** einschalten. Dann sind dort weder Dateinamen noch Inhalte lesbar.
+
+1. Die Option vor der ersten Sicherung einschalten. Liegt dort schon etwas, lässt sie sich nicht mehr ändern.
+2. Nach dem Speichern zeigt MatBu den **Wiederherstellungsschlüssel**. Kopieren oder als Textdatei herunterladen, getrennt vom Ziel aufbewahren und **Ich habe den Schlüssel aufbewahrt** bestätigen. Vorher schreibt kein Job dorthin.
+
+**Ohne Schlüssel sind die Sicherungen verloren.** Solange der Server läuft, zeigt er ihn Administratoren auf der Seite **Repository** noch einmal. Nach einem Serverausfall fragt ein neues MatBu dort danach.
+
+- Vorhandene Sicherungen verschlüsseln: ein neues, verschlüsseltes Ziel anlegen und es im Job als **zweites Ziel** wählen. MatBu kopiert die Versionen dorthin, ohne die Quelle noch einmal zu lesen. Das erste Ziel bleibt, wie es ist.
+- Ein verschlüsseltes Ziel nimmt nur die Methode **Deduplizierend**, Proxmox VE direkt in MatBu und Computer von Personen. Ältere Methoden und Time Machine lehnt MatBu dort ab, ebenso ein Restore in diesen Ordner.
+- Eine Secondary am Ziel bekommt den Schlüssel bei jeder Aufgabe und behält ihn nur im Arbeitsspeicher. Startet sie neu, während die Primary nicht erreichbar ist, warten direkte Sicherungen von Proxmox, bis die Primary wieder da ist. Eine Secondary mit einer älteren Version lehnt MatBu für ein solches Ziel ab.
+- Zu sehen bleiben am Ziel Zahl, Größe und Zeit der Dateien. Was genau verschlüsselt ist und wie, steht in [docs/REPOSITORY-FORMAT.md](docs/REPOSITORY-FORMAT.md#verschlüsselt).
+- In der eigenen API heißt die Option `isEncrypted` (`/api/objects`). Den Schlüssel gibt die API nicht heraus.
+
+Auf der Kommandozeile kommt der Schlüssel aus einer Datei (`--key-file`) oder aus der Variable `MATBU_REPOSITORY_KEY`:
+
+```bash
+docker run --rm -v /mnt/nas/backup:/ziel:ro -v ./schluessel.txt:/schluessel.txt:ro ghcr.io/real-ttx/matbu \
+  repository ls /ziel --key-file /schluessel.txt
+```
 
 ### Bekannte Grenzen
 
@@ -307,7 +328,7 @@ Personen sichern die Dateien ihres eigenen Rechners (Windows, Mac) zu MatBu, ohn
 
 ### Was gilt
 
-- Eine Person sieht nur ihre eigenen Computer, Läufe und Dateien. Administratoren und Operatoren sehen Computer, Zustand und Größe aller Personen, aber keine Dateinamen, und können deren Dateien in MatBu nicht öffnen. Verschlüsselt sind sie nicht: Wer an das Ziel selbst kommt, kann sie lesen.
+- Eine Person sieht nur ihre eigenen Computer, Läufe und Dateien. Administratoren und Operatoren sehen Computer, Zustand und Größe aller Personen, aber keine Dateinamen, und können deren Dateien in MatBu nicht öffnen. Wer an das Ziel selbst kommt, kann sie lesen, außer es ist [verschlüsselt](#verschlüsseln).
 - Ein verbundener Computer kann Versionen anlegen und lesen, aber nichts löschen und keine Aufbewahrung ändern. Alte Versionen löscht nur MatBu nach der Aufbewahrung, einen Computer mit allen Versionen nur ein Administrator.
 - Fehlt gegenüber der letzten Version auffällig viel, bleiben die alten Versionen stehen, bis jemand die Aufbewahrung freigibt.
 - Ist der Speicherplatz voll, kommt nichts Neues dazu. Die vorhandenen Versionen bleiben. Blöcke, die zwei Personen gleich haben, liegen nur einmal am Ziel, zählen aber bei beiden.
