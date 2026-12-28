@@ -5,9 +5,17 @@ namespace MatBu.Services.Repository;
 /// <summary>The folders whose details are still to be set. In a temporary file: a version may have millions of them.</summary>
 internal sealed class FolderList : IDisposable
 {
-    private readonly FileStream _file = new(Path.Combine(Path.GetTempPath(), $"matbu-folders-{Guid.NewGuid():N}.tmp"),
-        new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, BufferSize = 64 * 1024, Options = FileOptions.DeleteOnClose });
+    private readonly FileStream _file = Create();
     private readonly List<long> _starts = [];
+
+    private static FileStream Create()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"matbu-folders-{Guid.NewGuid():N}.tmp");
+        var file = new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, BufferSize = 64 * 1024, Options = FileOptions.DeleteOnClose });
+        // Windows deletes it also after a crash. Elsewhere it loses its name at once: names of an encrypted repository must not stay behind here.
+        if (!OperatingSystem.IsWindows()) File.Delete(path);
+        return file;
+    }
 
     public void Add(ManifestEntry entry)
     {

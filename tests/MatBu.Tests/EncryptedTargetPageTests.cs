@@ -183,6 +183,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         var browser = await site.Admin;
         var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
         Assert.Contains("dieses MatBu hat seinen Schlüssel nicht", page);
+        Assert.DoesNotContain("Noch leer", page);
         var wrong = await PostAsync(browser, $"/Objects/Repository?id={id}&handler=EnterKey", page, ("RecoveryKey", key.ToRecoveryText()[1..]));
         page = WebUtility.HtmlDecode(await wrong.Content.ReadAsStringAsync());
         Assert.Contains("eingegeben sind 55", page);

@@ -173,7 +173,8 @@ public sealed class EncryptedRepositoryTests
             var (before, now) = (await reader.ReadToEndAsync(), await File.ReadAllTextAsync(Path.Combine(folder, "MatBu", "repository", name)));
             // Each repository has its own id, and with it comes another checksum in the second line.
             if (name == "repository.json") (before, now) = (before.Split('\n')[0].Replace("ec4366346c094ee69caeb8af7c6d949a", plain.Id), now.Split('\n')[0]);
-            Assert.Equal(before, now);
+            // The text in the source has the line ends of the computer it was checked out on.
+            Assert.Equal(before.ReplaceLineEndings("\n"), now.ReplaceLineEndings("\n"));
         }
     }
 
@@ -321,5 +322,16 @@ public sealed class EncryptedRepositoryTests
             Assert.Equal("{"u8[0], File.ReadAllBytes(Directory.GetFiles(Path.Combine(target, "MatBu", "repository", "snapshots")).Max(StringComparer.Ordinal)!)[0]);
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    /// <summary>A restore that is killed leaves no names of folders behind in the temporary files of this computer.</summary>
+    [Fact]
+    public void The_list_of_folders_of_a_restore_has_no_name_on_the_disk()
+    {
+        using var folders = new FolderList();
+        foreach (var name in new[] { "Personalakten", "2026" }) folders.Add(new ManifestEntry { Name = name, Type = EntryType.Folder });
+        Assert.Equal(["2026", "Personalakten"], folders.Backwards().Select(entry => entry.Name));
+        // Windows deletes the file also when the process is killed, but shows it until then.
+        if (!OperatingSystem.IsWindows()) Assert.Empty(Directory.GetFiles(Path.GetTempPath(), "matbu-folders-*"));
     }
 }

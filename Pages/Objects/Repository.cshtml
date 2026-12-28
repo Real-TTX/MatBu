@@ -9,7 +9,7 @@
     ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Objects", Url.Page("/Objects/Index")) };
     var (tone, state) = record?.State switch
     {
-        null => ("mat-pill--plain", "Noch leer"),
+        null => ("mat-pill--plain", view.Key == RepositoryKeyState.Wanted ? "Nicht lesbar" : "Noch leer"),
         "Ok" => ("mat-pill--ok", "In Ordnung"),
         "Beschädigt" => ("mat-pill--error", "Beschädigt"),
         _ => ("mat-pill--warn", "Fehler"),
@@ -108,7 +108,7 @@
             <dt>Ort</dt><dd><code class="matbu-path">@MatBu.Services.Repository.RepositoryRules.FolderOf(view.Object)</code> <small class="mat-muted">auf @view.Instance.Name</small></dd>
             @if (record is null)
             {
-                <dt>Inhalt</dt><dd>Der erste deduplizierende Lauf oder ein Proxmox-Zugang legt das Repository an.</dd>
+                <dt>Inhalt</dt><dd>@(view.Key == RepositoryKeyState.Wanted ? "Mit dem Schlüssel erscheinen hier die Versionen." : "Der erste deduplizierende Lauf oder ein Proxmox-Zugang legt das Repository an.")</dd>
             }
             else
             {
