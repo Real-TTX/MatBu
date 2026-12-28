@@ -18,6 +18,8 @@ public sealed record RepositoryOptions
     public bool ReadOnly { get; init; }
     /// <summary>False when a repository is known to have been here: a missing one is then an error, never an empty new one.</summary>
     public bool AllowCreate { get; init; } = true;
+    /// <summary>The key of an encrypted repository; null for one that is not.</summary>
+    public RepositoryKey? Key { get; init; }
     /// <summary>How long a write to a target that does not answer is repeated.</summary>
     public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(10);
     public TimeSpan FirstRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
@@ -78,10 +80,11 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         _logger = logger;
         _index = index;
         _dataLock = dataLock;
-        _cache = new MetadataCache(Path.Combine(options.DataFolder, "metadata"));
+        _cache = new MetadataCache(Path.Combine(options.DataFolder, "metadata"), seal: options.Key is { } key ? new LocalSeal(key) : null);
     }
 
     public string RepositoryId => _description.Id;
+    public bool IsEncrypted => _description.Encryption is not null;
     public RepositoryDescription Description => _description;
     public string Location => _storage.Location;
     public int SessionCount { get { lock (_gate) return _sessions.Count; } }
@@ -104,22 +107,59 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         try { description = RepositoryJson.FromBytes<RepositoryDescription>(file); }
         catch (System.Text.Json.JsonException ex) { throw new RepositoryException($"'{storage.Location}/repository.json' ist beschädigt.", ex); }
         if (description.Format != RepositoryDescription.FormatName || description.Id.Length != 32) throw new RepositoryException($"In '{storage.Location}' liegt kein Repository von MatBu.");
-        if (description.MinReaderVersion > RepositoryDescription.CurrentVersion || description.Chunker != FastCdc.Name)
+        if (description.MinReaderVersion > (description.Encryption is null ? RepositoryDescription.CurrentVersion : RepositoryDescription.EncryptedVersion) ||
+            description.Chunker != FastCdc.Name || description.Encryption is { Method: not RepositoryEncryption.AesGcm })
             throw new RepositoryException("Dieses Repository wurde von einer neueren MatBu-Version angelegt. Bitte MatBu aktualisieren.");
         return description;
     }
 
-    /// <summary>Creates "repository.json" and the note for people who find the folder one day.</summary>
-    public static async Task<RepositoryDescription> CreateAsync(IRepositoryStorage storage, string name, DateTimeOffset now, CancellationToken cancellationToken)
+    /// <summary>Creates "repository.json" and the note for people who find the folder one day. With a key everything else in the repository is encrypted.</summary>
+    public static async Task<RepositoryDescription> CreateAsync(IRepositoryStorage storage, string name, DateTimeOffset now, CancellationToken cancellationToken, RepositoryKey? key = null)
     {
+        await RequireNothingForeignAsync(storage, key, cancellationToken);
         var description = new RepositoryDescription { Id = Guid.NewGuid().ToString("N"), Name = name, CreatedUtc = now };
-        await WriteSmallAsync(storage, "LIESMICH.txt", Encoding.UTF8.GetBytes(ReadMe), cancellationToken);
+        if (key is not null)
+            description = description with { FormatVersion = RepositoryDescription.EncryptedVersion, MinReaderVersion = RepositoryDescription.EncryptedVersion, Encryption = new RepositoryEncryption { KeyId = key.Id } };
+        await WriteSmallAsync(storage, "LIESMICH.txt", Encoding.UTF8.GetBytes(key is null ? ReadMe : ReadMe + ReadMeEncrypted), cancellationToken);
         await WriteSmallAsync(storage, "repository.json", RepositoryJson.ToBytes(description), cancellationToken);
         return description;
     }
 
+    /// <summary>
+    /// "repository.json" may be gone while everything else is still there. A new one beside encrypted files would say nothing of the key they need, or name another one, and
+    /// without a key they would look damaged. Those the key opens are taken in like readable ones. A few files are enough to know.
+    /// </summary>
+    private static async Task RequireNothingForeignAsync(IRepositoryStorage storage, RepositoryKey? key, CancellationToken cancellationToken)
+    {
+        const int enough = 8;
+        var samples = (await storage.ListAsync("snapshots", cancellationToken)).Where(file => !file.IsFolder && SnapshotName().IsMatch(file.Name)).Take(enough / 2).Select(file => "snapshots/" + file.Name).ToList();
+        foreach (var folder in (await storage.ListAsync("packs", cancellationToken)).Where(folder => folder.IsFolder && folder.Name.Length == 2))
+        {
+            if (samples.Count >= enough) break;
+            samples.AddRange((await storage.ListAsync("packs/" + folder.Name, cancellationToken)).Where(file => !file.IsFolder && PackName().IsMatch(file.Name)).Take(enough - samples.Count).Select(file => $"packs/{folder.Name}/{file.Name}"));
+        }
+
+        var isEncrypted = false;
+        foreach (var path in samples)
+        {
+            if (!await EncryptedFile.IsOneAsync(storage, path, cancellationToken)) continue;
+            isEncrypted = true;
+            if (key is null) break;
+            // One of them may be damaged.
+            try { await new EncryptedRepositoryStorage(storage, key).ReadRangeAsync(path, 0, new byte[1], cancellationToken); return; }
+            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException) { }
+        }
+        if (isEncrypted) throw new RepositoryException($"In '{storage.Location}' liegen verschlüsselte Sicherungen, aber die Datei „repository.json“ fehlt. Es wurde nichts verändert. Bitte diese Datei wiederherstellen.");
+        if (key is not null && samples.Count > 0) throw PlainInstead(storage.Location);
+    }
+
+    private static RepositoryKeyException PlainInstead(string location) =>
+        new($"In '{location}' liegt ein Repository ohne Verschlüsselung, das Ziel soll aber verschlüsselt sein. Es wurde nichts geschrieben. Bitte einen leeren Ordner als Ziel nehmen.");
+
     public static async Task<RepositoryEngine> OpenAsync(IRepositoryStorage storage, RepositoryDescription description, RepositoryOptions options, ILogger logger, CancellationToken cancellationToken)
     {
+        RequireKey(description, options.Key, storage.Location);
+        if (options.Key is { } key) storage = new EncryptedRepositoryStorage(storage, key);
         Directory.CreateDirectory(options.DataFolder);
         try { return await OpenOnceAsync(storage, description, options, logger, cancellationToken); }
         catch (Exception ex) when (RepositoryIndex.IsDamage(ex))
@@ -128,6 +168,21 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             RepositoryIndex.MarkDamaged(IndexPathOf(options));
             return await OpenOnceAsync(storage, description, options, logger, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Whether this is the key of the repository, before anything in it is looked at: with another one every file would look damaged. No key for a repository that is
+    /// not encrypted, so nobody writes readable data to a place that is meant to be secret.
+    /// </summary>
+    public static void RequireKey(RepositoryDescription description, RepositoryKey? key, string location)
+    {
+        if (description.Encryption is not { } encryption)
+        {
+            if (key is not null) throw PlainInstead(location);
+            return;
+        }
+        if (key is null) throw new RepositoryKeyException($"Das Repository in '{location}' ist verschlüsselt. Bitte auf seiner Seite den Wiederherstellungsschlüssel eingeben.", encryption.KeyId);
+        if (key.Id != encryption.KeyId) throw new RepositoryKeyException($"Der Schlüssel passt nicht zum Repository in '{location}'. Es wurde nichts verändert.", encryption.KeyId);
     }
 
     private static string IndexPathOf(RepositoryOptions options) => Path.Combine(options.DataFolder, "index.db");
@@ -139,7 +194,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         catch (IOException ex) { throw new RepositoryException("Dieses Repository ist bereits in einem anderen MatBu-Prozess auf diesem Computer geöffnet.", ex); }
 
         RepositoryIndex index;
-        try { index = RepositoryIndex.Open(IndexPathOf(options)); }
+        try { index = RepositoryIndex.Open(IndexPathOf(options), options.Key is { } key ? new LocalSeal(key) : null); }
         catch
         {
             dataLock.Dispose();
@@ -248,9 +303,8 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         var files = (await _storage.ListAsync("owner", cancellationToken)).Where(entry => EpochOf(entry.Name) is not null).OrderByDescending(entry => entry.Name, StringComparer.Ordinal);
         foreach (var entry in files)
         {
-            if (await _storage.ReadFileAsync("owner/" + entry.Name, 64 * 1024, cancellationToken) is not { } content) continue;
-            try { return RepositoryJson.FromBytes<RepositoryOwner>(content); }
-            catch (System.Text.Json.JsonException) { _logger.LogWarning("Unreadable owner file {File} in {Repository}", entry.Name, Location); }
+            try { if (await _storage.ReadFileAsync("owner/" + entry.Name, 64 * 1024, cancellationToken) is { } content) return RepositoryJson.FromBytes<RepositoryOwner>(content); }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidDataException { InnerException: not null }) { _logger.LogWarning("Unreadable owner file {File} in {Repository}", entry.Name, Location); }
         }
         return null;
     }
@@ -528,7 +582,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             // Everything looks missing when the share is not mounted; that is no damage.
             await EnsurePresentAsync(cancellationToken);
             MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
-            throw new RepositoryDamagedException($"Der Block {id} fehlt im Repository: {ex.Message}", [id]);
+            throw new RepositoryDamagedException($"Der Block {id} {(ex is FileNotFoundException ? "fehlt im Repository" : "ist im Repository nicht lesbar")}: {ex.Message}", [id]);
         }
     }
 
@@ -561,7 +615,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
     private async Task EnsurePresentAsync(CancellationToken cancellationToken)
     {
-        if (await DescribeAsync(_storage, cancellationToken) is not { } description || description.Id != RepositoryId)
+        if (await DescribeAsync(_storage, cancellationToken) is not { } description || description.Id != RepositoryId || description.Encryption != _description.Encryption)
             throw new RepositoryNotFoundException($"Das Repository in '{Location}' ist nicht da. Ist die Freigabe eingehängt?");
     }
 
@@ -1003,5 +1057,13 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             docker run --rm -v <Ordner mit MatBu>:/ziel:ro -v <Ausgabe>:/ausgabe ghcr.io/real-ttx/matbu repository restore /ziel --version <Kennung> --to /ausgabe
 
         Der Aufbau aller Dateien ist beschrieben in docs/REPOSITORY-FORMAT.md im Quelltext von MatBu.
+        """;
+
+    private const string ReadMeEncrypted = """
+
+
+        Dieses Repository ist verschlüsselt. Zum Lesen braucht es den Wiederherstellungsschlüssel, den MatBu beim Anlegen gezeigt hat. Ohne ihn kommt niemand an die Daten.
+        MatBu fragt auf der Seite des Repositorys danach. Auf der Kommandozeile steht er in einer Datei:
+            docker run --rm -v <Ordner mit MatBu>:/ziel:ro -v <Datei mit dem Schlüssel>:/schluessel:ro ghcr.io/real-ttx/matbu repository ls /ziel --key-file /schluessel
         """;
 }

@@ -13,12 +13,16 @@ public sealed record RestoreOrder
     /// <summary>The repository is elsewhere: the session the Primary has opened.</summary>
     public string SessionId { get; init; } = "";
     public RepositoryTarget? Repository { get; init; }
+    /// <summary>For the lists of files this computer keeps, when an encrypted target has to do with it (<see cref="RepositoryAccess.StateKeyFor"/>); null = readable.</summary>
+    public string? StateKey { get; init; }
+
+    public override string ToString() => $"RestoreOrder {SnapshotId}";
 }
 
 /// <summary>Writes files of a version where the target is, reading from a repository that may be anywhere. Nothing is packed or cached on the way.</summary>
 public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer, DockerVolumes volumes, SmbClientService smb, string dataPath)
 {
-    private readonly MetadataCache _cache = new(Path.Combine(dataPath, "source-state", "restore-metadata"));
+    private readonly MetadataCaches _caches = new(Path.Combine(dataPath, "source-state", "restore-metadata"));
 
     /// <summary>The longest silence in a session: comparing what is there already may take hours in which nothing is asked for.</summary>
     public TimeSpan KeepAlive { get; init; } = TimeSpan.FromSeconds(60);
@@ -30,8 +34,9 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
         return await RunAsync(order, session, progress, cancellationToken);
     }
 
-    /// <summary>With the cache for lists of files that all restores of this computer share.</summary>
-    public RepositoryReader CreateReader(IRepositorySession session) => new(session, _cache);
+    /// <summary>With the cache for lists of files that all restores of this computer share. With a key (<see cref="RestoreOrder.StateKey"/>) what is kept is encrypted.</summary>
+    public RepositoryReader CreateReader(IRepositorySession session, string? stateKey = null) =>
+        new(session, _caches.For(string.IsNullOrEmpty(stateKey) ? null : new LocalSeal(RepositoryKey.Parse(stateKey))));
 
     public static SessionRequest SessionOf(RestoreOrder order) => new() { Purpose = SessionPurpose.Read, SnapshotId = order.SnapshotId };
 
@@ -40,7 +45,7 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
         await using var watched = new WatchedSession(session, KeepAlive);
         var snapshot = await watched.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
         if (snapshot.Kind != SnapshotDocument.FilesKind) throw new RepositoryException("Eine VM oder ein Container wird in Proxmox wiederhergestellt; dort steht MatBu als Storage.");
-        var reader = CreateReader(watched);
+        var reader = CreateReader(watched, order.StateKey);
 
         async Task<RestoreReport> WriteAsync(IRestoreTarget target)
         {

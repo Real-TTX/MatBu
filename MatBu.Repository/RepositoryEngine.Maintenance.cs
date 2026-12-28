@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Collections;
+using System.Runtime.CompilerServices;
 
 namespace MatBu.Services.Repository;
 
@@ -268,7 +270,7 @@ public sealed partial class RepositoryEngine
             {
                 if (file.IsFolder) continue;
                 await _storage.DeleteFileAsync($"trash/{folder.Name}/{file.Name}", cancellationToken);
-                bytes += file.Length;
+                bytes += Math.Max(0, file.Length);
             }
             await _storage.DeleteFolderAsync("trash/" + folder.Name, cancellationToken);
         }
@@ -402,13 +404,10 @@ public sealed partial class RepositoryEngine
                 MarkPack(pack, ex is FileNotFoundException ? PackState.Missing : PackState.Damaged);
                 throw new RepositoryDamagedException(ex.Message);
             }
-            for (var slot = 0; slot < entries.Count; slot++)
+            await foreach (var (entry, data) in ReadNeededAsync(pack, [.. entries.Where((_, slot) => slot < needed.Slots.Length && needed.Slots[slot])], cancellationToken))
             {
-                if (slot >= needed.Slots.Length || !needed.Slots[slot] || builder.Find(entries[slot].Id) is not null) continue;
-                var entry = entries[slot];
-                var record = new byte[PackFormat.RecordHeaderLength + entry.StoredLength];
-                await ReadPackAsync(pack, entry.Offset, record, entry.Id, cancellationToken);
-                var chunk = new StoredChunk(entry.Id, pack.Kind, entry.Encoding, entry.RawLength, record.AsMemory(PackFormat.RecordHeaderLength));
+                if (builder.Find(entry.Id) is not null) continue;
+                var chunk = new StoredChunk(entry.Id, pack.Kind, entry.Encoding, entry.RawLength, data);
                 try { ChunkCodec.Verify(chunk); }
                 catch (InvalidDataException ex)
                 {
@@ -440,6 +439,43 @@ public sealed partial class RepositoryEngine
         _space = default;
         if (isInterrupted) return null;
         return old.Sum(pack => pack.Size) - written.Sum(pack => pack.Size);
+    }
+
+    /// <summary>
+    /// The blocks of a pack in their order, each in memory of its own. Neighbours come with one read. An encrypted pack can only be read by the segment, so there also blocks
+    /// with less than a segment between them count as neighbours: one by one, every small block would cost a whole segment again.
+    /// </summary>
+    private async IAsyncEnumerable<(PackEntry Entry, ReadOnlyMemory<byte> Data)> ReadNeededAsync(PackInfo pack, IReadOnlyList<PackEntry> wanted, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        const int limit = 4 * 1024 * 1024;
+        var gap = IsEncrypted ? EncryptedFile.SegmentLength : 0;
+        var isOneByOne = false;
+        for (var start = 0; start < wanted.Count;)
+        {
+            var (end, from, to) = (start, wanted[start].Offset, End(wanted[start]));
+            while (!isOneByOne && end + 1 < wanted.Count && wanted[end + 1].Offset - to <= gap && End(wanted[end + 1]) - from <= limit) to = End(wanted[++end]);
+            var buffer = ArrayPool<byte>.Shared.Rent((int)(to - from));
+            try
+            {
+                var piece = buffer.AsMemory(0, (int)(to - from));
+                if (end == start) await ReadPackAsync(pack, from, piece, wanted[start].Id, cancellationToken);
+                else
+                {
+                    try { await ReadTargetFileAsync(async () => { await _storage.ReadRangeAsync(pack.Path, from, piece, cancellationToken); return true; }, isKnownAsDamaged: false, cancellationToken); }
+                    catch (Exception ex) when (ex is FileNotFoundException or EndOfStreamException or InvalidDataException)
+                    {
+                        // Which of them it is, and whether it is one of them at all and not something between them.
+                        isOneByOne = true;
+                        continue;
+                    }
+                }
+                for (; start <= end; start++)
+                    yield return (wanted[start], piece.Slice((int)(wanted[start].Offset - from) + PackFormat.RecordHeaderLength, wanted[start].StoredLength).ToArray());
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+        }
+
+        static long End(PackEntry entry) => entry.Offset + PackFormat.RecordHeaderLength + entry.StoredLength;
     }
 
     // ---- Checking -----------------------------------------------------------------------------------------------------------------

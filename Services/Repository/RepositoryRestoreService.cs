@@ -109,7 +109,8 @@ public sealed class RepositoryRestoreService(
         try
         {
             var snapshot = await session.GetSnapshotAsync(snapshotId, cancellationToken) ?? throw new InvalidOperationException("Diese Version gibt es im Repository nicht mehr.");
-            return new OpenVersion(session, snapshot, runner.CreateReader(session), prefix);
+            var here = store.Query(data => data.Instances.First(item => item.Role == InstanceRole.Primary).Id);
+            return new OpenVersion(session, snapshot, runner.CreateReader(session, repositories.StateKeyFor(here, target)), prefix);
         }
         catch
         {
@@ -151,6 +152,7 @@ public sealed class RepositoryRestoreService(
         var instance = store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)) ?? throw new InvalidOperationException("Die Instanz des Restore-Ziels wurde nicht gefunden.");
         if (!instance.Enabled) throw new InvalidOperationException($"Die Zielinstanz '{instance.Name}' ist deaktiviert.");
         MatBuCapabilities.Require(instance, MatBuCapabilities.Repository);
+        if (store.Query(data => RepositoryRules.IsEncrypted(data, target))) throw new InvalidOperationException(RepositoryRules.NoRestoreIntoEncrypted);
         var credential = target.Kind == ObjectKind.Smb ? store.GetSmbCredential(target.Id) : null;
         var transferId = Guid.NewGuid().ToString("N");
         var order = new RestoreOrder
@@ -158,7 +160,8 @@ public sealed class RepositoryRestoreService(
             SnapshotId = snapshotId,
             Paths = paths,
             Target = new GatewayTargetRequest(0, target.Kind, target.Location, credential?.Username, credential?.Password),
-            FolderName = folderName
+            FolderName = folderName,
+            StateKey = repositories.StateKeyFor(instance.Id, repository)
         };
         var destination = target.Kind == ObjectKind.DockerVolume ? $"{instance.Name} · {target.Location}:/{folderName}" : $"{instance.Name} · {target.Location.TrimEnd('/', '\\')}/{folderName}";
         var jobId = store.Add(id =>
@@ -279,7 +282,12 @@ public sealed class RepositoryRestoreService(
                 _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "Restore {JobId} that was left behind has ended", jobId), TaskScheduler.Default);
             }, cancellationToken);
         }
-        if (instance.Id == repository.InstanceId) return await SendAsync(order with { Repository = repositories.Describe(repository) });
+        if (instance.Id == repository.InstanceId)
+        {
+            var place = repositories.Describe(repository, isForWriting: false);
+            if (place.Encrypted) MatBuCapabilities.Require(instance, MatBuCapabilities.RepositoryEncryption);
+            return await SendAsync(order with { Repository = place });
+        }
         var sessionId = sessions.Register(await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken), instance.Id, SessionPurpose.Read);
         try { return await SendAsync(order with { SessionId = sessionId }); }
         finally { await sessions.ReleaseAsync(sessionId); }

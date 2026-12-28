@@ -9,7 +9,7 @@
     ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Objects", Url.Page("/Objects/Index")) };
     var (tone, state) = record?.State switch
     {
-        null => ("mat-pill--plain", "Noch leer"),
+        null => ("mat-pill--plain", view.Key == RepositoryKeyState.Wanted ? "Nicht lesbar" : "Noch leer"),
         "Ok" => ("mat-pill--ok", "In Ordnung"),
         "Beschädigt" => ("mat-pill--error", "Beschädigt"),
         _ => ("mat-pill--warn", "Fehler"),
@@ -43,6 +43,64 @@
     </form>
 }
 
+@if (view.Key != RepositoryKeyState.None)
+{
+    <section class="mat-card" id="key">
+        <div class="mat-card__head"><icon name="key" /><h2 class="mat-card__title">Wiederherstellungsschlüssel</h2><span class="mat-pill @(view.Key == RepositoryKeyState.Ready ? "mat-pill--ok" : "mat-pill--warn") mat-ms-auto">@(view.Key switch { RepositoryKeyState.Ready => "Verschlüsselt", RepositoryKeyState.Wanted => "Schlüssel fehlt", _ => "Noch nicht bestätigt" })</span></div>
+        <div class="mat-card__body mat-stack">
+            @if (view.Key == RepositoryKeyState.Wanted)
+            {
+                <p>Das Repository an diesem Ziel ist verschlüsselt, und dieses MatBu hat seinen Schlüssel nicht. Bitte den aufbewahrten Schlüssel eingeben.</p>
+                @if (Model.CanEdit)
+                {
+                    <form method="post" asp-page-handler="EnterKey" asp-route-id="@Model.Id" class="mat-form" novalidate>
+                        <partial name="_FormErrors" />
+                        <div class="mat-field @Ui.Invalid(ViewData, "RecoveryKey")">
+                            <label class="mat-label" asp-for="RecoveryKey">Schlüssel</label>
+                            <input class="mat-input mat-mono" asp-for="RecoveryKey" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+                            <span class="mat-hint">56 Zeichen; Groß- und Kleinschreibung, Leerzeichen und Bindestriche sind egal.</span>
+                            <span class="mat-error" asp-validation-for="RecoveryKey"></span>
+                        </div>
+                        <div class="mat-row"><button class="mat-btn mat-btn--primary" type="submit"><icon name="check" /><span>Prüfen und speichern</span></button></div>
+                    </form>
+                }
+            }
+            else
+            {
+                <p>Diesen Schlüssel getrennt vom Ziel aufbewahren. Geht dieser Server verloren, kann ohne ihn niemand mehr die Sicherungen lesen.</p>
+                @if (Model.ShownKey is { } key)
+                {
+                    <pre class="mat-code matbu-key" id="recovery-key"><code>@key.Text</code></pre>
+                    <form method="post" class="mat-row">
+                        <button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#recovery-key"><icon name="copy" /><span>Kopieren</span></button>
+                        <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="KeyFile" asp-route-id="@Model.Id"><icon name="download" /><span>Als Textdatei</span></button>
+                    </form>
+                    @if (view.Key == RepositoryKeyState.Unconfirmed)
+                    {
+                        <form method="post" asp-page-handler="ConfirmKey" asp-route-id="@Model.Id" class="mat-stack" data-validate novalidate>
+                            <input type="hidden" name="keyId" value="@key.Id" />
+                            <div class="mat-field">
+                                <label class="mat-check"><input type="checkbox" name="isKept" value="true" required data-msg-required="Bitte erst den Schlüssel aufbewahren." /><span class="mat-check__text"><strong>Ich habe den Schlüssel aufbewahrt</strong><small class="mat-muted">Vorher schreibt MatBu nichts an dieses Ziel.</small></span></label>
+                            </div>
+                            <div class="mat-row"><button class="mat-btn mat-btn--primary" type="submit"><icon name="check" /><span>Bestätigen</span></button></div>
+                        </form>
+                    }
+                }
+                else if (Model.CanShowKey)
+                {
+                    <form method="post" class="mat-row">
+                        <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="ShowKey" asp-route-id="@Model.Id" asp-fragment="key"><icon name="eye" /><span>Schlüssel anzeigen</span></button>
+                    </form>
+                }
+                else
+                {
+                    <p class="mat-hint">Nur Administratoren können den Schlüssel noch einmal ansehen.</p>
+                }
+            }
+        </div>
+    </section>
+}
+
 <section class="mat-card">
     <div class="mat-card__head"><icon name="database" /><h2 class="mat-card__title">Zustand</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
     <div class="mat-card__body mat-stack">
@@ -50,7 +108,7 @@
             <dt>Ort</dt><dd><code class="matbu-path">@MatBu.Services.Repository.RepositoryRules.FolderOf(view.Object)</code> <small class="mat-muted">auf @view.Instance.Name</small></dd>
             @if (record is null)
             {
-                <dt>Inhalt</dt><dd>Der erste deduplizierende Lauf oder ein Proxmox-Zugang legt das Repository an.</dd>
+                <dt>Inhalt</dt><dd>@(view.Key == RepositoryKeyState.Wanted ? "Mit dem Schlüssel erscheinen hier die Versionen." : "Der erste deduplizierende Lauf oder ein Proxmox-Zugang legt das Repository an.")</dd>
             }
             else
             {

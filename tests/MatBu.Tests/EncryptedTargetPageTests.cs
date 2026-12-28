@@ -1,0 +1,438 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+using MatBu.Services;
+using MatBu.Services.Repository;
+using MatBu.Tests.Platform;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MatBu.Tests;
+
+/// <summary>"Sicherungen verschlüsseln" as a person meets it: when it can be chosen, what it refuses, and how the recovery key is handed out.</summary>
+public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site) : IClassFixture<EncryptedTargetPageTests.Site>, IDisposable
+{
+    /// <summary>Signs in once: MatBu slows down whoever does it too often.</summary>
+    public sealed class Site : MatBuFactory
+    {
+        private Task<HttpClient>? _admin;
+        public Task<HttpClient> Admin => _admin ??= AdminAsync();
+    }
+
+    private readonly string _root = Directory.CreateTempSubdirectory("matbu-crypt-page-").FullName;
+    private PersistentStore Store => site.Services.GetRequiredService<PersistentStore>();
+    private Biz As(UserRole role) => new(Store, new AppUser { Id = 1, UserName = "wer", Role = role }, site.Services);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    private BackupObjectInput Folder(string name, bool? isEncrypted, ObjectDirection direction = ObjectDirection.Target, long instance = 1, ObjectKind kind = ObjectKind.LocalFolder) =>
+        new(name, kind, direction, kind == ObjectKind.LocalFolder ? Path.Combine(_root, name) : "volume", "", instance, null, null, isEncrypted);
+
+    private long Save(BackupObjectInput input, long? id = null) => BackupObjectLogic.Save(As(UserRole.Operator), id, input);
+    private BizException Refusal(BackupObjectInput input, long? id = null) => Assert.Throws<BizException>(() => Save(input, id));
+    private TargetKey? KeyOf(long id) => Store.Query(data => data.TargetKeys.FirstOrDefault(item => item.ObjectId == id));
+    private BackupObject Object(long id) => Store.Query(data => data.Objects.First(item => item.Id == id));
+    private RepositoryKeyState StateOf(long id) => RepositoryLogic.Get(As(UserRole.Operator), id)!.Key;
+    private void HasRepository(long id) => site.Update(data => data.Repositories.Add(new RepositoryRecord { Id = Store.NextId(data.Repositories.Select(item => item.Id)), ObjectId = id, RepositoryId = "abc" }));
+
+    private long SaveJob(long target, BackupMethod method)
+    {
+        var source = Save(Folder($"Quelle für {target} {method}", null, ObjectDirection.Source));
+        return BackupTaskLogic.Save(As(UserRole.Operator), null, new BackupTask { Name = $"Job {target} {method}", SourceId = source, TargetId = target, Method = method, Schedule = "Daily 03:30", Retention = "30 Tage", KeepAtLeast = 3, Enabled = true }).Id;
+    }
+
+    /// <summary>A run to this target, as its list shows it: with <paramref name="state"/> "Completed" there is a readable version.</summary>
+    private void HasRun(long target, string state, BackupMethod method = BackupMethod.Full) => site.Update(data =>
+    {
+        var place = data.Objects.First(item => item.Id == target);
+        data.TransferJobs.Add(new TransferJob { Id = Store.NextId(data.TransferJobs.Select(item => item.Id)), TaskId = 5000 + target, TargetObjectId = target, TargetInstanceId = place.InstanceId, TargetLocation = place.Location, TargetObjectKind = place.Kind.ToString(), Method = method, State = state, ResolvedDestination = "x" });
+    });
+
+    [Fact]
+    public void The_option_can_change_until_something_lies_there()
+    {
+        var id = Save(Folder("a", isEncrypted: true));
+        var first = KeyOf(id)!;
+        Assert.True(first is { HasKey: true, ConfirmedDate: null });
+        Assert.DoesNotContain(Store.UnprotectTargetKey(first)!.ToRecoveryText(), first.ProtectedKey);
+        // Saved again, by the page or by somebody who does not know the option: the key stays.
+        Save(Folder("a", isEncrypted: true), id);
+        Save(Folder("a", isEncrypted: null), id);
+        Assert.Equal(first.KeyId, KeyOf(id)!.KeyId);
+        Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), id) is { CanChangeEncryption: true, Object.IsEncrypted: true });
+        Save(Folder("a", isEncrypted: false), id);
+        Assert.Null(KeyOf(id));
+        Save(Folder("a", isEncrypted: true), id);
+        Assert.NotEqual(first.KeyId, KeyOf(id)!.KeyId);
+
+        site.Update(data => data.Repositories.Add(new RepositoryRecord { Id = Store.NextId(data.Repositories.Select(item => item.Id)), ObjectId = id, RepositoryId = "abc" }));
+        Assert.Contains("das bleibt so", Refusal(Folder("a", isEncrypted: false), id).Message);
+        Assert.Equal("Input.IsEncrypted", Refusal(Folder("a", isEncrypted: true, ObjectDirection.Source), id).Field);
+        Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), id)!.CanChangeEncryption);
+        // A second object for the same folder is no way around it: it goes on with the same key, whatever was ticked there.
+        foreach (var wish in new bool?[] { true, false, null })
+        {
+            var second = Save(Folder("a", wish) with { Name = $"b {wish}" });
+            Assert.Null(KeyOf(second));
+            Assert.Equal(KeyOf(id)!.KeyId, RepositoryRules.FindKey(Store.Read(), Object(second))!.KeyId);
+            Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), second) is { CanChangeEncryption: false, Object.IsEncrypted: true });
+            BackupObjectLogic.Delete(As(UserRole.Operator), second);
+        }
+
+        site.Update(data => data.Repositories.RemoveAll(item => item.ObjectId == id));
+        BackupObjectLogic.Delete(As(UserRole.Operator), id);
+        Assert.Null(KeyOf(id));
+    }
+
+    /// <summary>The key belongs to the place. It must not go with the object that happens to hold it while another one still backs up there.</summary>
+    [Theory]
+    [InlineData("gelöscht")]
+    [InlineData("verschoben")]
+    [InlineData("Quelle")]
+    public void The_key_stays_while_another_target_names_the_same_folder(string how)
+    {
+        var folder = Folder("geteilt " + how, isEncrypted: true);
+        var one = Save(folder);
+        var key = KeyOf(one)!;
+        RepositoryLogic.ConfirmKey(As(UserRole.Operator), one, key.KeyId, isKept: true);
+        var two = Save(folder with { Name = "zweites " + how, IsEncrypted = null });
+        SaveJob(two, BackupMethod.Deduplicated);
+        HasRepository(one);
+        Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), one)!.IsLastWithKey);
+        Assert.Equal(RepositoryKeyState.Ready, StateOf(two));
+
+        if (how == "gelöscht") BackupObjectLogic.Delete(As(UserRole.Operator), one);
+        else Save((how == "Quelle" ? folder with { Direction = ObjectDirection.Source } : Folder("woanders", null) with { Name = folder.Name }) with { IsEncrypted = null }, one);
+
+        Assert.Equal((RepositoryKeyState.Ready, key.KeyId), (StateOf(two), RepositoryRules.FindKey(Store.Read(), Object(two))!.KeyId));
+        Assert.Equal((RepositoryLogic.ReadKey(As(UserRole.Admin), two).Id, true), (key.KeyId, BackupObjectLogic.List(As(UserRole.Operator)).First(row => row.Object.Id == two).Object.IsEncrypted));
+        // That something lies there stays known as well.
+        Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), two)!.CanChangeEncryption);
+        Assert.Contains("das bleibt so", Refusal(folder with { Name = "zweites " + how, IsEncrypted = false }, two).Message);
+        Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(two, BackupMethod.Full)).Message);
+        // Now it is the last one, and whoever deletes it is told so.
+        Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), two)!.IsLastWithKey);
+        // The one that has moved keeps its key; one that is a source now has none.
+        Assert.Equal(how == "verschoben" ? key.KeyId : null, KeyOf(one)?.KeyId);
+    }
+
+    [Fact]
+    public void An_encrypted_target_does_not_move_to_where_readable_data_lies_or_goes()
+    {
+        var moving = Save(Folder("umzug", isEncrypted: true));
+        BizException MoveTo(long target) => Refusal(Folder(Object(target).Name, null) with { Name = "umzug" }, moving);
+
+        // Readable versions, made with an object that is still there or with one that is gone.
+        var used = Save(Folder("lesbar", null));
+        HasRun(used, "Completed");
+        Assert.Contains("Hier liegen schon Sicherungen", MoveTo(used).Message);
+        BackupObjectLogic.Delete(As(UserRole.Operator), used);
+        Assert.Contains("Hier liegen schon Sicherungen", Refusal(Folder("lesbar", null) with { Name = "umzug" }, moving).Message);
+        // A readable repository.
+        var repository = Save(Folder("lesbares Repository", null));
+        HasRepository(repository);
+        Assert.Contains("Hier liegen schon Sicherungen", MoveTo(repository).Message);
+        // A job that will write readable archives.
+        var full = Save(Folder("lesbarer Job", null));
+        SaveJob(full, BackupMethod.Full);
+        Assert.Contains("nur die Methode", MoveTo(full).Message);
+        // Macs.
+        var macs = Save(Folder("Macs", null));
+        site.Update(data => data.TimeMachineAccesses.Add(new TimeMachineAccess { Id = 910, ObjectId = macs, Name = "mac-umzug" }));
+        Assert.Contains("Time Machine", MoveTo(macs).Message);
+        site.Update(data => data.TimeMachineAccesses.RemoveAll(item => item.Id == 910));
+        // Another encrypted one.
+        var other = Save(Folder("anderer Schlüssel", isEncrypted: true));
+        var error = MoveTo(other);
+        Assert.Equal(("Input.Location", true), (error.Field, error.Message.Contains("anderen Schlüssel")));
+
+        // Nothing of it has changed the object or its key, and an empty folder is fine.
+        Assert.Equal(Path.Combine(_root, "umzug"), Object(moving).Location);
+        var key = KeyOf(moving)!.KeyId;
+        Save(Folder("leer", null) with { Name = "umzug" }, moving);
+        Assert.Equal(key, KeyOf(moving)!.KeyId);
+    }
+
+    [Fact]
+    public void A_target_with_readable_backups_does_not_move_to_an_encrypted_one()
+    {
+        var encrypted = Save(Folder("verschlüsselt", isEncrypted: true));
+        var plain = Save(Folder("noch lesbar", null));
+        var job = SaveJob(plain, BackupMethod.Full);
+        var there = Folder("verschlüsselt", null) with { Name = "noch lesbar" };
+        Assert.Contains("nur die Methode", Refusal(there, plain).Message);
+        site.Update(data => data.Tasks.RemoveAll(item => item.Id == job));
+        site.Update(data => data.TimeMachineAccesses.Add(new TimeMachineAccess { Id = 911, ObjectId = plain, Name = "mac-lesbar" }));
+        Assert.Contains("Time Machine", Refusal(there, plain).Message);
+        site.Update(data => data.TimeMachineAccesses.RemoveAll(item => item.Id == 911));
+        Save(there, plain);
+        Assert.Equal((null, KeyOf(encrypted)!.KeyId), (KeyOf(plain), RepositoryRules.FindKey(Store.Read(), Object(plain))!.KeyId));
+    }
+
+    /// <summary>What a run began with has to be true until it ends: what it has written so far belongs to nobody yet.</summary>
+    [Fact]
+    public void Nobody_chooses_while_a_backup_goes_there()
+    {
+        var plain = Save(Folder("läuft lesbar", null));
+        HasRun(plain, "Running", BackupMethod.Deduplicated);
+        Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), plain)!.CanChangeEncryption);
+        Assert.Contains("läuft gerade", Refusal(Folder("läuft lesbar", isEncrypted: true), plain).Message);
+        // Nor through another object for the same folder.
+        Assert.Contains("läuft gerade", Refusal(Folder("läuft lesbar", isEncrypted: true) with { Name = "daneben" }).Message);
+
+        var encrypted = Save(Folder("läuft verschlüsselt", isEncrypted: true));
+        var key = KeyOf(encrypted)!.KeyId;
+        // Before the key is confirmed nothing is written, so a run that waits for that is no obstacle.
+        HasRun(encrypted, "Running", BackupMethod.Deduplicated);
+        Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), encrypted)!.CanChangeEncryption);
+        RepositoryLogic.ConfirmKey(As(UserRole.Operator), encrypted, key, isKept: true);
+        Assert.Contains("läuft gerade", Refusal(Folder("läuft verschlüsselt", isEncrypted: false), encrypted).Message);
+        Assert.Equal(key, KeyOf(encrypted)!.KeyId);
+
+        site.Update(data => data.TransferJobs.RemoveAll(item => item.TargetObjectId == plain || item.TargetObjectId == encrypted));
+        Save(Folder("läuft lesbar", isEncrypted: true), plain);
+        Save(Folder("läuft verschlüsselt", isEncrypted: false), encrypted);
+        Assert.Equal((true, null), (KeyOf(plain) is not null, KeyOf(encrypted)));
+    }
+
+    /// <summary>MatBu was set up again and asks for the key: the folder is an encrypted one all the same.</summary>
+    [Fact]
+    public void Nothing_readable_goes_to_a_target_whose_key_is_still_missing()
+    {
+        var target = Save(Folder("Schlüssel fehlt", null));
+        site.Update(data => data.TargetKeys.Add(new TargetKey { Id = Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = target, WantedKeyId = RepositoryKey.Create().Id }));
+        Assert.True(RepositoryRules.IsEncrypted(Store.Read(), Object(target)));
+        Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), target) is { CanChangeEncryption: false, Object.IsEncrypted: true });
+        Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(target, BackupMethod.Full)).Message);
+        Assert.Contains("Time Machine", Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(As(UserRole.Operator), target, null, new TimeMachineAccessInput("mac", true, 0))).Message);
+        SaveJob(target, BackupMethod.Deduplicated);
+        site.Update(data => data.TargetKeys.RemoveAll(item => item.ObjectId == target));
+    }
+
+    /// <summary>A new server: the person ticks the box again for the folder that already holds an encrypted repository.</summary>
+    [Fact]
+    public async Task Ticking_the_box_for_a_folder_with_a_repository_asks_for_its_key_and_shows_no_new_one()
+    {
+        var key = RepositoryKey.Create();
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "von früher")).FullName;
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(folder), "Früher", DateTimeOffset.UtcNow, default, key);
+        var browser = await site.Admin;
+        async Task<HttpResponseMessage> SaveAsync(string name, string location) => await PostAsync(browser, "/Objects/Edit", await ReadAsync(browser, "/Objects/Edit"),
+            ("Input.Name", name), ("Input.Kind", "LocalFolder"), ("Input.Direction", "Target"), ("Input.Location", location), ("Input.InstanceId", "1"), ("Input.IsEncrypted", "true"));
+        await SaveAsync("Von früher", folder);
+        var id = Store.Read().Objects.First(item => item.Name == "Von früher").Id;
+        Assert.Equal((RepositoryKeyState.Wanted, key.Id), (StateOf(id), KeyOf(id)!.WantedKeyId));
+        var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
+        Assert.Contains("dieses MatBu hat seinen Schlüssel nicht", page);
+        Assert.DoesNotContain("Ich habe den Schlüssel aufbewahrt", page);
+        await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), id, key.ToRecoveryText(), default);
+        Assert.Equal(RepositoryKeyState.Ready, StateOf(id));
+
+        // A readable one is found just as well.
+        var plain = Directory.CreateDirectory(Path.Combine(_root, "lesbar von früher")).FullName;
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(plain), "Früher", DateTimeOffset.UtcNow, default);
+        var saved = await SaveAsync("Lesbar von früher", plain);
+        id = Store.Read().Objects.First(item => item.Name == "Lesbar von früher").Id;
+        Assert.Contains($"/Objects/Edit?id={id}", saved.Headers.Location!.OriginalString);
+        Assert.Contains("ohne Verschlüsselung", await ReadAsync(browser, $"/Objects/Edit?id={id}"));
+        Save(Folder("lesbar von früher", isEncrypted: false) with { Name = "Lesbar von früher" }, id);
+        Assert.Null(KeyOf(id));
+    }
+
+    /// <summary>Whoever does not look at the page takes the repository over straight away: the new key that nobody has kept yet is no obstacle, the old one is asked for.</summary>
+    [Fact]
+    public async Task Taking_over_an_encrypted_repository_asks_for_its_key_even_when_a_new_one_was_made()
+    {
+        var key = RepositoryKey.Create();
+        var id = Save(Folder("übernehmen", isEncrypted: true));
+        Directory.CreateDirectory(Object(id).Location);
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(Object(id).Location), "Früher", DateTimeOffset.UtcNow, default, key);
+        var access = site.Services.GetRequiredService<RepositoryAccess>();
+        Assert.Equal(key.Id, (await Assert.ThrowsAsync<RepositoryKeyException>(() => access.TakeOverAsync(Object(id), default))).KeyId);
+        Assert.Equal((RepositoryKeyState.Wanted, key.Id), (StateOf(id), KeyOf(id)!.WantedKeyId));
+        await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), id, key.ToRecoveryText(), default);
+        await access.TakeOverAsync(Object(id), default);
+        Assert.Equal(RepositoryKeyState.Ready, StateOf(id));
+    }
+
+    /// <summary>Between "Speichern" and the first block nothing shows that a repository is being made there.</summary>
+    [Fact]
+    public async Task From_the_moment_a_repository_is_opened_for_writing_nobody_chooses_any_more()
+    {
+        var id = Save(Folder("erste Sicherung", null));
+        Directory.CreateDirectory(Object(id).Location);
+        await using (await site.Services.GetRequiredService<RepositoryAccess>().OpenOrCreateAsync(Object(id), default))
+            Assert.Contains("Hier liegen schon Sicherungen", Refusal(Folder("erste Sicherung", isEncrypted: true), id).Message);
+        Assert.Null(KeyOf(id));
+    }
+
+    [Fact]
+    public void Only_a_target_that_can_hold_a_repository_gets_a_key()
+    {
+        Assert.Null(KeyOf(Save(Folder("quelle", isEncrypted: true, ObjectDirection.Source))));
+        Assert.Null(KeyOf(Save(Folder("volume", isEncrypted: true, kind: ObjectKind.DockerVolume))));
+        Assert.Null(KeyOf(Save(Folder("ohne", isEncrypted: null))));
+    }
+
+    [Fact]
+    public void What_writes_readable_data_there_and_encryption_exclude_each_other()
+    {
+        var source = Save(Folder("s", null, ObjectDirection.Source));
+        var target = Save(Folder("t", isEncrypted: true));
+        BackupTask Job(BackupMethod method) => new() { Name = "Job " + method, SourceId = source, TargetId = target, Method = method, Schedule = "Daily 03:30", Retention = "30 Tage", KeepAtLeast = 3, Enabled = true };
+        foreach (var method in Enum.GetValues<BackupMethod>().Where(method => method != BackupMethod.Deduplicated))
+            Assert.Throws<BizException>(() => BackupTaskLogic.Save(As(UserRole.Operator), null, Job(method)));
+        Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => BackupTaskLogic.Save(As(UserRole.Operator), null, Job(BackupMethod.Full))).Message);
+        var job = BackupTaskLogic.Save(As(UserRole.Operator), null, Job(BackupMethod.Deduplicated));
+        Assert.Contains("Time Machine", Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(As(UserRole.Operator), target, null, new TimeMachineAccessInput("mac", true, 0))).Message);
+
+        // And the other way round.
+        site.Update(data => data.TargetKeys.RemoveAll(item => item.ObjectId == target));
+        site.Update(data => data.Tasks.First(item => item.Id == job.Id).Method = BackupMethod.Full);
+        Assert.Contains($"„{job.Name}“", Refusal(Folder("t", isEncrypted: true), target).Message);
+        site.Update(data => data.Tasks.RemoveAll(item => item.Id == job.Id));
+        site.Update(data => data.TimeMachineAccesses.Add(new TimeMachineAccess { Id = 900, ObjectId = target, Name = "mac" }));
+        Assert.Contains("Time Machine", Refusal(Folder("t", isEncrypted: true), target).Message);
+        site.Update(data => data.TimeMachineAccesses.RemoveAll(item => item.Id == 900));
+        Save(Folder("t", isEncrypted: true), target);
+        // Nothing can be restored into it either.
+        Assert.True(RepositoryRules.IsEncrypted(Store.Read(), Store.Read().Objects.First(item => item.Id == target)));
+    }
+
+    [Fact]
+    public void A_Secondary_that_cannot_encrypt_yet_is_named()
+    {
+        site.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = 70, Name = "Alt", Role = InstanceRole.Secondary, Enabled = true, LastSeenDate = DateTimeOffset.UtcNow, Capabilities = "repository/1 proxmox-receiver/1 time-machine/1 repository-owners/1" });
+            data.Instances.Add(new MatBuInstance { Id = 71, Name = "Neu", Role = InstanceRole.Secondary, Enabled = true });
+        });
+        var error = Refusal(Folder("fern", isEncrypted: true, instance: 70));
+        Assert.Equal("Die Secondary „Alt“ ist zu alt für verschlüsselte Ziele. Bitte dort MatBu aktualisieren.", error.Message);
+        // One that has never called may turn out to be new enough.
+        Assert.NotNull(KeyOf(Save(Folder("fern", isEncrypted: true, instance: 71))));
+    }
+
+    /// <summary>The same place under another name: the job to it encrypts as well instead of starting a readable repository there.</summary>
+    [Fact]
+    public void A_second_object_for_the_same_folder_uses_the_same_key()
+    {
+        var one = Save(Folder("doppelt", isEncrypted: true));
+        var two = Save(Folder("doppelt", isEncrypted: null) with { Name = "anders" });
+        var access = site.Services.GetRequiredService<RepositoryAccess>();
+        var target = Store.Read().Objects.First(item => item.Id == two);
+        Assert.Contains("„doppelt“", Assert.Throws<RepositoryException>(() => access.Describe(target, isForWriting: true)).Message);
+        var described = access.Describe(target, isForWriting: false);
+        Assert.True(described.Encrypted);
+        Assert.Equal(KeyOf(one)!.KeyId, RepositoryKey.Parse(described.Key).Id);
+    }
+
+    [Fact]
+    public async Task The_key_is_shown_handed_out_as_a_file_confirmed_and_later_shown_to_administrators_again()
+    {
+        var browser = await site.Admin;
+        var page = await ReadAsync(browser, "/Objects/Edit");
+        Assert.Contains("Sicherungen verschlüsseln", page);
+        var folder = Path.Combine(_root, "seite");
+        var saved = await PostAsync(browser, "/Objects/Edit", page, ("Input.Name", "NAS Garage"), ("Input.Kind", "LocalFolder"), ("Input.Direction", "Target"), ("Input.Location", folder), ("Input.InstanceId", "1"), ("Input.IsEncrypted", "true"));
+        Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
+        var id = Store.Read().Objects.First(item => item.Name == "NAS Garage").Id;
+        Assert.Contains($"/Objects/Repository?id={id}", saved.Headers.Location!.OriginalString);
+        var key = Store.UnprotectTargetKey(KeyOf(id)!)!;
+
+        var response = await browser.GetAsync($"/Objects/Repository?id={id}");
+        Assert.Contains("no-store", response.Headers.CacheControl!.ToString());
+        page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains(key.ToRecoveryText(), page);
+        Assert.Contains("Ich habe den Schlüssel aufbewahrt", page);
+        Assert.Contains($"/Objects/Repository?id={id}", await ReadAsync(browser, "/"));
+        Assert.Contains("aufbewahren und das bestätigen", await ReadAsync(browser, $"/Objects/Edit?id={id}"));
+
+        var file = await PostAsync(browser, $"/Objects/Repository?id={id}&handler=KeyFile", page);
+        Assert.Equal("text/plain", file.Content.Headers.ContentType!.MediaType);
+        Assert.Contains("no-store", file.Headers.CacheControl!.ToString());
+        Assert.Equal(key, RepositoryKey.Parse(await file.Content.ReadAsStringAsync()));
+
+        await PostAsync(browser, $"/Objects/Repository?id={id}&handler=ConfirmKey", page, ("keyId", key.Id));
+        Assert.Null(KeyOf(id)!.ConfirmedDate);
+        await PostAsync(browser, $"/Objects/Repository?id={id}&handler=ConfirmKey", page, ("keyId", key.Id), ("isKept", "true"));
+        Assert.NotNull(KeyOf(id)!.ConfirmedDate);
+        page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
+        Assert.DoesNotContain(key.ToRecoveryText(), page);
+        var shown = await PostAsync(browser, $"/Objects/Repository?id={id}&handler=ShowKey", page);
+        Assert.Contains("no-store", shown.Headers.CacheControl!.ToString());
+        Assert.Contains(key.ToRecoveryText(), WebUtility.HtmlDecode(await shown.Content.ReadAsStringAsync()));
+        Assert.DoesNotContain($"/Objects/Repository?id={id}", await ReadAsync(browser, "/"));
+        Assert.Contains("Verschlüsselt", await ReadAsync(browser, "/Objects"));
+
+        // Once something lies there the box is only a statement; saving the page does not take it away.
+        site.Update(data => data.Repositories.Add(new RepositoryRecord { Id = Store.NextId(data.Repositories.Select(item => item.Id)), ObjectId = id, RepositoryId = "abc" }));
+        page = await ReadAsync(browser, $"/Objects/Edit?id={id}");
+        Assert.Contains("deshalb lässt sich das nicht mehr ändern", page);
+        saved = await PostAsync(browser, $"/Objects/Edit?id={id}", page, ("Input.Name", "NAS Keller"), ("Input.Kind", "LocalFolder"), ("Input.Direction", "Target"), ("Input.Location", folder), ("Input.InstanceId", "1"));
+        Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
+        Assert.Equal((true, "NAS Keller"), (KeyOf(id)!.HasKey, Store.Read().Objects.First(item => item.Id == id).Name));
+    }
+
+    [Fact]
+    public async Task The_page_asks_for_a_key_MatBu_does_not_have()
+    {
+        var id = Save(Folder("fremd", isEncrypted: null));
+        var key = RepositoryKey.Create();
+        site.Update(data => data.TargetKeys.Add(new TargetKey { Id = Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = id, WantedKeyId = key.Id }));
+        var browser = await site.Admin;
+        var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
+        Assert.Contains("dieses MatBu hat seinen Schlüssel nicht", page);
+        Assert.DoesNotContain("Noch leer", page);
+        var wrong = await PostAsync(browser, $"/Objects/Repository?id={id}&handler=EnterKey", page, ("RecoveryKey", key.ToRecoveryText()[1..]));
+        page = WebUtility.HtmlDecode(await wrong.Content.ReadAsStringAsync());
+        Assert.Contains("eingegeben sind 55", page);
+        await PostAsync(browser, $"/Objects/Repository?id={id}&handler=EnterKey", page, ("RecoveryKey", key.ToRecoveryText()));
+        Assert.Equal(key, Store.UnprotectTargetKey(KeyOf(id)!));
+        Assert.True(KeyOf(id) is { WantedKeyId: "", ConfirmedDate: not null });
+
+        // A database that was moved without the keys it was written with: nobody can read the key any more, and MatBu says so.
+        site.Update(data => data.TargetKeys.First(item => item.ObjectId == id).ProtectedKey = "unlesbar");
+        Assert.Contains("Schlüssel fehlt", await ReadAsync(browser, $"/Objects/Repository?id={id}"));
+        Assert.Contains("fehlt der Schlüssel", await ReadAsync(browser, "/"));
+        site.Update(data => data.TargetKeys.RemoveAll(item => item.ObjectId == id));
+    }
+
+    [Fact]
+    public async Task The_API_says_and_sets_whether_a_target_is_encrypted_but_never_hands_out_the_key()
+    {
+        var api = await site.Admin;
+        var folder = Path.Combine(_root, "api");
+        var made = await api.PostAsJsonAsync("/api/objects", new { name = "API", kind = "LocalFolder", direction = "Target", location = folder, detail = "", isEncrypted = true });
+        var text = await made.Content.ReadAsStringAsync();
+        Assert.True(made.StatusCode == HttpStatusCode.Created, $"{made.StatusCode}: {text}");
+        var item = JsonDocument.Parse(text).RootElement;
+        Assert.True(item.GetProperty("isEncrypted").GetBoolean());
+        var id = item.GetProperty("id").GetInt64();
+        var key = Store.UnprotectTargetKey(KeyOf(id)!)!;
+        foreach (var url in new[] { $"/api/objects/{id}", "/api/objects" })
+        {
+            text = await api.GetStringAsync(url);
+            Assert.DoesNotContain(key.ToRecoveryText(), text);
+            Assert.DoesNotContain(KeyOf(id)!.ProtectedKey, text);
+        }
+        // A client that does not know the option leaves it as it is.
+        await api.PutAsJsonAsync($"/api/objects/{id}", new { name = "API 2", kind = "LocalFolder", direction = "Target", location = folder, detail = "" });
+        Assert.Equal(key.Id, KeyOf(id)!.KeyId);
+    }
+
+    private static async Task<string> ReadAsync(HttpClient browser, string url)
+    {
+        var response = await browser.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+    }
+
+    private static Task<HttpResponseMessage> PostAsync(HttpClient browser, string url, string page, params (string Name, string Value)[] values) =>
+        browser.PostAsync(url, new FormUrlEncodedContent([new("__RequestVerificationToken", SignIn.AntiforgeryToken(page)), .. values.Select(item => new KeyValuePair<string, string>(item.Name, item.Value))]));
+}

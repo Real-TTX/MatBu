@@ -7,6 +7,7 @@ using MatBu.Services.TimeMachine;
 using MatBu.Tests.Platform;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace MatBu.Tests.Engine;
 
@@ -38,7 +39,7 @@ internal sealed class SecondaryRig : IDisposable
             data.Instances.Add(new MatBuInstance { Id = 2, Name = "Standort B", Role = InstanceRole.Secondary, Enabled = true });
             Store.SetInstanceToken(data, 2, Token);
             Add(1, sourceInstance, "Quelle", source ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = Source });
-            Add(2, targetInstance, "Ziel", target ?? new BackupObject { Kind = ObjectKind.LocalFolder, Location = TargetFolder });
+            Add(2, targetInstance, "Ziel", target ?? new BackupObject { Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = TargetFolder });
             data.Tasks.Add(Task);
 
             void Add(long id, long instance, string name, BackupObject item)
@@ -56,7 +57,7 @@ internal sealed class SecondaryRig : IDisposable
             ["MATBU_PRIMARY_ENDPOINT"] = _primary.ClientOptions.BaseAddress.ToString(),
             ["MATBU_INSTANCE_TOKEN"] = Token
         };
-        _secondary = MatBuHost.Create(SecondaryData, variables, network, settings);
+        _secondary = MatBuHost.Create(SecondaryData, variables, network, settings, new MatBuHost.LogFile(Path.Combine(SecondaryLog, "log.txt")));
         _secondary.GetRequiredService<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
         OnPrimary<ProxmoxService>().TaskPollInterval = TimeSpan.FromMilliseconds(20);
         // The worker reads its role when it starts, not when it is created.
@@ -71,6 +72,8 @@ internal sealed class SecondaryRig : IDisposable
     public string Source { get; }
     public string TargetFolder { get; }
     public string SecondaryData => Path.Combine(_root, "secondary");
+    public string SecondaryLog => Path.Combine(_root, "secondary-log");
+    public string PrimaryData => _primary.DataPath;
     public PersistentStore Store { get; }
     public BackupTask Task { get; }
     public T OnPrimary<T>() where T : notnull => _primary.Services.GetRequiredService<T>();
@@ -86,6 +89,9 @@ internal sealed class SecondaryRig : IDisposable
         await OnSecondary<ProxmoxReceiverHost>().StartAsync(CancellationToken.None);
         _hasReceivers = true;
     }
+
+    /// <summary>The receiver of the Secondary as it is after a restart: it knows what lies in its data folder.</summary>
+    public ProxmoxReceiverHost NewReceiverHost() => new(OnSecondary<RepositoryHost>(), OnSecondary<PersistentStore>(), OnSecondary<ReceiverReports>(), OnSecondary<ILoggerFactory>(), SecondaryData, "Standort B") { Port = 0 };
 
     /// <summary>The Time Machine server of the Secondary, with a stand-in for Samba, and what brings the accesses to it.</summary>
     public async Task StartTimeMachineAsync()

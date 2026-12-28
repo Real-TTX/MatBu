@@ -60,7 +60,7 @@
 /* A card that does not count for the chosen source; its fields are still sent, the business layer ignores them. */
 .matbu-is-off { display: none; }
 /* The command that sets up Proxmox is one long line. */
-.matbu-access .mat-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.matbu-access .mat-code, .matbu-key { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The steps on the Mac; and a card the address points at stands below the bar at the top, not behind it. */
 .matbu-steps { padding-left: 1.4em; display: grid; gap: var(--mat-space-1); }
 .matbu-anchor { scroll-margin-top: 5rem; }

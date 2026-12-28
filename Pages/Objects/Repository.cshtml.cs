@@ -1,3 +1,4 @@
+using System.Text;
 using MatBu.Controls;
 using MatBu.Logic;
 using MatBu.Models;
@@ -26,11 +27,17 @@ public class RepositoryModel : AppPageModel
     [BindProperty(SupportsGet = true)] public long? Edit { get; set; }
     [BindProperty] public AccessInput Access { get; set; } = new();
 
+    /// <summary>What a person types in when MatBu does not have the key.</summary>
+    [BindProperty] public string? RecoveryKey { get; set; }
+
     public RepositoryView View { get; private set; } = null!;
+    /// <summary>The key as it is shown: until it is confirmed always, afterwards only when an administrator asks for it.</summary>
+    public (string Text, string Id)? ShownKey { get; private set; }
     /// <summary>Right after an access was made: the only time its token is shown.</summary>
     public (long AccessId, string Secret)? NewSecret { get; private set; }
 
     public bool CanEdit => Biz.CanEdit;
+    public bool CanShowKey => Biz.IsAdmin && View.Key == RepositoryKeyState.Ready;
     public RepositoryGroup? Shown => View.Groups.FirstOrDefault(item => item.Key == Group);
     public bool IsBusy => View.Activity.Length > 0;
     public bool HasFailed => View.Record?.State == "Fehler";
@@ -69,6 +76,32 @@ public class RepositoryModel : AppPageModel
     public IActionResult OnPostFree() => Do(() => RepositoryLogic.FreeNow(Biz, Id), "Der Speicher wird im Hintergrund freigegeben.");
     public IActionResult OnPostDiscard() => Do(() => RepositoryLogic.DiscardUnreadable(Biz, Id), "Die unlesbaren Versionen werden im Hintergrund verworfen.");
     public IActionResult OnPostTakeOver() => Do(() => RepositoryLogic.TakeOver(Biz, Id), "Das Repository wird übernommen und eingelesen.");
+
+    public IActionResult OnPostShowKey()
+    {
+        ModelState.Clear();
+        return Load(withKey: true) ? Page() : NotFound();
+    }
+
+    public IActionResult OnPostKeyFile()
+    {
+        ModelState.Clear();
+        if (!Load(withKey: true)) return NotFound();
+        if (ShownKey is not { } key) return Done(false, "");
+        var text = $"# Wiederherstellungsschlüssel für das Ziel „{View.Object.Name}“ in MatBu\r\n# Getrennt vom Ziel aufbewahren: Ohne ihn kann niemand die Sicherungen lesen.\r\n# Kennung: {key.Id}\r\n{key.Text}\r\n";
+        return File(Encoding.UTF8.GetBytes(text), "text/plain; charset=utf-8", $"MatBu-Schluessel-{key.Id[..8]}.txt");
+    }
+
+    public IActionResult OnPostConfirmKey(string? keyId, bool isKept) => Do(() => RepositoryLogic.ConfirmKey(Biz, Id, keyId, isKept), "Ab jetzt sichert MatBu verschlüsselt an dieses Ziel.");
+
+    public async Task<IActionResult> OnPostEnterKey(CancellationToken cancellationToken)
+    {
+        // The form of an access is another one.
+        ModelState.Clear();
+        if (await TryRunAsync(() => RepositoryLogic.EnterKeyAsync(Biz, Id, RecoveryKey, cancellationToken)))
+            return Done(true, "Der Schlüssel passt. Gehörte das Repository bisher zu einem anderen MatBu, jetzt „Repository übernehmen“ wählen.");
+        return Load() ? Page() : NotFound();
+    }
 
     public async Task<IActionResult> OnPostForget(CancellationToken cancellationToken)
     {
@@ -129,10 +162,12 @@ public class RepositoryModel : AppPageModel
         return RedirectToPage(new { id = Id, group = Group });
     }
 
-    private bool Load()
+    private bool Load(bool withKey = false)
     {
         if (RepositoryLogic.Get(Biz, Id) is not { } view) return false;
         View = view;
+        if (view.Key == RepositoryKeyState.Unconfirmed || withKey) TryRun(() => ShownKey = RepositoryLogic.ReadKey(Biz, Id));
+        if (ShownKey is not null) Response.Headers.CacheControl = "no-store";
         return true;
     }
 }

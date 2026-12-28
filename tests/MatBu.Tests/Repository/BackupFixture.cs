@@ -25,10 +25,10 @@ internal sealed class BackupFixture : IAsyncDisposable
     public TimeSpan CheckpointInterval { get; set; } = TimeSpan.FromMinutes(1);
     public TestSession LastSession { get; private set; } = null!;
 
-    public static async Task<BackupFixture> CreateAsync()
+    public static async Task<BackupFixture> CreateAsync(RepositoryKey? key = null)
     {
-        var repository = await RepositoryFixture.CreateAsync();
-        var fixture = new BackupFixture { Repository = repository, Cache = new MetadataCache(Path.Combine(repository.Root, "cache")) };
+        var repository = await RepositoryFixture.CreateAsync(key: key);
+        var fixture = new BackupFixture { Repository = repository, Cache = new MetadataCaches(Path.Combine(repository.Root, "cache")).For(repository.Seal) };
         Directory.CreateDirectory(fixture.Source);
         Directory.CreateDirectory(fixture.Work);
         return fixture;
@@ -46,7 +46,7 @@ internal sealed class BackupFixture : IAsyncDisposable
         var builder = new SnapshotBuilder(NullLogger<SnapshotBuilder>.Instance) { Limits = Limits };
         return await builder.RunAsync(source ?? ownSource!, session, Cache, new SnapshotBuildRequest
         {
-            Group = group, RunId = run, StateFolder = State, FullReadRuns = FullReadRuns, CheckpointInterval = CheckpointInterval
+            Group = group, RunId = run, StateFolder = State, FullReadRuns = FullReadRuns, CheckpointInterval = CheckpointInterval, Seal = Repository.Seal
         }, progress, cancellationToken);
     }
 

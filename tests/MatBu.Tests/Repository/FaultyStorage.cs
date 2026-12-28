@@ -20,6 +20,8 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public Action<string>? BeforeList { get; set; }
     /// <summary>A file with a bad sector: the target is there, but it cannot be read.</summary>
     public string? Unreadable { get; set; }
+    /// <summary>What was read from within files.</summary>
+    public long ReadBytes { get; set; }
 
     private void EnsureReadable(string path)
     {
@@ -56,6 +58,7 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     public async Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken)
     {
         EnsureReadable(path);
+        ReadBytes += buffer.Length;
         await inner.ReadRangeAsync(path, offset, buffer, cancellationToken);
     }
 
@@ -63,6 +66,12 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
     {
         EnsureReadable(path);
         return await inner.HashAsync(path, cancellationToken);
+    }
+
+    public async Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken)
+    {
+        EnsureReadable(path);
+        return await inner.ReadThroughAsync(path, reader, cancellationToken);
     }
 
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)

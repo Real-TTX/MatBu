@@ -25,6 +25,9 @@ public sealed record ReceiverSettings
 {
     public IReadOnlyList<ReceiverAccess> Accesses { get; init; } = [];
 
+    /// <summary>As a Secondary may keep them on its disk: whoever takes the computer with the repository must not find the key beside it.</summary>
+    public ReceiverSettings WithoutKeys() => this with { Accesses = [.. Accesses.Select(item => item with { Target = item.Target with { Key = null } })] };
+
     /// <summary>Changes whenever something in the settings does.</summary>
     public string Fingerprint() => Convert.ToHexStringLower(SHA256.HashData(RepositoryJson.ToBytes(this)));
 }

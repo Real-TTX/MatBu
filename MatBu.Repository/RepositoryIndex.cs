@@ -58,6 +58,8 @@ internal sealed partial class RepositoryIndex : IDisposable
     private readonly Dictionary<int, PackInfo> _packs = [];
     private readonly Dictionary<ChunkId, int> _packNumbers = [];
     private readonly HashSet<int> _touched = [];
+    /// <summary>For an encrypted repository: what a version is called and what is in it is not written down readably.</summary>
+    private readonly LocalSeal? _seal;
     private int _nextPackNo = 1;
 
     /// <summary>
@@ -71,13 +73,13 @@ internal sealed partial class RepositoryIndex : IDisposable
     /// <summary>The next <see cref="Open"/> starts a new index; until then the file is in use.</summary>
     public static void MarkDamaged(string path) => File.WriteAllText(MarkerOf(path), "");
 
-    public static RepositoryIndex Open(string path)
+    public static RepositoryIndex Open(string path, LocalSeal? seal = null)
     {
-        if (!File.Exists(MarkerOf(path))) return new RepositoryIndex(path);
+        if (!File.Exists(MarkerOf(path))) return new RepositoryIndex(path, seal);
         // The target cannot say which versions were deleted on purpose, and the second copy would bring them back.
         var deleted = RescueDeleted(path);
         foreach (var file in new[] { path, path + "-wal", path + "-shm", MarkerOf(path) }) File.Delete(file);
-        var index = new RepositoryIndex(path);
+        var index = new RepositoryIndex(path, seal);
         foreach (var (id, group, time) in deleted) index.RemoveSnapshot(id, group, time, remember: true);
         return index;
     }
@@ -98,8 +100,9 @@ internal sealed partial class RepositoryIndex : IDisposable
         return deleted;
     }
 
-    public RepositoryIndex(string path)
+    public RepositoryIndex(string path, LocalSeal? seal = null)
     {
+        _seal = seal;
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         try
@@ -384,7 +387,7 @@ internal sealed partial class RepositoryIndex : IDisposable
                 INSERT INTO snapshot(id,file,grp,run,created,info,document,packs,state) VALUES($id,$file,$grp,$run,$created,$info,$document,$packs,$state)
                 ON CONFLICT(id) DO UPDATE SET file=excluded.file, grp=excluded.grp, run=excluded.run, created=excluded.created, info=excluded.info, document=excluded.document, packs=excluded.packs, state=excluded.state;
                 """, null, ("$id", info.Id), ("$file", fileName), ("$grp", info.Group), ("$run", info.RunId), ("$created", info.CreatedUtc.ToUnixTimeMilliseconds()),
-                ("$info", RepositoryJson.ToBytes(info)), ("$document", file), ("$packs", PackNumbers(packs)), ("$state", (int)state));
+                ("$info", Seal(RepositoryJson.ToBytes(info), info.Id, "info")), ("$document", Seal(file, info.Id, "document")), ("$packs", PackNumbers(packs)), ("$state", (int)state));
             command.ExecuteNonQuery();
         }
     }
@@ -401,7 +404,7 @@ internal sealed partial class RepositoryIndex : IDisposable
             var changed = info with { Notes = notes ?? info.Notes, Protected = isProtected ?? info.Protected };
             if (number is null ? changed == info : number <= known) return null;
             using var transaction = _connection.BeginTransaction();
-            using (var command = Command("UPDATE snapshot SET info=$info WHERE id=$id;", transaction, ("$info", RepositoryJson.ToBytes(changed)), ("$id", id))) command.ExecuteNonQuery();
+            using (var command = Command("UPDATE snapshot SET info=$info WHERE id=$id;", transaction, ("$info", Seal(RepositoryJson.ToBytes(changed), id, "info")), ("$id", id))) command.ExecuteNonQuery();
             SetMeta(MarkKey + id, (number ?? known + 1).ToString(), transaction);
             transaction.Commit();
             return (changed, number ?? known + 1);
@@ -461,7 +464,7 @@ internal sealed partial class RepositoryIndex : IDisposable
     {
         lock (_gate)
         {
-            using var command = Command($"SELECT info, file, packs, state, length(document) FROM snapshot {(id is not null ? "WHERE id=$id" : group is null ? "" : "WHERE grp=$grp")} ORDER BY created DESC, id DESC;", null);
+            using var command = Command($"SELECT info, file, packs, state, length(document), id FROM snapshot {(id is not null ? "WHERE id=$id" : group is null ? "" : "WHERE grp=$grp")} ORDER BY created DESC, id DESC;", null);
             if (id is not null) command.Parameters.AddWithValue("$id", id);
             else if (group is not null) command.Parameters.AddWithValue("$grp", group);
             using var reader = command.ExecuteReader();
@@ -472,7 +475,7 @@ internal sealed partial class RepositoryIndex : IDisposable
                 var packs = PackNumbers((byte[])reader[2]);
                 var isUnreadable = state != SnapshotState.Ok && (packs.Contains(UnknownPacks) || reader.GetInt64(4) == 0);
                 SnapshotInfo info;
-                try { info = RepositoryJson.FromBytes<SnapshotInfo>((byte[])reader[0]); }
+                try { info = RepositoryJson.FromBytes<SnapshotInfo>(OpenSeal((byte[])reader[0], reader.GetString(5), "info")); }
                 catch (System.Text.Json.JsonException ex) { throw new IndexDamagedException("The description of a version cannot be read.", ex); }
                 result.Add(new IndexedSnapshot(info with { State = state, IsUnreadable = isUnreadable }, reader.GetString(1), packs) { State = state });
             }
@@ -486,8 +489,18 @@ internal sealed partial class RepositoryIndex : IDisposable
         lock (_gate)
         {
             using var command = Command("SELECT document FROM snapshot WHERE id=$id;", null, ("$id", id));
-            return command.ExecuteScalar() as byte[];
+            return command.ExecuteScalar() is byte[] file ? OpenSeal(file, id, "document") : null;
         }
+    }
+
+    // Empty stays empty: that is how the index says that nobody could read the file yet.
+    private byte[] Seal(byte[] value, string id, string column) => _seal is null || value.Length == 0 ? value : _seal.Seal(value, $"{column}/{id}");
+
+    private byte[] OpenSeal(byte[] value, string id, string column)
+    {
+        if (_seal is null || value.Length == 0) return value;
+        try { return _seal.Open(value, $"{column}/{id}"); }
+        catch (InvalidDataException ex) { throw new IndexDamagedException("The description of a version cannot be decrypted.", ex); }
     }
 
     public string? FindSnapshotOfRun(string group, string runId)

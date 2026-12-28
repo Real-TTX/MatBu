@@ -206,7 +206,7 @@ public sealed class PersistentStoreConcurrencyTests
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
-                command.CommandText = without;
+                command.CommandText = without + "DROP TABLE TargetKey;";
                 command.ExecuteNonQuery();
             }
             SqliteConnection.ClearAllPools();
@@ -221,6 +221,7 @@ public sealed class PersistentStoreConcurrencyTests
                 Assert.Empty(data.TimeMachineAccesses);
                 Assert.Empty(data.DesktopProfiles);
                 Assert.Empty(data.DesktopDevices);
+                Assert.Empty(data.TargetKeys);
                 Assert.All(data.Objects, item => Assert.Equal(0, item.OwnerUserId));
                 Assert.All(data.Instances, item => Assert.Equal(445, item.TimeMachinePort));
                 Assert.All(data.Instances, item => Assert.Equal((null, null, "", "", true), (item.LimitFromSiteMbit, item.LimitToSiteMbit, item.LimitFrom, item.LimitUntil, item.LimitOnWeekends)));

@@ -58,7 +58,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
         _reader = new RepositoryReader(_session, cache);
         _blocks = new ChunkPipeline(_session, limits.MemoryBytes - _buffer.Length, limits.Senders, cancellationToken) { Moved = ReportMoved };
         _manifest = new ManifestWriter(StoreMetadataAsync);
-        _links = new HardLinkTable(request.StateFolder);
+        _links = new HardLinkTable(request.StateFolder, request.Seal);
     }
 
     private SnapshotDocument? Parent => _session.Info.Parent;
@@ -173,7 +173,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
     /// </summary>
     private async Task OpenInterruptedAsync()
     {
-        if (BuildCheckpoint.Load(_request.StateFolder) is not { } checkpoint) return;
+        if (BuildCheckpoint.Load(_request.StateFolder, _request.Seal) is not { } checkpoint) return;
         var started = checkpoint.Pieces.Select(piece => piece.Scan.From).DefaultIfEmpty(long.MinValue).Min();
         if (checkpoint.Group != _request.Group || checkpoint.RepositoryId != _session.Info.RepositoryId ||
             // A version that was made since has seen everything anew; what the older run found may be outdated.
@@ -439,7 +439,7 @@ internal sealed partial class SnapshotRun : IAsyncDisposable
             Files = [.. (file is null ? [] : new[] { file with { Scan = scan } }).Concat(ahead).Take(CheckpointPieces)],
             Outcome = outcome
         };
-        try { checkpoint.Save(_request.StateFolder); }
+        try { checkpoint.Save(_request.StateFolder, _request.Seal); }
         // Without it an interruption costs more time, nothing else.
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _logger.LogWarning(ex, "The state of the run could not be written to {Folder}", _request.StateFolder); }
         _lastCheckpoint = Stopwatch.GetTimestamp();

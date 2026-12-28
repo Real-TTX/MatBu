@@ -9,6 +9,7 @@ public class IndexModel : AppPageModel
 
     /// <summary>What has to be entered again (administrators only).</summary>
     public IReadOnlyList<string> LostHints { get; private set; } = [];
+    public IReadOnlyList<(long Id, string Hint)> UnconfirmedKeys { get; private set; } = [];
 
     public bool CanEdit => Biz.CanEdit;
 
@@ -26,6 +27,7 @@ public class IndexModel : AppPageModel
         if (!CanEdit) return RedirectToPage("/Computers/Index");
         Overview = DashboardLogic.Overview(Biz);
         LostHints = DashboardLogic.LostHints(Biz);
+        UnconfirmedKeys = RepositoryLogic.KeyHints(Biz);
         return Page();
     }
 }

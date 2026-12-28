@@ -21,14 +21,19 @@ internal sealed class RepositoryFixture : IAsyncDisposable
     public TestClock Clock { get; } = new();
     public RepositoryEngine Engine { get; private set; } = null!;
     public Func<IRepositoryStorage, IRepositoryStorage> Wrap { get; set; } = storage => storage;
+    /// <summary>Makes the repository an encrypted one.</summary>
+    public RepositoryKey? Key { get; set; }
+    public LocalSeal? Seal => Key is null ? null : new LocalSeal(Key);
+    /// <summary>MATBU_TEST_ENCRYPTED=1 runs every test with an encrypted repository; only those that look into the files of the target fail then.</summary>
+    private static readonly bool IsAlwaysEncrypted = Environment.GetEnvironmentVariable("MATBU_TEST_ENCRYPTED") == "1";
 
     private RepositoryFixture() => DataFolder = Path.Combine(Root, "data");
 
-    public static async Task<RepositoryFixture> CreateAsync(Func<IRepositoryStorage, IRepositoryStorage>? wrap = null)
+    public static async Task<RepositoryFixture> CreateAsync(Func<IRepositoryStorage, IRepositoryStorage>? wrap = null, RepositoryKey? key = null)
     {
-        var fixture = new RepositoryFixture { Wrap = wrap ?? (storage => storage) };
+        var fixture = new RepositoryFixture { Wrap = wrap ?? (storage => storage), Key = key ?? (IsAlwaysEncrypted ? RepositoryKey.Create() : null) };
         Directory.CreateDirectory(fixture.Target);
-        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(fixture.Target), "Test", fixture.Clock.GetUtcNow(), CancellationToken.None);
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(fixture.Target), "Test", fixture.Clock.GetUtcNow(), CancellationToken.None, fixture.Key);
         await fixture.OpenAsync();
         return fixture;
     }
@@ -43,6 +48,7 @@ internal sealed class RepositoryFixture : IAsyncDisposable
             InstanceId = instance,
             InstanceName = instance,
             TakeOver = takeOver,
+            Key = Key,
             Clock = Clock,
             FirstRetryDelay = TimeSpan.FromMilliseconds(1),
             Patience = TimeSpan.FromSeconds(1)

@@ -57,6 +57,43 @@ public class RepositoryCommandLineTests
         Assert.Empty(Directory.GetDirectories(fixture.Root, "matbu-index-*"));
     }
 
+    [Fact]
+    public async Task An_encrypted_repository_is_read_with_its_key_from_a_file_or_a_variable_and_without_it_says_what_is_missing()
+    {
+        await using var backup = await BackupFixture.CreateAsync(RepositoryKey.Create());
+        var fixture = backup.Repository;
+        var version = await BackUpAsync(backup);
+        var before = StateOf(fixture.Target);
+        // As the page of the repository hands it out.
+        var file = Path.Combine(fixture.Root, "schluessel.txt");
+        await File.WriteAllTextAsync(file, $"# Wiederherstellungsschlüssel für das Ziel „NAS“\r\n{fixture.Key!.ToRecoveryText()}\r\n");
+        var other = Path.Combine(fixture.Root, "anderer.txt");
+        await File.WriteAllTextAsync(other, RepositoryKey.Create().ToRecoveryText());
+        var typo = Path.Combine(fixture.Root, "tippfehler.txt");
+        await File.WriteAllTextAsync(typo, fixture.Key.ToRecoveryText()[1..]);
+        var to = Path.Combine(fixture.Root, "ausgabe");
+
+        foreach (var verb in new[] { new[] { "ls", fixture.Target }, ["verify", fixture.Target], ["restore", fixture.Target, "--version", version.Id, "--to", to] })
+        {
+            var without = await RunAsync(verb);
+            Assert.Equal(1, without.Code);
+            Assert.Contains("--key-file", without.Error);
+            Assert.Contains("MATBU_REPOSITORY_KEY", without.Error);
+        }
+        Assert.Contains("passt nicht", (await RunAsync("ls", fixture.Target, "--key-file", other)).Error);
+        Assert.Contains("55", (await RunAsync("ls", fixture.Target, "--key-file", typo)).Error);
+        Assert.Equal(1, (await RunAsync("ls", fixture.Target, "--key-file", Path.Combine(fixture.Root, "fehlt.txt"))).Code);
+        Assert.False(Directory.Exists(to));
+
+        Assert.Contains("fotos/a.jpg", (await RunAsync("ls", fixture.Target, "--version", version.Id, "--path", "fotos", "--key-file", file)).Output);
+        Assert.Equal(0, (await RunAsync("verify", fixture.Target, "--key-file", file)).Code);
+        Environment.SetEnvironmentVariable("MATBU_REPOSITORY_KEY", fixture.Key.ToRecoveryText());
+        try { Assert.Equal(0, (await RunAsync("restore", fixture.Target, "--version", version.Id, "--to", to)).Code); }
+        finally { Environment.SetEnvironmentVariable("MATBU_REPOSITORY_KEY", null); }
+        foreach (var (path, bytes) in Files()) Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(to, path)));
+        Assert.Equal(before, StateOf(fixture.Target));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("MatBu")]

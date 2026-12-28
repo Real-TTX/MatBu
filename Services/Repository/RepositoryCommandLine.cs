@@ -10,6 +10,7 @@ namespace MatBu.Services.Repository;
 public static class RepositoryCommandLine
 {
     public const string Command = "repository";
+    public const string KeyVariable = "MATBU_REPOSITORY_KEY";
 
     private const int Done = 0, Incomplete = 1, WrongUse = 2;
     private const string Usage = """
@@ -25,6 +26,7 @@ public static class RepositoryCommandLine
         --to         der Ordner, in den wiederhergestellt wird. Was dort schon richtig liegt, bleibt; gelöscht wird nichts.
         --path       nur diese Datei oder diesen Ordner (mehrfach möglich). Ohne Angabe die ganze Version.
         --work       Ordner für das Inhaltsverzeichnis, das MatBu dafür anlegt und am Ende löscht (sonst der temporäre Ordner)
+        --key-file   die Datei mit dem Wiederherstellungsschlüssel eines verschlüsselten Repositorys (oder der Schlüssel in der Variable MATBU_REPOSITORY_KEY)
 
         Aus der Version einer VM werden ihre Festplatten als Rohabbilder geschrieben (für „qm importdisk“) und ihre Konfiguration.
         Ein Abbild, das dort schon liegt, bleibt ungeprüft, wie es ist, und zählt als Fehler: vor einer Wiederholung bitte wegräumen
@@ -38,6 +40,7 @@ public static class RepositoryCommandLine
         public string Version { get; init; } = "";
         public string To { get; init; } = "";
         public string Work { get; init; } = "";
+        public string KeyFile { get; init; } = "";
         public IReadOnlyList<string> Paths { get; init; } = [];
     }
 
@@ -49,7 +52,7 @@ public static class RepositoryCommandLine
         {
             var options = Parse(arguments);
             work = Path.Combine(options.Work.Length > 0 ? options.Work : Path.GetTempPath(), "matbu-index-" + Guid.NewGuid().ToString("N"));
-            await using var engine = await OpenAsync(options.Target, work, cancellationToken);
+            await using var engine = await OpenAsync(options, work, cancellationToken);
             return options.Verb switch
             {
                 "ls" when options.Version.Length == 0 => await ListVersionsAsync(engine, output, cancellationToken),
@@ -103,6 +106,7 @@ public static class RepositoryCommandLine
                 case "--version": options = options with { Version = value.ToLowerInvariant() }; break;
                 case "--to": options = options with { To = value }; break;
                 case "--work": options = options with { Work = value }; break;
+                case "--key-file": options = options with { KeyFile = value }; break;
                 case "--path": paths.Add(value.Trim('/')); break;
                 default: throw new UsageException($"„{argument}“ kennt MatBu nicht.");
             }
@@ -114,14 +118,24 @@ public static class RepositoryCommandLine
     }
 
     /// <summary>People also name the folder "MatBu" or the repository itself.</summary>
-    private static async Task<RepositoryEngine> OpenAsync(string target, string work, CancellationToken cancellationToken)
+    private static async Task<RepositoryEngine> OpenAsync(Options options, string work, CancellationToken cancellationToken)
     {
+        var target = options.Target;
         if (!Directory.Exists(target)) throw new RepositoryException($"Den Ordner '{target}' gibt es nicht.");
         var place = new[] { LocalRepositoryStorage.RepositoryFolder, "repository", "" }.FirstOrDefault(place => File.Exists(Path.Combine(target, place, "repository.json")))
             ?? throw new RepositoryException($"In '{target}' liegt kein Repository von MatBu. Gemeint ist der Ordner, in dem „MatBu“ liegt.");
         var storage = new LocalRepositoryStorage(target, place);
         var description = await RepositoryEngine.DescribeAsync(storage, cancellationToken) ?? throw new RepositoryException($"In '{target}' liegt kein Repository von MatBu.");
-        return await RepositoryEngine.OpenAsync(storage, description, new RepositoryOptions { DataFolder = work, InstanceId = "", ReadOnly = true, AllowCreate = false }, NullLogger.Instance, cancellationToken);
+        var key = description.Encryption is null ? null : await ReadKeyAsync(options.KeyFile, cancellationToken);
+        return await RepositoryEngine.OpenAsync(storage, description, new RepositoryOptions { DataFolder = work, InstanceId = "", ReadOnly = true, AllowCreate = false, Key = key }, NullLogger.Instance, cancellationToken);
+    }
+
+    private static async Task<RepositoryKey> ReadKeyAsync(string file, CancellationToken cancellationToken)
+    {
+        var text = file.Length > 0 ? await File.ReadAllTextAsync(file, cancellationToken) : Environment.GetEnvironmentVariable(KeyVariable);
+        if (string.IsNullOrWhiteSpace(text)) throw new RepositoryException($"Dieses Repository ist verschlüsselt. Bitte den Wiederherstellungsschlüssel angeben: --key-file <Datei> oder die Variable {KeyVariable}.");
+        try { return RepositoryKey.Parse(text); }
+        catch (FormatException ex) { throw new RepositoryException(ex.Message); }
     }
 
     // ---- Looking ------------------------------------------------------------------------------------------------------------------

@@ -33,7 +33,7 @@ public sealed partial class RepositoryEngine
         var started = Now;
         if (await DescribeAsync(_storage, cancellationToken) is not { } description)
             throw new RepositoryNotFoundException($"Das Repository in '{Location}' ist nicht da. Ist die Freigabe eingehängt?");
-        if (description.Id != _description.Id) throw new RepositoryException($"In '{Location}' liegt jetzt ein anderes Repository.");
+        if (description.Id != _description.Id || description.Encryption != _description.Encryption) throw new RepositoryException($"In '{Location}' liegt jetzt ein anderes Repository.");
         var mayWrite = !_options.ReadOnly && (await FindOwnerAsync(cancellationToken))?.StartId == _startId;
 
         var folders = await _storage.ListAsync("packs", cancellationToken);
@@ -101,7 +101,8 @@ public sealed partial class RepositoryEngine
                 lock (_gate) _index.SetPackState(_index.AddPack(id, rest.Kind, length, rest.Entries, Now).No, PackState.Damaged);
                 return;
             }
-            if (ex is InvalidDataException { InnerException: not null }) _unreadablePacks.Add(id);
+            // The same with one that cannot be decrypted: somebody has changed it, or it was encrypted with a key this repository knows nothing of, and nobody knows what it held.
+            if (IsEncrypted && ex is not FileNotFoundException || ex is InvalidDataException { InnerException: not null } || await EncryptedFile.IsOneAsync(_storage, PackInfo.PathOf(id), cancellationToken)) _unreadablePacks.Add(id);
             else if (mayWrite) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
         }
     }
@@ -264,7 +265,7 @@ public sealed partial class RepositoryEngine
             // The packs known so far stay with the version. If there are none, they are only known when all of its manifest could be read.
             var known = packs.Union(item.Packs);
             known = !isIncomplete ? known.Where(no => no != RepositoryIndex.UnknownPacks) : item.Packs.Length == 0 ? known.Append(RepositoryIndex.UnknownPacks) : known;
-            _logger.LogError("Version {Snapshot} ({Name}) of repository {Repository} is damaged: {Count} blocks are missing", item.Info.Id, item.Info.Name, Location, missing.Count);
+            _logger.LogError("Version {Snapshot} ({Name}) of repository {Repository} is damaged: {Count} blocks are missing", item.Info.Id, IsEncrypted ? item.Info.Group : item.Info.Name, Location, missing.Count);
             _index.SetSnapshotState(item.Info.Id, SnapshotState.Damaged, [.. known.Order()]);
         }
     }

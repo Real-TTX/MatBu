@@ -14,21 +14,20 @@ public static class ObjectApi
         {
             var detail = BackupObjectLogic.Get(biz, id);
             if (detail is null) return Results.NotFound();
-            detail.Object.SmbUsername = detail.CredentialUserName;
-            return Results.Ok(detail.Object);
+            return Results.Ok(Complete(detail));
         });
 
-        app.MapPost("/api/objects", (ObjectUpsertRequest request, Biz biz) =>
+        app.MapPost("/api/objects", async (ObjectUpsertRequest request, Biz biz, CancellationToken cancellationToken) =>
         {
-            var id = BackupObjectLogic.Save(biz, null, request.ToInput());
-            return Results.Created($"/api/objects/{id}", BackupObjectLogic.Get(biz, id)!.Object);
+            var (id, _) = await BackupObjectLogic.SaveAsync(biz, null, request.ToInput(), cancellationToken);
+            return Results.Created($"/api/objects/{id}", Complete(BackupObjectLogic.Get(biz, id)!));
         });
 
-        app.MapPut("/api/objects/{id:long}", (long id, ObjectUpsertRequest request, Biz biz) =>
+        app.MapPut("/api/objects/{id:long}", async (long id, ObjectUpsertRequest request, Biz biz, CancellationToken cancellationToken) =>
         {
             if (BackupObjectLogic.Get(biz, id) is null) return Results.NotFound();
-            BackupObjectLogic.Save(biz, id, request.ToInput());
-            return Results.Ok(BackupObjectLogic.Get(biz, id)!.Object);
+            await BackupObjectLogic.SaveAsync(biz, id, request.ToInput(), cancellationToken);
+            return Results.Ok(Complete(BackupObjectLogic.Get(biz, id)!));
         });
 
         app.MapDelete("/api/objects/{id:long}", (long id, Biz biz) =>
@@ -50,9 +49,16 @@ public static class ObjectApi
         if (BackupObjectLogic.UsesCredentials(item.Kind)) item.SmbUsername = BackupObjectLogic.Get(biz, item.Id)?.CredentialUserName;
         return item;
     }
+
+    private static BackupObject Complete(BackupObjectDetail detail)
+    {
+        detail.Object.SmbUsername = detail.CredentialUserName;
+        return detail.Object;
+    }
 }
 
-public sealed record ObjectUpsertRequest(string Name, ObjectKind Kind, ObjectDirection Direction, string Location, string Detail, string? SmbUsername, string? SmbPassword, long InstanceId = 1)
+/// <param name="IsEncrypted">Missing leaves it as it is. The recovery key of a new encrypted target is shown on the page of its repository.</param>
+public sealed record ObjectUpsertRequest(string Name, ObjectKind Kind, ObjectDirection Direction, string Location, string Detail, string? SmbUsername, string? SmbPassword, long InstanceId = 1, bool? IsEncrypted = null)
 {
-    public BackupObjectInput ToInput() => new(Name, Kind, Direction, Location, Detail, InstanceId, SmbUsername, SmbPassword);
+    public BackupObjectInput ToInput() => new(Name, Kind, Direction, Location, Detail, InstanceId, SmbUsername, SmbPassword, IsEncrypted);
 }

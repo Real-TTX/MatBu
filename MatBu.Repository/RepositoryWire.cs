@@ -47,7 +47,7 @@ public static class RepositoryWire
     private sealed record DeleteAnswer(int Count);
     private sealed record MarkRequest(string Id, string? Notes, bool? Protected);
     private sealed record OpenRequest(SessionRequest Request, string Payload);
-    private sealed record WireError(string Type, string Message, IReadOnlyList<ChunkId>? Chunks = null);
+    private sealed record WireError(string Type, string Message, IReadOnlyList<ChunkId>? Chunks = null, string? KeyId = null);
 
     /// <summary>
     /// Carries out one operation. What is wrong with the request is an <see cref="InvalidDataException"/>; everything the repository itself throws comes through
@@ -217,6 +217,7 @@ public static class RepositoryWire
             RepositoryDamagedException damaged => new WireError("damaged", damaged.Message, damaged.Chunks),
             RepositoryOwnershipException => new WireError("ownership", exception.Message),
             RepositoryNotFoundException => new WireError("notFound", exception.Message),
+            RepositoryKeyException key => new WireError("key", key.Message, KeyId: key.KeyId),
             RepositoryFullException => new WireError("full", exception.Message),
             RepositoryLimitException => new WireError("limit", exception.Message),
             RepositorySessionLostException => new WireError("sessionLost", exception.Message),
@@ -244,6 +245,7 @@ public static class RepositoryWire
             "damaged" => new RepositoryDamagedException(message, error.Chunks),
             "ownership" => new RepositoryOwnershipException(message),
             "notFound" => new RepositoryNotFoundException(message),
+            "key" => new RepositoryKeyException(message, error.KeyId ?? ""),
             "full" => new RepositoryFullException(message),
             "limit" => new RepositoryLimitException(message),
             "sessionLost" => new RepositorySessionLostException(message),

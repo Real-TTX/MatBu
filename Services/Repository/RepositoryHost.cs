@@ -4,7 +4,7 @@ using MatBu.Models;
 
 namespace MatBu.Services.Repository;
 
-/// <summary>Where a repository lies, as the computer that has direct access to it sees it. Travels to a Secondary; the password is never logged.</summary>
+/// <summary>Where a repository lies, as the computer that has direct access to it sees it. Travels to a Secondary; password and key are never logged.</summary>
 public sealed record RepositoryTarget
 {
     public ObjectKind Kind { get; init; }
@@ -13,6 +13,18 @@ public sealed record RepositoryTarget
     public string? Password { get; init; }
     /// <summary>The name a new repository gets.</summary>
     public string Name { get; init; } = "";
+    /// <summary>Everything there is encrypted: what is readable there is refused, and without the key nothing happens at all.</summary>
+    public bool Encrypted { get; init; }
+    /// <summary>The recovery key of an encrypted repository. A Secondary has it only in its memory: often it runs on the very computer the repository must be safe from.</summary>
+    public string? Key { get; init; }
+
+    /// <summary>Null when the repository is not encrypted.</summary>
+    public RepositoryKey? ReadKey()
+    {
+        if (string.IsNullOrEmpty(Key)) return Encrypted ? throw new RepositoryKeyException($"Der Schlüssel zum verschlüsselten Repository in '{Location}' fehlt.") : null;
+        try { return RepositoryKey.Parse(Key); }
+        catch (FormatException) { throw new RepositoryKeyException($"Der Schlüssel zum Repository in '{Location}' ist unvollständig angekommen."); }
+    }
 
     public override string ToString() => $"{Kind} {Location}";
 }
@@ -60,7 +72,9 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
         var key = KeyOf(target);
         var place = _places.GetOrAdd(key, _ => new Place());
         var credential = target.Username + "\n" + target.Password;
-        if (mode != RepositoryOpenMode.TakeOver && place.Engine is { IsIndexLost: false } open && place.Credential == credential) return open;
+        // Also for one that is open already: whoever asks without the key gets nothing.
+        var repositoryKey = target.ReadKey();
+        if (mode != RepositoryOpenMode.TakeOver && place.Engine is { IsIndexLost: false } open && place.Credential == credential) return Checked(open);
 
         await place.Gate.WaitAsync(cancellationToken);
         try
@@ -71,17 +85,23 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
                 // New credentials take effect once no run uses the old ones any more. Without its index nobody can work with the engine, so there is nobody to wait for.
                 if (!engine.IsIndexLost)
                 {
-                    if (mode != RepositoryOpenMode.TakeOver && (place.Credential == credential || engine.IsBusy)) return engine;
+                    if (mode != RepositoryOpenMode.TakeOver && (place.Credential == credential || engine.IsBusy)) return Checked(engine);
                     if (engine.IsBusy) throw new RepositoryException("Das Repository wird gerade benutzt. Bitte warten, bis der laufende Job fertig ist.");
                 }
                 place.Engine = null;
                 await engine.DisposeAsync();
             }
-            place.Engine = await OpenEngineAsync(key, target, mode, cancellationToken);
+            place.Engine = await OpenEngineAsync(key, target, repositoryKey, mode, cancellationToken);
             place.Credential = credential;
             return place.Engine;
         }
         finally { place.Gate.Release(); }
+
+        RepositoryEngine Checked(RepositoryEngine engine)
+        {
+            RepositoryEngine.RequireKey(engine.Description, repositoryKey, target.Location);
+            return engine;
+        }
     }
 
     public async Task<IRepositorySession> OpenSessionAsync(RepositoryTarget target, SessionRequest request, CancellationToken cancellationToken)
@@ -108,7 +128,7 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
         finally { place.Gate.Release(); }
     }
 
-    private async Task<RepositoryEngine> OpenEngineAsync(string key, RepositoryTarget target, RepositoryOpenMode mode, CancellationToken cancellationToken)
+    private async Task<RepositoryEngine> OpenEngineAsync(string key, RepositoryTarget target, RepositoryKey? repositoryKey, RepositoryOpenMode mode, CancellationToken cancellationToken)
     {
         var storage = createStorage(target);
         var known = ReadPlaces();
@@ -117,12 +137,14 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
             throw new RepositoryNotFoundException($"Das Ziel '{target.Location}' ist nicht erreichbar oder der Ordner fehlt. Ist die Freigabe eingehängt?");
 
         var description = await RepositoryEngine.DescribeAsync(storage, cancellationToken);
+        // Before anything else about it is said: only with the right key does the rest matter.
+        if (description is not null) RepositoryEngine.RequireKey(description, repositoryKey, target.Location);
         if (description is null)
         {
             if (knownHere is not null)
                 throw new RepositoryNotFoundException($"In '{target.Location}' lag ein Repository, jetzt fehlt es. Ist die richtige Freigabe eingehängt? Wenn es absichtlich gelöscht wurde, das Repository in MatBu entfernen.");
             if (mode != RepositoryOpenMode.CreateIfNew) throw new RepositoryNotFoundException($"In '{target.Location}' liegt noch kein Repository.");
-            description = await RepositoryEngine.CreateAsync(storage, target.Name, DateTimeOffset.UtcNow, cancellationToken);
+            description = await RepositoryEngine.CreateAsync(storage, target.Name, DateTimeOffset.UtcNow, cancellationToken, repositoryKey);
             _logger.LogInformation("Created repository {Repository} in {Location}", description.Id, target.Location);
         }
         else if (knownHere is not null && knownHere.RepositoryId != description.Id && mode != RepositoryOpenMode.TakeOver)
@@ -145,7 +167,8 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
             InstanceId = ReadInstanceId(),
             InstanceName = instanceName,
             Name = target.Name,
-            TakeOver = mode == RepositoryOpenMode.TakeOver
+            TakeOver = mode == RepositoryOpenMode.TakeOver,
+            Key = repositoryKey
         };
         var engine = await RepositoryEngine.OpenAsync(storage, description, adjust?.Invoke(options) ?? options, loggers.CreateLogger<RepositoryEngine>(), cancellationToken);
         Change(places =>

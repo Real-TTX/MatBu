@@ -60,7 +60,12 @@ public sealed partial class SambaServerTests : IAsyncLifetime
         await _host.StopAsync(CancellationToken.None);
         _services.Dispose();
         SqliteConnection.ClearAllPools();
-        Directory.Delete(_root, recursive: true);
+        // The processes of smbd end a moment after the server, and until then they may still make a file.
+        for (var attempt = 1; Directory.Exists(_root); attempt++)
+        {
+            try { Directory.Delete(_root, recursive: true); }
+            catch (IOException) when (attempt < 30) { await Task.Delay(100); }
+        }
     }
 
     [SambaFact]

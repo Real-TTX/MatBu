@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using MatBu.Models;
+using MatBu.Services.Repository;
 using MatBu.Services.TimeMachine;
 
 namespace MatBu.Logic;
@@ -38,6 +39,8 @@ public static partial class TimeMachineLogic
     /// <summary>Without the characters that are mistaken for each other when somebody types them.</summary>
     private const string PasswordCharacters = "abcdefghjkmnpqrstuvwxyz23456789";
 
+    public const string NotEncrypted = "Dieses Ziel ist verschlüsselt, und Time Machine schreibt hier lesbar. Bitte ein anderes Ziel nehmen; der Mac kann seine Sicherung auch selbst verschlüsseln.";
+
     [GeneratedRegex("^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$")] private static partial Regex AccessName();
 
     /// <summary>Only what lies on a disk of the instance itself: Samba cannot pass on a share of another server.</summary>
@@ -60,7 +63,8 @@ public static partial class TimeMachineLogic
     public static (long Id, string? Password) SaveAccess(Biz biz, long objectId, long? accessId, TimeMachineAccessInput input)
     {
         biz.RequireEditor();
-        RequireTarget(biz, objectId);
+        var target = RequireTarget(biz, objectId);
+        if (biz.Store.Query(data => RepositoryRules.IsEncrypted(data, target))) throw new BizException(NotEncrypted);
         // The Mac does not tell upper from lower case in a name, and neither does this.
         var name = (input.Name ?? "").Trim().ToLowerInvariant();
         if (accessId is null && !AccessName().IsMatch(name))

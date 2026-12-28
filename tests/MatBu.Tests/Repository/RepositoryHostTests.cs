@@ -66,6 +66,42 @@ public sealed class RepositoryHostTests : IDisposable
     }
 
     [Fact]
+    public async Task An_encrypted_target_opens_only_with_its_key_also_while_somebody_else_has_it_open()
+    {
+        var folder = NewTarget("ziel");
+        var key = RepositoryKey.Create();
+        var target = At(folder) with { Encrypted = true, Key = key.ToRecoveryText() };
+        await using var host = NewHost();
+        await SaveAsync(host, target);
+        await using var open = await host.OpenSessionAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, default);
+
+        async Task<RepositoryKeyException> RefusalOfAsync(RepositoryHost from, RepositoryTarget wrong) => await Assert.ThrowsAsync<RepositoryKeyException>(() => ListAsync(from, wrong));
+        await using var restarted = NewHost("andere-daten");
+        foreach (var from in new[] { host, restarted })
+        {
+            Assert.Equal(key.Id, (await RefusalOfAsync(from, target with { Key = RepositoryKey.Create().ToRecoveryText() })).KeyId);
+            Assert.Equal(key.Id, (await RefusalOfAsync(from, At(folder))).KeyId);
+        }
+        // Said to be encrypted, but the key did not come with it: nothing is tried at all.
+        await RefusalOfAsync(host, At(folder) with { Encrypted = true });
+        await RefusalOfAsync(host, target with { Key = "000G-40R4" });
+        await SaveAsync(host, target);
+        Assert.Equal(2, (await ListAsync(host, target)).Count);
+    }
+
+    [Fact]
+    public async Task A_target_that_should_be_encrypted_never_starts_a_readable_repository()
+    {
+        var folder = NewTarget("ziel");
+        await using var host = NewHost();
+        await Assert.ThrowsAsync<RepositoryKeyException>(() => SaveAsync(host, At(folder) with { Encrypted = true }));
+        Assert.Empty(Directory.GetFileSystemEntries(folder));
+        await SaveAsync(host, At(folder));
+        var error = await Assert.ThrowsAsync<RepositoryKeyException>(() => SaveAsync(host, At(folder) with { Encrypted = true, Key = RepositoryKey.Create().ToRecoveryText() }));
+        Assert.Equal("", error.KeyId);
+    }
+
+    [Fact]
     public async Task A_share_that_is_not_mounted_never_becomes_an_empty_repository()
     {
         var target = NewTarget("ziel");

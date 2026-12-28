@@ -44,7 +44,7 @@ public sealed class SnapshotBuilder(ILogger<SnapshotBuilder> logger)
     private static async Task<SnapshotBuildResult> FindCompletedAsync(SnapshotDocument completed, IRepositorySession session, SnapshotBuildRequest request, CancellationToken cancellationToken)
     {
         var result = new SnapshotBuildResult { Snapshot = SnapshotInfo.Of(completed), WasCompletedBefore = true, WarningCount = completed.Stats.Warnings };
-        if (BuildCheckpoint.Load(request.StateFolder) is { } checkpoint && checkpoint.RunId == request.RunId && checkpoint.Group == request.Group)
+        if (BuildCheckpoint.Load(request.StateFolder, request.Seal) is { } checkpoint && checkpoint.RunId == request.RunId && checkpoint.Group == request.Group)
         {
             BuildCheckpoint.Delete(request.StateFolder);
             if (checkpoint.Outcome is { } outcome)

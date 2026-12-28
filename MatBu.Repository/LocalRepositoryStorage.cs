@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using System.Buffers;
 using Microsoft.Win32.SafeHandles;
 
 namespace MatBu.Services.Repository;
@@ -8,6 +8,7 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
 {
     public const string RepositoryFolder = "MatBu/repository";
     private const string Incoming = "incoming";
+    private const int ReadLength = 1024 * 1024;
     private readonly string _target = Path.GetFullPath(target);
     private readonly string _root = Path.GetFullPath(Path.Combine(target, folder.Replace('/', Path.DirectorySeparatorChar)));
 
@@ -62,14 +63,27 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
 
     public async Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken)
     {
-        try
+        using var hash = new FileHash();
+        return await ReadThroughAsync(path, hash, cancellationToken) ? (hash.Length, hash.Finish()) : null;
+    }
+
+    public async Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken)
+    {
+        FileStream stream;
+        try { stream = OpenForReading(Resolve(path), bufferSize: 0); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        await using (stream)
         {
-            await using var stream = OpenForReading(Resolve(path));
             PosixFile.DropFromCache(stream.SafeFileHandle);
-            var hash = await SHA256.HashDataAsync(stream, cancellationToken);
-            return (stream.Length, new ChunkId(hash));
+            var buffer = ArrayPool<byte>.Shared.Rent(ReadLength);
+            try
+            {
+                reader.Start(stream.Length);
+                while (await stream.ReadAsync(buffer.AsMemory(0, ReadLength), cancellationToken) is var read and > 0) reader.Add(buffer.AsSpan(0, read));
+                return true;
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
     }
 
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
@@ -172,12 +186,12 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
 
     public void Dispose() { }
 
-    private static FileStream OpenForReading(string path) => new(path, new FileStreamOptions
+    private static FileStream OpenForReading(string path, int bufferSize = ReadLength) => new(path, new FileStreamOptions
     {
         Mode = FileMode.Open,
         Access = FileAccess.Read,
         Share = FileShare.ReadWrite | FileShare.Delete,
-        BufferSize = 1024 * 1024,
+        BufferSize = bufferSize,
         Options = FileOptions.Asynchronous | FileOptions.SequentialScan
     });
 

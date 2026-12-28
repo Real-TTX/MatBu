@@ -32,6 +32,7 @@ public sealed partial class BackupTaskExecutor
     {
         MatBuCapabilities.Require(sourceInstance, MatBuCapabilities.Repository);
         MatBuCapabilities.Require(targetInstance, MatBuCapabilities.Repository);
+        if (store.Query(data => RepositoryRules.IsEncrypted(data, target))) MatBuCapabilities.Require(targetInstance, MatBuCapabilities.RepositoryEncryption);
         if (source.Kind == ObjectKind.Proxmox)
         {
             await ExecuteProxmoxToReceiverAsync(task, source, target, sourceInstance, targetInstance, job, route, cancellationToken);
@@ -47,7 +48,8 @@ public sealed partial class BackupTaskExecutor
             SourceName = source.Name,
             Group = RepositoryRules.GroupOf(task),
             RunId = transferId,
-            Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast }
+            Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast },
+            StateKey = repositories.StateKeyFor(sourceInstance.Id, target)
         };
         // The figures of this attempt; those of a Secondary only ever grow.
         store.UpdateJob(job.Id, current => (current.BytesRead, current.BytesTransferred, current.BytesWritten, current.StoredBytes, current.WarningCount) = (0, 0, 0, 0, 0));
@@ -65,7 +67,7 @@ public sealed partial class BackupTaskExecutor
         }
         else if (sourceInstance.Id == targetInstance.Id)
         {
-            result = await RunSnapshotOnSecondaryAsync(sourceInstance, job, order with { Target = repositories.Describe(target) }, cancellationToken);
+            result = await RunSnapshotOnSecondaryAsync(sourceInstance, job, order with { Target = repositories.Describe(target, isForWriting: true) }, cancellationToken);
         }
         else
         {
@@ -101,6 +103,8 @@ public sealed partial class BackupTaskExecutor
         }
         // Before the first run.
         catch (RepositoryNotFoundException) { }
+        // Without the right key the run itself would only find out the same.
+        catch (RepositoryKeyException) when (isBefore) { throw; }
         // A target that is out of contact would keep the run itself waiting for the same time once more.
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !(isBefore && commands.IsAway(targetInstance)))
         {

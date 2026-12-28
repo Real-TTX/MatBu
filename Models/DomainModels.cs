@@ -57,6 +57,8 @@ public sealed class BackupObject : AuditedEntity
     public long OwnerUserId { get; set; }
     [NotMapped] public string? SmbUsername { get; set; }
     [NotMapped] public string? SmbPassword { get; set; }
+    /// <summary>For the pages and the API only (BackupObjectLogic fills it in); everything else asks for the <see cref="TargetKey"/>.</summary>
+    [NotMapped] public bool IsEncrypted { get; set; }
 }
 
 public sealed class MatBuInstance : AuditedEntity
@@ -88,6 +90,24 @@ public sealed class SmbCredential : AuditedEntity
     public long ObjectId { get; set; }
     public string Username { get; set; } = "";
     public string ProtectedPassword { get; set; } = "";
+}
+
+/// <summary>
+/// The key of an encrypted target. It belongs to the place, not to the object: another object for the same folder uses it as well (RepositoryRules.FindKey). Until
+/// <see cref="ConfirmedDate"/> nothing is written there: whoever loses the server without having kept the recovery key loses the backups as well.
+/// </summary>
+public sealed class TargetKey : AuditedEntity
+{
+    public long ObjectId { get; set; }
+    /// <summary>Which key it is, as "repository.json" names it.</summary>
+    public string KeyId { get; set; } = "";
+    /// <summary>The recovery key, protected like the password of a target. Empty: an encrypted repository was found there, and its key is still missing.</summary>
+    public string ProtectedKey { get; set; } = "";
+    /// <summary>When somebody said that the recovery key is kept safely.</summary>
+    public DateTimeOffset? ConfirmedDate { get; set; }
+    /// <summary>The key the repository there asks for and MatBu does not have; empty when everything fits.</summary>
+    public string WantedKeyId { get; set; } = "";
+    [NotMapped] public bool HasKey => ProtectedKey.Length > 0;
 }
 
 public sealed class TransferJob : AuditedEntity
@@ -318,6 +338,7 @@ public sealed class AppData
     private List<AppUser>? _users;
     private List<UserSession>? _userSessions;
     private List<SmbCredential>? _smbCredentials;
+    private List<TargetKey>? _targetKeys;
     private List<TransferJob>? _transferJobs;
     private List<JobStep>? _jobSteps;
     private List<SecondaryCommand>? _secondaryCommands;
@@ -344,6 +365,7 @@ public sealed class AppData
     public List<AppUser> Users { get => Get(ref _users); set => Set(ref _users, value); }
     public List<UserSession> UserSessions { get => Get(ref _userSessions); set => Set(ref _userSessions, value); }
     public List<SmbCredential> SmbCredentials { get => Get(ref _smbCredentials); set => Set(ref _smbCredentials, value); }
+    public List<TargetKey> TargetKeys { get => Get(ref _targetKeys); set => Set(ref _targetKeys, value); }
     public List<TransferJob> TransferJobs { get => Get(ref _transferJobs); set => Set(ref _transferJobs, value); }
     public List<JobStep> JobSteps { get => Get(ref _jobSteps); set => Set(ref _jobSteps, value); }
     public List<SecondaryCommand> SecondaryCommands { get => Get(ref _secondaryCommands); set => Set(ref _secondaryCommands, value); }

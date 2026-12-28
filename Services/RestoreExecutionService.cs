@@ -3,6 +3,7 @@ using System.Text.Json;
 using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
+using MatBu.Services.Repository;
 
 namespace MatBu.Services;
 
@@ -44,6 +45,7 @@ public sealed class RestoreExecutionService(
     {
         ValidateSourceAndTarget(sourceJob, target);
         var data = store.Read();
+        if (RepositoryRules.IsEncrypted(data, target)) throw new InvalidOperationException(RepositoryRules.NoRestoreIntoEncrypted);
         var targetInstance = data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)
             ?? throw new InvalidOperationException("Die Instanz des Restore-Ziels wurde nicht gefunden.");
         if (!targetInstance.Enabled)

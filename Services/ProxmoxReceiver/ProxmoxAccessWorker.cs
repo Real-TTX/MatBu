@@ -54,14 +54,27 @@ public sealed class ProxmoxAccessWorker(
             .OrderBy(item => item.Access.Name, StringComparer.Ordinal).ToList());
         return new ReceiverSettings
         {
-            Accesses = [.. accesses.Select(item => new ReceiverAccess { Name = item.Access.Name, TokenId = item.Access.TokenId, SecretHash = item.Access.SecretHash, Target = repositories.Describe(item.Target) })]
+            Accesses = [.. accesses.Where(item => FindObstacle(item.Target) is null)
+                .Select(item => new ReceiverAccess { Name = item.Access.Name, TokenId = item.Access.TokenId, SecretHash = item.Access.SecretHash, Target = repositories.Describe(item.Target, isForWriting: true) })]
         };
+    }
+
+    /// <summary>Why nothing may be written to an encrypted target yet (its key is not confirmed or not readable, its Secondary is too old); null when it may.</summary>
+    private string? FindObstacle(BackupObject target)
+    {
+        try
+        {
+            if (!repositories.Describe(target, isForWriting: true).Encrypted) return null;
+            return store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)) is { } instance ? MatBuCapabilities.FindObstacle(instance, MatBuCapabilities.RepositoryEncryption) : null;
+        }
+        catch (RepositoryException ex) { return ex.Message; }
     }
 
     private async Task PushAsync(MatBuInstance instance, CancellationToken cancellationToken)
     {
         try
         {
+            ShowObstacles(instance);
             var settings = SettingsFor(instance.Id);
             var fingerprint = settings.Fingerprint();
             var isKnown = _applied.TryGetValue(instance.Id, out var applied) && applied.Fingerprint == fingerprint;
@@ -103,10 +116,28 @@ public sealed class ProxmoxAccessWorker(
         Show(instance, state, state.Error.Length > 0 ? $"Der Empfang auf „{instance.Name}“ läuft nicht: {state.Error}" : "");
     }
 
+    private List<BackupObject> TargetsAt(MatBuInstance instance) => store.Query(data =>
+    {
+        var used = data.ProxmoxAccesses.Select(item => item.ObjectId).ToHashSet();
+        return data.Objects.Where(item => item.InstanceId == instance.Id && used.Contains(item.Id) && RepositoryAccess.CanHoldRepository(item.Kind)).ToList();
+    });
+
+    private void ShowObstacles(MatBuInstance instance)
+    {
+        foreach (var target in TargetsAt(instance))
+        {
+            if (FindObstacle(target) is not { } obstacle || store.Query(data => data.ProxmoxAccesses.All(item => item.ObjectId != target.Id || item.ReceiverMessage == obstacle))) continue;
+            store.Update(data =>
+            {
+                foreach (var access in data.ProxmoxAccesses.Where(item => item.ObjectId == target.Id)) (access.ReceiverMessage, access.ReceiverDate) = (obstacle, DateTimeOffset.UtcNow);
+            });
+        }
+    }
+
     /// <summary>For the page of the repository.</summary>
     private void Show(MatBuInstance instance, ReceiverState? state, string message)
     {
-        var ids = store.Query(data => data.Objects.Where(item => item.InstanceId == instance.Id).Select(item => item.Id).ToHashSet());
+        var ids = TargetsAt(instance).Where(item => FindObstacle(item) is null).Select(item => item.Id).ToHashSet();
         if (!store.Query(data => data.ProxmoxAccesses.Any(item => ids.Contains(item.ObjectId) && (state is not null || item.ReceiverMessage != message)))) return;
         store.Update(data =>
         {

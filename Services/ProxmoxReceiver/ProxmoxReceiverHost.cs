@@ -20,6 +20,7 @@ public sealed class ProxmoxReceiverHost(
     string dataPath,
     string instanceName) : BackgroundService, IProxmoxReceiverBackend
 {
+    internal const string WaitsForKey = "MatBu wurde hier neu gestartet und wartet auf den Schlüssel des Repositorys vom Primary. Bitte gleich noch einmal versuchen.";
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
     private readonly string _folder = Path.Combine(dataPath, "proxmox-receiver");
     private readonly bool _isSecondary = MatBuRole.IsSecondary;
@@ -137,6 +138,11 @@ public sealed class ProxmoxReceiverHost(
     {
         foreach (var access in _settings.Accesses)
         {
+            if (access.Target is { Encrypted: true, Key: null })
+            {
+                _logger.LogInformation("Proxmox access {Access} waits for the Primary to send the key of its repository", access.Name);
+                continue;
+            }
             try { await repositories.OpenAsync(access.Target, RepositoryOpenMode.CreateIfNew, cancellationToken); }
             catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning("The repository for Proxmox access {Access} cannot be opened: {Reason}", access.Name, ex.Message); }
         }
@@ -151,6 +157,8 @@ public sealed class ProxmoxReceiverHost(
     public async Task<IRepositorySession> OpenSessionAsync(string datastore, SessionRequest request, CancellationToken cancellationToken)
     {
         var access = _settings.Accesses.FirstOrDefault(item => item.Name == datastore) ?? throw new RepositoryNotFoundException($"Den Proxmox-Zugang „{datastore}“ gibt es in MatBu nicht mehr.");
+        // The key is in no file of a Secondary. After a restart the Primary sends it again within seconds, once the line is up.
+        if (access.Target is { Encrypted: true, Key: null }) throw new RepositoryKeyException(WaitsForKey);
         // Made at the first question already: "pvesm add" asks for the state of the storage and only accepts one that answers.
         var engine = await repositories.OpenAsync(access.Target, RepositoryOpenMode.CreateIfNew, cancellationToken);
         var session = await engine.OpenSessionAsync(request, cancellationToken);
@@ -160,6 +168,8 @@ public sealed class ProxmoxReceiverHost(
 
     public Task ReportAsync(string datastore, string guest, SnapshotInfo? snapshot, string? error, CancellationToken cancellationToken)
     {
+        // What a version is about stands on no disk beside an encrypted repository. If the report gets lost, the daily care finds the version.
+        var isSecret = snapshot is not null && _settings.Accesses.Any(item => item.Name == datastore && item.Target.Encrypted);
         reports.Add(new ReceiverReport
         {
             Datastore = datastore,
@@ -168,7 +178,7 @@ public sealed class ProxmoxReceiverHost(
             Snapshot = snapshot,
             Error = error ?? "",
             Date = DateTimeOffset.UtcNow
-        });
+        }, isKept: !isSecret);
         return Task.CompletedTask;
     }
 
@@ -176,9 +186,9 @@ public sealed class ProxmoxReceiverHost(
 
     private string SettingsPath => Path.Combine(_folder, "settings");
 
-    /// <summary>With the password of the share in it, so it is encrypted like everything of that kind.</summary>
+    /// <summary>With the password of the share in it, so it is encrypted like everything of that kind. That is not enough for the key of a repository.</summary>
     private void Save(ReceiverSettings settings) =>
-        DurableFile.Write(SettingsPath, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings))));
+        DurableFile.Write(SettingsPath, store.ProtectSecondaryCommandPayload(Encoding.UTF8.GetString(RepositoryJson.ToBytes(settings.WithoutKeys()))));
 
     private ReceiverSettings Load()
     {
@@ -207,10 +217,12 @@ public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactor
     private readonly string _primaryEndpoint = (Environment.GetEnvironmentVariable("MATBU_PRIMARY_ENDPOINT") ?? "").TrimEnd('/');
     private readonly string _token = Environment.GetEnvironmentVariable("MATBU_INSTANCE_TOKEN") ?? "";
 
-    public void Add(ReceiverReport report)
+    /// <param name="isKept">Whether it may lie on the disk until it is delivered.</param>
+    public void Add(ReceiverReport report, bool isKept = true)
     {
         try
         {
+            if (!isKept) return;
             Directory.CreateDirectory(Folder);
             using (var file = File.Create(PathOf(report) + ".new"))
             {
@@ -221,7 +233,7 @@ public sealed class ReceiverReports(IServiceProvider services, IHttpClientFactor
             PosixFile.FlushFolder(Folder);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogWarning(ex, "The report about {Guest} could not be kept", report.Guest); }
-        _waiting.Writer.TryWrite(report);
+        finally { _waiting.Writer.TryWrite(report); }
     }
 
     private string PathOf(ReceiverReport report) => Path.Combine(Folder, report.Id + ".json");

@@ -22,6 +22,10 @@
     }
 }
 
+@foreach (var target in Model.UnconfirmedKeys)
+{
+    <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("key")<div class="mat-alert__body">@target.Hint <a asp-page="/Objects/Repository" asp-route-id="@target.Id">Zum Schlüssel</a></div></div>
+}
 @foreach (var hint in Model.LostHints)
 {
     <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("alert")<div class="mat-alert__body">@hint</div></div>

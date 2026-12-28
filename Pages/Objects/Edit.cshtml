@@ -12,6 +12,8 @@
     const string WithDirection = "Smb,LocalFolder,MatBuSlave,DockerVolume";
     const string WithCredentials = "Smb,Proxmox,ProxmoxBackupServer";
     const string WithToken = "Proxmox,ProxmoxBackupServer";
+    const string WithRepository = "Smb,LocalFolder";
+    const string AsTarget = "Target,Both";
 
     var tested = Model.Input.LastTestDate is not null;
     var (tone, state) = StatusUi.Object(Model.Input);
@@ -20,6 +22,10 @@
 <form method="post" class="mat-form" novalidate>
     <input type="hidden" asp-for="Id" />
     <partial name="_FormErrors" />
+    @if (Model.KeyHint is { } keyHint)
+    {
+        <div class="mat-alert mat-alert--warning" role="status"><icon name="key" /><div class="mat-alert__body">@keyHint <a asp-page="/Objects/Repository" asp-route-id="@Model.Id">Zum Schlüssel</a></div></div>
+    }
 
     <section class="mat-card">
         <div class="mat-card__head"><icon name="database" /><h2 class="mat-card__title">Object</h2></div>
@@ -90,6 +96,18 @@
                 <div class="mat-field mat-field--full">
                     <label class="mat-label" asp-for="Input.Detail">Beschreibung</label>
                     <input class="mat-input" asp-for="Input.Detail" />
+                </div>
+
+                <div class="mat-field--full" data-show-if="#Input_Kind" data-show-value="@WithRepository" hidden="@Hidden(WithRepository)">
+                    <div class="mat-field @Ui.Invalid(ViewData, "Input.IsEncrypted")" data-show-if="#Input_Direction" data-show-value="@AsTarget" hidden="@(Model.Input.Direction == ObjectDirection.Source)">
+                        <label class="mat-check">
+                            <input type="checkbox" asp-for="Input.IsEncrypted" disabled="@(!Model.CanChangeEncryption)" />
+                            <span class="mat-check__text"><strong>Sicherungen verschlüsseln</strong><small class="mat-muted">@(Model.CanChangeEncryption
+                                ? "Am Ziel sind dann weder Dateinamen noch Inhalte lesbar. Das lässt sich nach der ersten Sicherung nicht mehr ändern."
+                                : "Hier liegen schon Sicherungen, deshalb lässt sich das nicht mehr ändern.")</small></span>
+                        </label>
+                        <span class="mat-error" asp-validation-for="Input.IsEncrypted"></span>
+                    </div>
                 </div>
             </div>
         </div>

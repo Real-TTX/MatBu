@@ -33,6 +33,13 @@
                 @Ui.Icon("x-circle")
                 <div class="mat-alert__body"><strong>Fehler.</strong> <span data-job-error>@job.Error</span></div>
             </div>
+            @if (Model.KeyHint is { } keyHint)
+            {
+                <div class="mat-alert mat-alert--warning" role="status">
+                    @Ui.Icon("key")
+                    <div class="mat-alert__body">@keyHint <a asp-page="/Objects/Repository" asp-route-id="@job.TargetObjectId">Zum Schlüssel</a></div>
+                </div>
+            }
 
             @if (job.WarningCount > 0)
             {

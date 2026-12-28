@@ -41,6 +41,8 @@ public sealed class TarSource : ISnapshotSource
     }
 
     public SnapshotSourceInfo Info { get; }
+    /// <summary>What had to be put into the temporary file.</summary>
+    internal long CopiedBytes => _ownsContent ? _content.Length : 0;
 
     /// <param name="tar">The archive, at its beginning.</param>
     /// <param name="workFolder">For the temporary files, in a folder "tar" of their own that is emptied first; only one source at a time may use it.</param>
@@ -51,7 +53,8 @@ public sealed class TarSource : ISnapshotSource
         var folder = Path.Combine(workFolder, "tar");
         if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
         Directory.CreateDirectory(folder);
-        var entries = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "entries.db"), Pooling = false }.ToString());
+        var (entriesPath, contentPath) = (Path.Combine(folder, "entries.db"), Path.Combine(folder, "content.bin"));
+        var entries = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = entriesPath, Pooling = false }.ToString());
         Stream? content = null;
         try
         {
@@ -62,7 +65,13 @@ public sealed class TarSource : ISnapshotSource
                     linked INTEGER NOT NULL DEFAULT 0, target_folder BLOB NULL, target_name BLOB NULL, error TEXT NULL, PRIMARY KEY(folder, name)) WITHOUT ROWID;
                 """)) create.ExecuteNonQuery();
             if (!tar.CanSeek)
-                content = new FileStream(Path.Combine(folder, "content.bin"), new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, BufferSize = 1024 * 1024, Options = FileOptions.Asynchronous });
+                content = new FileStream(contentPath, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, BufferSize = 1024 * 1024, Options = FileOptions.Asynchronous });
+            // Names and contents of files: without a name of their own they are gone with this process, however it ends. Windows cannot do that; there the next run empties the folder.
+            if (!OperatingSystem.IsWindows())
+            {
+                File.Delete(entriesPath);
+                if (content is not null) File.Delete(contentPath);
+            }
             using (var transaction = entries.BeginTransaction())
             {
                 await new Importer(entries, transaction, content, selection, topFolder).RunAsync(tar, cancellationToken);

@@ -14,6 +14,34 @@ public static class RepositoryRules
     /// <summary>Where the repository of a target object lies, for people to read.</summary>
     public static string FolderOf(BackupObject target) => $"{target.Location.TrimEnd('/', '\\')}/{LocalRepositoryStorage.RepositoryFolder}";
 
+    public const string OnlyThroughRepository = "Dieses Ziel ist verschlüsselt und nimmt nur die Methode „Deduplizierend“.";
+    public const string NoRestoreIntoEncrypted = "Dieses Ziel ist verschlüsselt. Bitte in ein anderes Ziel wiederherstellen.";
+
+    /// <summary>Only a repository may be written there, everything else would be readable. Also while the key of the repository that lies there is missing.</summary>
+    public static bool IsEncrypted(AppData data, BackupObject target) => FindKey(data, target) is not null;
+
+    /// <summary>
+    /// What MatBu knows of the key of a target; null when it is not encrypted. The key belongs to the place: an object without one of its own uses that of another object for
+    /// the same folder, or it would write readable data there. One without <see cref="TargetKey.HasKey"/> says that the key is still missing.
+    /// </summary>
+    public static TargetKey? FindKey(AppData data, BackupObject target)
+    {
+        if (data.TargetKeys.Count == 0) return null;
+        var ids = ObjectsAt(data, target).Select(item => item.Id).Append(target.Id).ToHashSet();
+        return data.TargetKeys.Where(item => ids.Contains(item.ObjectId)).OrderByDescending(item => item.HasKey).ThenByDescending(item => item.ObjectId == target.Id).ThenBy(item => item.Id).FirstOrDefault();
+    }
+
+    /// <summary>All objects that name this place, the given one included.</summary>
+    public static IEnumerable<BackupObject> ObjectsAt(AppData data, BackupObject place) => data.Objects.Where(item => IsSamePlace(item, place));
+
+    public static bool IsSamePlace(BackupObject one, BackupObject other)
+    {
+        if (one.Id > 0 && one.Id == other.Id) return true;
+        return one.InstanceId == other.InstanceId && RepositoryAccess.CanHoldRepository(one.Kind) && RepositoryAccess.CanHoldRepository(other.Kind) && KeyOf(one) == KeyOf(other);
+
+        static string KeyOf(BackupObject item) => RepositoryHost.KeyOf(new RepositoryTarget { Kind = item.Kind, Location = item.Location });
+    }
+
     /// <summary>The groups a Proxmox access writes ("pve/&lt;name&gt;/vm/100").</summary>
     public static string PrefixOf(ProxmoxAccess access) => $"pve/{access.Name}/";
 

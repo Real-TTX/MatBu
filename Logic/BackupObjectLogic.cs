@@ -1,5 +1,6 @@
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 
 namespace MatBu.Logic;
 
@@ -7,9 +8,13 @@ namespace MatBu.Logic;
 public sealed record BackupObjectRow(BackupObject Object, string InstanceLabel);
 
 /// <summary>An object as the edit page shows it: the user name of its credential, never the password.</summary>
-public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential);
+/// <param name="CanChangeEncryption">Nothing lies there yet: a repository stays as it was made.</param>
+/// <param name="IsLastWithKey">With this object goes the only key of the backups there.</param>
+public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential, bool CanChangeEncryption, bool IsLastWithKey);
 
-/// <summary>What a person enters for an object. An empty password keeps the stored one as long as the user name stays the same.</summary>
+/// <summary>
+/// What a person enters for an object. An empty password keeps the stored one as long as the user name stays the same; <see cref="IsEncrypted"/> null leaves it as it is.
+/// </summary>
 public sealed record BackupObjectInput(
     string? Name,
     ObjectKind Kind,
@@ -18,7 +23,8 @@ public sealed record BackupObjectInput(
     string? Detail,
     long InstanceId,
     string? UserName,
-    string? Password);
+    string? Password,
+    bool? IsEncrypted = null);
 
 /// <summary>
 /// The objects: sources and targets (SMB, local folder, Docker volume, Proxmox VE, Proxmox Backup Server, MatBu instance), each run by one
@@ -49,16 +55,19 @@ public static class BackupObjectLogic
         objects = sort == "updated"
             ? objects.OrderByDescending(item => item.UpdateDate)
             : objects.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in data.Objects) item.IsEncrypted = RepositoryLogic.CanHoldRepository(item) && RepositoryRules.IsEncrypted(data, item);
         return objects.Select(item => new BackupObjectRow(item, instances.GetValueOrDefault(item.InstanceId, "Unbekannt"))).ToList();
     }
 
     public static BackupObjectDetail? Get(Biz biz, long id)
     {
         biz.RequireEditor();
-        var item = biz.Store.ReadOverview().Objects.FirstOrDefault(current => current.Id == id && current.OwnerUserId == 0);
+        var data = biz.Store.ReadOverview();
+        var item = data.Objects.FirstOrDefault(current => current.Id == id && current.OwnerUserId == 0);
         if (item is null) return null;
+        item.IsEncrypted = RepositoryLogic.CanHoldRepository(item) && RepositoryRules.IsEncrypted(data, item);
         var credential = UsesCredentials(item.Kind) ? biz.Store.GetSmbCredential(id) : null;
-        return new BackupObjectDetail(item, credential?.Username, credential is not null);
+        return new BackupObjectDetail(item, credential?.Username, credential is not null, TargetEncryption.CanChange(data, item), TargetEncryption.IsLastWithKey(data, item));
     }
 
     /// <summary>The instances an object can run on.</summary>
@@ -120,7 +129,8 @@ public static class BackupObjectLogic
         var savedId = id ?? 0;
         biz.Store.Update(current =>
         {
-            var item = existing is null ? null : current.Objects.First(candidate => candidate.Id == existing.Id);
+            var item = existing is null ? null : current.Objects.FirstOrDefault(candidate => candidate.Id == existing.Id) ?? throw new BizException("Das Object gibt es nicht mehr.");
+            var before = item is null ? null : new BackupObject { Kind = item.Kind, Location = item.Location, InstanceId = item.InstanceId };
             if (item is null)
             {
                 item = new BackupObject { Id = biz.Store.NextId(current.Objects.Select(candidate => candidate.Id)), Status = ObjectStatus.Warning };
@@ -145,8 +155,20 @@ public static class BackupObjectLogic
             {
                 biz.Store.SetSmbCredential(current, item.Id, userName, secret, biz.UserId);
             }
+
+            TargetEncryption.Apply(biz, current, before, item, input.IsEncrypted);
         });
         return savedId;
+    }
+
+    /// <summary>
+    /// Saves, and looks whether the folder of a target that gets a new key already holds a repository, as it does after MatBu was set up again: then its page asks for the old
+    /// key right away. The problem: what lies there is readable, so this target cannot be encrypted.
+    /// </summary>
+    public static async Task<(long Id, string? Problem)> SaveAsync(Biz biz, long? id, BackupObjectInput input, CancellationToken cancellationToken)
+    {
+        var savedId = Save(biz, id, input);
+        return (savedId, await RepositoryLogic.CompareNewKeyAsync(biz, savedId, cancellationToken));
     }
 
     /// <summary>Deletes an object and its credential; an object a job still uses stays (the job would point at nothing).</summary>
@@ -164,8 +186,10 @@ public static class BackupObjectLogic
         if (macs > 0) throw new BizException($"Hierher sichern Macs mit Time Machine ({macs} Zugang/Zugänge). Bitte zuerst die Zugänge löschen.");
         biz.Store.Update(current =>
         {
-            current.Objects.RemoveAll(item => item.Id == id);
-            // What lies at the target stays; a new object for the same place can take it over.
+            if (current.Objects.FirstOrDefault(item => item.Id == id) is not { } deleted) return;
+            // What lies at the target stays; another object for the same place goes on with it, a new one can take it over.
+            TargetEncryption.Release(current, deleted);
+            current.Objects.Remove(deleted);
             current.Repositories.RemoveAll(item => item.ObjectId == id);
             current.SmbCredentials.RemoveAll(credential => credential.ObjectId == id);
         });

@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace MatBu.Services.Repository;
@@ -6,7 +7,7 @@ namespace MatBu.Services.Repository;
 /// The first name of every file that has more than one, by device and inode. In a temporary database, because a folder full of rsnapshot versions has tens of
 /// millions of links; without such files nothing is created at all.
 /// </summary>
-internal sealed class HardLinkTable(string folder) : IDisposable
+internal sealed class HardLinkTable(string folder, LocalSeal? seal = null) : IDisposable
 {
     private readonly string _path = Path.Combine(folder, "links.db");
     private SqliteConnection? _connection;
@@ -17,14 +18,14 @@ internal sealed class HardLinkTable(string folder) : IDisposable
     {
         if (_find is null) return null;
         Set(_find, device, inode);
-        return _find.ExecuteScalar() as string;
+        return _find.ExecuteScalar() is not string path ? null : seal is null ? path : Encoding.UTF8.GetString(seal.Open(Convert.FromBase64String(path), "link"));
     }
 
     public void Add(long device, ulong inode, string path)
     {
         if (_add is null) Open();
         Set(_add!, device, inode);
-        _add!.Parameters[2].Value = path;
+        _add!.Parameters[2].Value = seal is null ? path : Convert.ToBase64String(seal.Seal(Encoding.UTF8.GetBytes(path), "link"));
         _add.ExecuteNonQuery();
     }
 
