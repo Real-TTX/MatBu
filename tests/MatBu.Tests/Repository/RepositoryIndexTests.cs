@@ -293,13 +293,16 @@ public sealed class RepositoryIndexTests
             fixture.Clock.Advance(TimeSpan.FromMinutes(1));
             // The NAS restarts while the next pack is written, and the pack it had confirmed was only in its memory.
             var lost = Assert.Single(fixture.PackFiles());
+            var gate = new Lock();
             storage.BeforeWrite = path =>
             {
-                if (File.Exists(lost))
-                {
-                    storage.TransientFailures = 1;
-                    File.Move(lost, Path.Combine(fixture.Folder, "incoming", "lost.partial"));
-                }
+                // The pack with the content and the one with the folders are written at the same time.
+                lock (gate)
+                    if (File.Exists(lost))
+                    {
+                        storage.TransientFailures = 1;
+                        File.Move(lost, Path.Combine(fixture.Folder, "incoming", "lost.partial"));
+                    }
                 return Task.CompletedTask;
             };
             var files = new Dictionary<string, byte[]> { ["a"] = RepositoryFixture.Random(500_000, 1), ["b"] = RepositoryFixture.Random(500_000, 2) };
