@@ -136,7 +136,7 @@ public sealed partial class LineLimitTransferTests : IAsyncLifetime
     /// <summary>Also behind a proxy that takes a whole request before it passes it on: the Secondary then hears nothing until the answer.</summary>
     [Theory]
     [InlineData(DirectLine, 20, 16, true), InlineData(ProxiedLine, 10, 8, true)]
-    [InlineData(DirectLine, 20, 16, false), InlineData(ProxiedLine, 20, 16, false)]
+    [InlineData(DirectLine, 40, 16, false), InlineData(ProxiedLine, 40, 16, false)]
     public async Task A_large_request_gets_through_at_1_Mbit_without_being_repeated(string kind, int faster, int size, bool isOld)
     {
         var options = Faster(faster);
@@ -186,11 +186,10 @@ public sealed partial class LineLimitTransferTests : IAsyncLifetime
     /// block faster. A new one is through at once, except when long requests are cut off: then it sends the block faster itself.
     /// </summary>
     [Theory]
-    [InlineData(DirectLine, true), InlineData(ProxiedLine, true)]
-    [InlineData(DirectLine, false), InlineData(ProxiedLine, false), InlineData(ImpatientLine, false)]
-    public async Task A_block_of_16_MiB_of_the_older_transfers_gets_through_at_1_Mbit(string kind, bool isOld)
+    [InlineData(DirectLine, 20, true), InlineData(ProxiedLine, 20, true)]
+    [InlineData(DirectLine, 40, false), InlineData(ProxiedLine, 40, false), InlineData(ImpatientLine, 20, false)]
+    public async Task A_block_of_16_MiB_of_the_older_transfers_gets_through_at_1_Mbit(string kind, int faster, bool isOld)
     {
-        const int faster = 20;
         var line = new SiteLine(kind, isOld) { CutOffAfter = TimeSpan.FromMinutes(1) / faster };
         using var rig = new SecondaryRig(BackupMethod.ReverseIncremental, targetInstance: 1, network: line);
         rig.Task.ChunkSizeMiB = 16;
