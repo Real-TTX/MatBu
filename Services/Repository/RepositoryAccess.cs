@@ -21,7 +21,8 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
     public RepositoryTarget Describe(BackupObject target, bool isForWriting)
     {
         var place = PlaceOf(target);
-        if (store.Query(data => RepositoryRules.FindKey(data, target)) is not { } stored) return place;
+        // While the key is missing the repository itself says so, or that it is gone and another one may begin.
+        if (store.Query(data => RepositoryRules.FindKey(data, target)) is not { HasKey: true } stored) return place;
         if (isForWriting && stored.ConfirmedDate is null) throw new RepositoryException(ExplainUnconfirmed(store.Query(data => data.Objects.FirstOrDefault(item => item.Id == stored.ObjectId)) ?? target));
         var key = store.UnprotectTargetKey(stored)
             ?? throw new RepositoryKeyException($"Der Schlüssel des Ziels „{target.Name}“ ist nicht mehr lesbar. Bitte auf der Seite seines Repositorys den Wiederherstellungsschlüssel eingeben.", stored.KeyId);
@@ -30,6 +31,17 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
 
     public static string ExplainUnconfirmed(BackupObject target) =>
         $"Das Ziel „{target.Name}“ ist verschlüsselt. Bitte zuerst auf der Seite seines Repositorys den Wiederherstellungsschlüssel aufbewahren und das bestätigen.";
+
+    /// <summary>
+    /// The key for the lists of files a computer keeps while it backs up to this target or restores from it. A computer with an encrypted target keeps nothing readably, also
+    /// about a job that goes elsewhere: its files may lie in the encrypted one as well. Null when no encrypted target has to do with it.
+    /// </summary>
+    public string? StateKeyFor(long instanceId, BackupObject target)
+    {
+        var stored = store.Query(data => RepositoryRules.FindKey(data, target) is { HasKey: true } own ? own
+            : data.TargetKeys.Where(item => item.HasKey && data.Objects.Any(place => place.Id == item.ObjectId && place.InstanceId == instanceId)).MinBy(item => item.Id));
+        return stored is null ? null : store.UnprotectTargetKey(stored)?.ForState().ToRecoveryText();
+    }
 
     private RepositoryTarget PlaceOf(BackupObject target)
     {
@@ -63,11 +75,14 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
     public async Task<IRepositorySession> OpenOrCreateAsync(BackupObject target, CancellationToken cancellationToken) =>
         await OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage }, new RepositoryOpenOrder { Target = Describe(target, isForWriting: true), Mode = RepositoryOpenMode.CreateIfNew }, cancellationToken);
 
-    /// <summary>This MatBu works on the repository from now on, whoever did before.</summary>
+    /// <summary>
+    /// This MatBu works on the repository from now on, whoever did before. Nothing new is made, so a key nobody has confirmed yet is no obstacle: it does not fit, and the page
+    /// asks for the right one.
+    /// </summary>
     public async Task TakeOverAsync(BackupObject target, CancellationToken cancellationToken)
     {
         await using var session = await OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage },
-            new RepositoryOpenOrder { Target = Describe(target, isForWriting: true), Mode = RepositoryOpenMode.TakeOver }, cancellationToken);
+            new RepositoryOpenOrder { Target = Describe(target, isForWriting: false), Mode = RepositoryOpenMode.TakeOver }, cancellationToken);
     }
 
     /// <summary>After somebody deleted the folder on purpose: the next backup may start a new repository. One that is there after all stays known.</summary>
@@ -78,7 +93,8 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
             await using var session = await OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage },
                 new RepositoryOpenOrder { Target = Describe(target, isForWriting: false), Mode = RepositoryOpenMode.Existing, Forget = true }, cancellationToken);
         }
-        catch (RepositoryNotFoundException) { }
+        // With the repository its key is gone as well.
+        catch (RepositoryNotFoundException) { RememberWantedKey(target, ""); }
     }
 
     private async Task<IRepositorySession> OpenAsync(BackupObject target, SessionRequest request, RepositoryOpenOrder order, CancellationToken cancellationToken)
@@ -88,13 +104,22 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
         try
         {
             var session = await OpenAsync(instance, request, order, cancellationToken);
-            RememberWantedKey(target.Id, "");
-            return session;
+            try
+            {
+                if (order.Mode == RepositoryOpenMode.CreateIfNew) RememberRepository(target, session.Info.RepositoryId, order.Target.ReadKey()?.Id ?? "");
+                RememberWantedKey(target, "");
+                return session;
+            }
+            catch
+            {
+                await session.DisposeAsync();
+                throw;
+            }
         }
         catch (RepositoryKeyException ex) when (ex.KeyId.Length > 0)
         {
             // From now on the page of the repository asks for it.
-            RememberWantedKey(target.Id, ex.KeyId);
+            RememberWantedKey(target, ex.KeyId);
             throw;
         }
     }
@@ -107,19 +132,37 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
         return await relay.OpenAsync(instance.Id, request, System.Text.Encoding.UTF8.GetString(RepositoryJson.ToBytes(order)), cancellationToken);
     }
 
-    private void RememberWantedKey(long objectId, string keyId)
+    /// <summary>
+    /// Before the first block is written: from now on something lies there, and nobody chooses any more whether the target is encrypted (TargetEncryption). Whoever did so
+    /// while the repository was being opened comes first.
+    /// </summary>
+    private void RememberRepository(BackupObject target, string repositoryId, string keyId)
     {
-        var known = store.FindTargetKey(objectId);
+        if (repositoryId.Length == 0 || store.Query(data => data.Repositories.Any(item => item.ObjectId == target.Id && item.RepositoryId.Length > 0) || data.Objects.All(item => item.Id != target.Id))) return;
+        store.Update(data =>
+        {
+            if ((RepositoryRules.FindKey(data, target) is { HasKey: true } key ? key.KeyId : "") != keyId)
+                throw new RepositoryException($"Ob das Ziel „{target.Name}“ verschlüsselt ist, hat sich gerade geändert. Bitte noch einmal starten.");
+            var now = DateTimeOffset.UtcNow;
+            var record = data.Repositories.FirstOrDefault(item => item.ObjectId == target.Id);
+            if (record is null) data.Repositories.Add(record = new RepositoryRecord { Id = store.NextId(data.Repositories.Select(item => item.Id)), ObjectId = target.Id, CreateDate = now });
+            (record.RepositoryId, record.UpdateDate) = (repositoryId, now);
+        });
+    }
+
+    private void RememberWantedKey(BackupObject target, string keyId)
+    {
+        var known = store.Query(data => RepositoryRules.FindKey(data, target));
         // Somebody has only tried another one.
-        if (known is { IsEncrypted: true } && known.KeyId == keyId && store.UnprotectTargetKey(known) is not null) keyId = "";
+        if (known is { HasKey: true } && known.KeyId == keyId && store.UnprotectTargetKey(known) is not null) keyId = "";
         if ((known?.WantedKeyId ?? "") == keyId) return;
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            var stored = data.TargetKeys.FirstOrDefault(item => item.ObjectId == objectId);
-            if (stored is null) data.TargetKeys.Add(stored = new TargetKey { Id = store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = objectId, CreateDate = now });
+            var stored = RepositoryRules.FindKey(data, target);
+            if (stored is null) data.TargetKeys.Add(stored = new TargetKey { Id = store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = target.Id, CreateDate = now });
             (stored.WantedKeyId, stored.UpdateDate) = (keyId, now);
-            if (keyId.Length == 0 && !stored.IsEncrypted) data.TargetKeys.Remove(stored);
+            if (keyId.Length == 0 && !stored.HasKey) data.TargetKeys.Remove(stored);
         });
     }
 

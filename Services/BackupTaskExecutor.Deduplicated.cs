@@ -48,7 +48,8 @@ public sealed partial class BackupTaskExecutor
             SourceName = source.Name,
             Group = RepositoryRules.GroupOf(task),
             RunId = transferId,
-            Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast }
+            Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast },
+            StateKey = repositories.StateKeyFor(sourceInstance.Id, target)
         };
         // The figures of this attempt; those of a Secondary only ever grow.
         store.UpdateJob(job.Id, current => (current.BytesRead, current.BytesTransferred, current.BytesWritten, current.StoredBytes, current.WarningCount) = (0, 0, 0, 0, 0));

@@ -666,8 +666,6 @@ public sealed class PersistentStore
         catch (CryptographicException) { return ""; }
     }
 
-    public TargetKey? FindTargetKey(long objectId) => WithDatabase(db => db.TargetKeys.AsNoTracking().FirstOrDefault(item => item.ObjectId == objectId));
-
     /// <summary>Gives a target its key. <paramref name="isConfirmed"/>: whoever typed it in has it.</summary>
     public void SetTargetKey(AppData data, long objectId, RepositoryKey key, bool isConfirmed, long userId)
     {
@@ -682,7 +680,7 @@ public sealed class PersistentStore
     /// <summary>Null when MatBu has none, or when the keys of this MatBu are not the ones it was written with (a database that was moved without them).</summary>
     public RepositoryKey? UnprotectTargetKey(TargetKey stored)
     {
-        if (!stored.IsEncrypted) return null;
+        if (!stored.HasKey) return null;
         try { return RepositoryKey.Parse(_repositoryKeyProtector.Unprotect(stored.ProtectedKey)); }
         catch (Exception ex) when (ex is CryptographicException or FormatException) { return null; }
     }

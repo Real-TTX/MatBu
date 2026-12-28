@@ -70,6 +70,7 @@ public sealed class TimeMachineAccessWorker(
             var fingerprint = (settings with { Shares = [.. settings.Shares.Select(item => item with { HasFolder = false })] }).Fingerprint();
             var isKnown = _applied.TryGetValue(instance.Id, out var applied) && applied.Fingerprint == fingerprint;
             ShowUnreadable(instance);
+            ShowEncrypted(instance);
             if (instance.Role == InstanceRole.Primary)
             {
                 if (isKnown) return;
@@ -117,6 +118,14 @@ public sealed class TimeMachineAccessWorker(
         var names = store.Query(data => data.TimeMachineAccesses.Where(item => item.Enabled && data.Objects.Any(target => target.Id == item.ObjectId && target.InstanceId == instance.Id)).ToList())
             .Where(item => store.UnprotectTimeMachineHash(item.ProtectedHash) is null).Select(item => item.Name).ToHashSet();
         if (names.Count > 0) Show(instance, "Das Passwort ist nicht mehr lesbar. Bitte ein neues Passwort erzeugen.", names);
+    }
+
+    /// <summary>An encrypted repository lies in their folder now: the server leaves these accesses out, and a Mac that stops backing up must not look ready.</summary>
+    private void ShowEncrypted(MatBuInstance instance)
+    {
+        var names = store.Query(data => data.TimeMachineAccesses.Where(item => item.Enabled).ToList()
+            .Where(item => data.Objects.FirstOrDefault(target => target.Id == item.ObjectId && target.InstanceId == instance.Id) is { } target && RepositoryRules.IsEncrypted(data, target)).Select(item => item.Name).ToHashSet());
+        if (names.Count > 0) Show(instance, Logic.TimeMachineLogic.NotEncrypted, names);
     }
 
     /// <summary>For the page of the target: why the accesses there cannot be used at the moment.</summary>

@@ -97,6 +97,63 @@ public sealed class EncryptedTargetTests
         Secrets.AssertNone([rig.PrimaryData], Secrets.FormsOf(key));
     }
 
+    /// <summary>
+    /// A computer that only shows a version, writes it back or reads the source keeps lists of files as well. When it has an encrypted target, they may name what lies there,
+    /// also for a job that goes elsewhere.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reading_and_restoring_leave_no_names_behind_where_an_encrypted_target_is(bool isRepositoryEncrypted)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: 2, targetInstance: 1);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        if (isRepositoryEncrypted) Encrypt(rig.Store);
+        else
+            rig.Store.Update(data =>
+            {
+                data.Objects.Add(new BackupObject { Id = 3, InstanceId = 2, Name = "Zweitkopie", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = rig.TargetFolder + "-verschlüsselt" });
+                rig.Store.SetTargetKey(data, 3, RepositoryKey.Create(), isConfirmed: true, 0);
+            });
+        var version = await rig.RunSuccessfullyAsync();
+        var restores = rig.OnPrimary<RepositoryRestoreService>();
+        Assert.Contains(await restores.BrowseAsync(version, Folder, default), entry => entry.Name == Name);
+        var folder = Directory.CreateDirectory(rig.TargetFolder + "-zurück").FullName;
+        var job = await EndOfAsync(rig.Store, restores.Start(version, new BackupObject { Id = 50, InstanceId = 2, Name = "Rücksicherung", Kind = ObjectKind.LocalFolder, Location = folder }, [], "alles", 0));
+        Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+        BackupRig.AssertSame(BackupRig.ReadFolder(rig.Source), BackupRig.ReadFolder(Path.Combine(folder, "alles")));
+
+        var kept = Path.Combine(rig.SecondaryData, "source-state");
+        Assert.NotEmpty(Directory.GetDirectories(kept, "restore-metadata*"));
+        Assert.True(Directory.GetDirectories(kept).Length > 1);
+        Secrets.AssertNone([rig.SecondaryData, rig.SecondaryLog], Names);
+        // The Primary has only the encrypted repository, and what it kept while it showed the version.
+        if (isRepositoryEncrypted) Secrets.AssertNone([Path.Combine(rig.PrimaryData, "source-state")], Names);
+    }
+
+    /// <summary>What was kept while nothing here was encrypted is not needed any more.</summary>
+    [Fact]
+    public async Task Lists_of_files_from_before_the_first_encrypted_target_are_thrown_away()
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        Fill(rig.Source);
+        var version = await rig.RunSuccessfullyAsync();
+        Assert.NotEmpty(await rig.Get<RepositoryRestoreService>().BrowseAsync(version, Folder, default));
+        var state = Path.Combine(rig.DataPath, "source-state");
+        Assert.True(Directory.Exists(Path.Combine(state, "restore-metadata")));
+
+        rig.Store.Update(data =>
+        {
+            data.Objects.Add(new BackupObject { Id = 3, InstanceId = 1, Name = "Verschlüsselt", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = rig.Target.Location + "-verschlüsselt" });
+            rig.Store.SetTargetKey(data, 3, RepositoryKey.Create(), isConfirmed: true, 0);
+        });
+        await rig.RunSuccessfullyAsync();
+        Assert.NotEmpty(await rig.Get<RepositoryRestoreService>().BrowseAsync(version, Folder, default));
+        Secrets.AssertNone([state], Names);
+    }
+
     [Fact]
     public async Task Neither_does_a_Secondary_that_receives_from_Proxmox_and_after_a_restart_it_waits_for_the_key()
     {
@@ -256,6 +313,42 @@ public sealed class EncryptedTargetTests
         Assert.Equal("Fehler", job.State);
         Assert.Contains("verschlüsselt", job.Error);
         Assert.Empty(FilesOf(rig.Target.Location));
+
+        // The same while the key of the repository there is missing: it is an encrypted target all the same.
+        rig.Store.Update(data =>
+        {
+            data.TargetKeys.Clear();
+            data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 2, WantedKeyId = RepositoryKey.Create().Id });
+        });
+        job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Contains("verschlüsselt", job.Error);
+        Assert.Empty(FilesOf(rig.Target.Location));
+    }
+
+    /// <summary>Two objects for the same folder; the one that made the repository and had its key is deleted.</summary>
+    [Fact]
+    public async Task The_job_of_another_object_goes_on_when_the_one_with_the_key_is_deleted()
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        Fill(rig.Source);
+        var key = Encrypt(rig.Store);
+        await rig.RunSuccessfullyAsync();
+        var admin = new Biz(rig.Store, new AppUser { Id = 1, UserName = "wer", Role = UserRole.Admin }, rig.Get<IServiceProvider>());
+        var other = BackupObjectLogic.Save(admin, null, new BackupObjectInput("Dasselbe", ObjectKind.LocalFolder, ObjectDirection.Target, rig.Target.Location, "", 1, null, null));
+        rig.Store.Update(data => data.Tasks.Single().TargetId = other);
+        rig.Task.TargetId = other;
+        BackupObjectLogic.Delete(admin, 2);
+
+        await rig.RunSuccessfullyAsync();
+        Assert.Equal(key.Id, rig.Store.Query(data => data.TargetKeys.Single()).KeyId);
+        Secrets.AssertNone([rig.Target.Location], Names);
+        rig.Task.Method = BackupMethod.Full;
+        rig.Store.Update(data => data.Tasks.Single().Method = BackupMethod.Full);
+        var job = await rig.RunAsync();
+        Assert.Contains("verschlüsselt", job.Error);
+        Secrets.AssertNone([rig.Target.Location], Names);
     }
 
     [Fact]
@@ -268,6 +361,12 @@ public sealed class EncryptedTargetTests
         var version = await rig.RunSuccessfullyAsync();
         var before = Secrets.StateOf(rig.Target.Location);
         var target = rig.Store.Query(data => data.Objects.First(item => item.Id == 2));
+        Assert.Contains("verschlüsselt", Assert.ThrowsAny<Exception>(() => rig.Get<RepositoryRestoreService>().Start(version, target, [], "zurück", 0)).Message);
+        rig.Store.Update(data =>
+        {
+            data.TargetKeys.Clear();
+            data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 2, WantedKeyId = RepositoryKey.Create().Id });
+        });
         Assert.Contains("verschlüsselt", Assert.ThrowsAny<Exception>(() => rig.Get<RepositoryRestoreService>().Start(version, target, [], "zurück", 0)).Message);
         Assert.Equal(before, Secrets.StateOf(rig.Target.Location));
     }

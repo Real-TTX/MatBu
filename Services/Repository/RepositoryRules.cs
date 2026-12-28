@@ -17,16 +17,22 @@ public static class RepositoryRules
     public const string OnlyThroughRepository = "Dieses Ziel ist verschlüsselt und nimmt nur die Methode „Deduplizierend“.";
     public const string NoRestoreIntoEncrypted = "Dieses Ziel ist verschlüsselt. Bitte in ein anderes Ziel wiederherstellen.";
 
-    /// <summary>Only a repository may be written there, everything else would be readable.</summary>
+    /// <summary>Only a repository may be written there, everything else would be readable. Also while the key of the repository that lies there is missing.</summary>
     public static bool IsEncrypted(AppData data, BackupObject target) => FindKey(data, target) is not null;
 
-    /// <summary>The key of a target: its own, or that of another object that names the same place. Otherwise the second one would write readable data there.</summary>
+    /// <summary>
+    /// What MatBu knows of the key of a target; null when it is not encrypted. The key belongs to the place: an object without one of its own uses that of another object for
+    /// the same folder, or it would write readable data there. One without <see cref="TargetKey.HasKey"/> says that the key is still missing.
+    /// </summary>
     public static TargetKey? FindKey(AppData data, BackupObject target)
     {
-        var keys = data.TargetKeys.Where(item => item.IsEncrypted).ToDictionary(item => item.ObjectId);
-        if (keys.Count == 0) return null;
-        return keys.GetValueOrDefault(target.Id) ?? data.Objects.Where(item => keys.ContainsKey(item.Id) && IsSamePlace(item, target)).Select(item => keys[item.Id]).FirstOrDefault();
+        if (data.TargetKeys.Count == 0) return null;
+        var ids = ObjectsAt(data, target).Select(item => item.Id).Append(target.Id).ToHashSet();
+        return data.TargetKeys.Where(item => ids.Contains(item.ObjectId)).OrderByDescending(item => item.HasKey).ThenByDescending(item => item.ObjectId == target.Id).ThenBy(item => item.Id).FirstOrDefault();
     }
+
+    /// <summary>All objects that name this place, the given one included.</summary>
+    public static IEnumerable<BackupObject> ObjectsAt(AppData data, BackupObject place) => data.Objects.Where(item => IsSamePlace(item, place));
 
     public static bool IsSamePlace(BackupObject one, BackupObject other)
     {

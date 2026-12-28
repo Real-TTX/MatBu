@@ -17,16 +17,16 @@ public static class ObjectApi
             return Results.Ok(Complete(detail));
         });
 
-        app.MapPost("/api/objects", (ObjectUpsertRequest request, Biz biz) =>
+        app.MapPost("/api/objects", async (ObjectUpsertRequest request, Biz biz, CancellationToken cancellationToken) =>
         {
-            var id = BackupObjectLogic.Save(biz, null, request.ToInput());
+            var (id, _) = await BackupObjectLogic.SaveAsync(biz, null, request.ToInput(), cancellationToken);
             return Results.Created($"/api/objects/{id}", Complete(BackupObjectLogic.Get(biz, id)!));
         });
 
-        app.MapPut("/api/objects/{id:long}", (long id, ObjectUpsertRequest request, Biz biz) =>
+        app.MapPut("/api/objects/{id:long}", async (long id, ObjectUpsertRequest request, Biz biz, CancellationToken cancellationToken) =>
         {
             if (BackupObjectLogic.Get(biz, id) is null) return Results.NotFound();
-            BackupObjectLogic.Save(biz, id, request.ToInput());
+            await BackupObjectLogic.SaveAsync(biz, id, request.ToInput(), cancellationToken);
             return Results.Ok(Complete(BackupObjectLogic.Get(biz, id)!));
         });
 

@@ -86,21 +86,21 @@ public sealed class SmbCredential : AuditedEntity
 }
 
 /// <summary>
-/// The key of an encrypted target (an object with a row like this). Until <see cref="ConfirmedDate"/> nothing is written there: whoever loses the server without having
-/// kept the recovery key loses the backups as well.
+/// The key of an encrypted target. It belongs to the place, not to the object: another object for the same folder uses it as well (RepositoryRules.FindKey). Until
+/// <see cref="ConfirmedDate"/> nothing is written there: whoever loses the server without having kept the recovery key loses the backups as well.
 /// </summary>
 public sealed class TargetKey : AuditedEntity
 {
     public long ObjectId { get; set; }
     /// <summary>Which key it is, as "repository.json" names it.</summary>
     public string KeyId { get; set; } = "";
-    /// <summary>The recovery key, protected like the password of a target. Empty: the target is not encrypted, but an encrypted repository was found there.</summary>
+    /// <summary>The recovery key, protected like the password of a target. Empty: an encrypted repository was found there, and its key is still missing.</summary>
     public string ProtectedKey { get; set; } = "";
     /// <summary>When somebody said that the recovery key is kept safely.</summary>
     public DateTimeOffset? ConfirmedDate { get; set; }
     /// <summary>The key the repository there asks for and MatBu does not have; empty when everything fits.</summary>
     public string WantedKeyId { get; set; } = "";
-    [NotMapped] public bool IsEncrypted => ProtectedKey.Length > 0;
+    [NotMapped] public bool HasKey => ProtectedKey.Length > 0;
 }
 
 public sealed class TransferJob : AuditedEntity

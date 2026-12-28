@@ -90,7 +90,9 @@ public class TarSourceTests
         foreach (var (path, content) in new[] { ("b/deep/x", "x"), ("z.txt", "z"), ("b/1", "b1"), ("empty", ""), ("a/ü", "ü") })
             Assert.Equal(content, await TextAsync(source, entries.Single(entry => entry.Entry.Path == path).Entry));
         Assert.Equal((MemorySource.Time, 0x1A4), (entries[4].Entry.Modified, entries[4].Entry.Mode));
-        Assert.Equal(!canSeek, System.IO.File.Exists(Path.Combine(fixture.Work, "tar", "content.bin")));
+        Assert.Equal(canSeek ? 0 : 9, source.CopiedBytes);
+        // The names and contents of the files are nowhere to be found, also when MatBu is killed now. Only Windows cannot do that.
+        if (!OperatingSystem.IsWindows()) Assert.Empty(Directory.GetFiles(fixture.Work, "*", SearchOption.AllDirectories));
         await source.DisposeAsync();
         Assert.Empty(Directory.GetFileSystemEntries(fixture.Work));
     }
@@ -105,7 +107,7 @@ public class TarSourceTests
         // The folders above a selected path belong to it, also when the archive has no entry for them.
         Assert.Equal(["a", "c", "missing", "a/link", "a/sub", "a/two", "a/sub/x", "c/d", "c/d/e"], entries.Select(entry => entry.Entry.Path));
         Assert.Equal(["Der ausgewählte Pfad ist nicht da", "Harter Link auf eine Datei, die nicht ausgewählt ist"], entries.Where(entry => entry.Error is not null).Select(entry => entry.Error));
-        Assert.Equal(3, new FileInfo(Path.Combine(fixture.Work, "tar", "content.bin")).Length);
+        Assert.Equal(3, source.CopiedBytes);
         Assert.Equal("e", await TextAsync(source, entries[^1].Entry));
     }
 

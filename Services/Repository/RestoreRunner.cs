@@ -13,6 +13,10 @@ public sealed record RestoreOrder
     /// <summary>The repository is elsewhere: the session the Primary has opened.</summary>
     public string SessionId { get; init; } = "";
     public RepositoryTarget? Repository { get; init; }
+    /// <summary>For the lists of files this computer keeps, when an encrypted target has to do with it (<see cref="RepositoryAccess.StateKeyFor"/>); null = readable.</summary>
+    public string? StateKey { get; init; }
+
+    public override string ToString() => $"RestoreOrder {SnapshotId}";
 }
 
 /// <summary>Writes files of a version where the target is, reading from a repository that may be anywhere. Nothing is packed or cached on the way.</summary>
@@ -30,8 +34,9 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
         return await RunAsync(order, session, progress, cancellationToken);
     }
 
-    /// <summary>With the cache for lists of files that all restores of this computer share. With the key of a repository that lies here, what is kept is encrypted.</summary>
-    public RepositoryReader CreateReader(IRepositorySession session, RepositoryKey? key = null) => new(session, _caches.For(key is null ? null : new LocalSeal(key)));
+    /// <summary>With the cache for lists of files that all restores of this computer share. With a key (<see cref="RestoreOrder.StateKey"/>) what is kept is encrypted.</summary>
+    public RepositoryReader CreateReader(IRepositorySession session, string? stateKey = null) =>
+        new(session, _caches.For(string.IsNullOrEmpty(stateKey) ? null : new LocalSeal(RepositoryKey.Parse(stateKey))));
 
     public static SessionRequest SessionOf(RestoreOrder order) => new() { Purpose = SessionPurpose.Read, SnapshotId = order.SnapshotId };
 
@@ -40,7 +45,7 @@ public sealed class RestoreRunner(RepositoryHost host, VersionRestorer restorer,
         await using var watched = new WatchedSession(session, KeepAlive);
         var snapshot = await watched.GetSnapshotAsync(order.SnapshotId, cancellationToken) ?? throw new RepositoryException("Diese Version gibt es im Repository nicht mehr.");
         if (snapshot.Kind != SnapshotDocument.FilesKind) throw new RepositoryException("Eine VM oder ein Container wird in Proxmox wiederhergestellt; dort steht MatBu als Storage.");
-        var reader = CreateReader(watched, order.Repository?.ReadKey());
+        var reader = CreateReader(watched, order.StateKey);
 
         async Task<RestoreReport> WriteAsync(IRestoreTarget target)
         {

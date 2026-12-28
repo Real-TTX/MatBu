@@ -109,7 +109,8 @@ public sealed class RepositoryRestoreService(
         try
         {
             var snapshot = await session.GetSnapshotAsync(snapshotId, cancellationToken) ?? throw new InvalidOperationException("Diese Version gibt es im Repository nicht mehr.");
-            return new OpenVersion(session, snapshot, runner.CreateReader(session), prefix);
+            var here = store.Query(data => data.Instances.First(item => item.Role == InstanceRole.Primary).Id);
+            return new OpenVersion(session, snapshot, runner.CreateReader(session, repositories.StateKeyFor(here, target)), prefix);
         }
         catch
         {
@@ -159,7 +160,8 @@ public sealed class RepositoryRestoreService(
             SnapshotId = snapshotId,
             Paths = paths,
             Target = new GatewayTargetRequest(0, target.Kind, target.Location, credential?.Username, credential?.Password),
-            FolderName = folderName
+            FolderName = folderName,
+            StateKey = repositories.StateKeyFor(instance.Id, repository)
         };
         var destination = target.Kind == ObjectKind.DockerVolume ? $"{instance.Name} · {target.Location}:/{folderName}" : $"{instance.Name} · {target.Location.TrimEnd('/', '\\')}/{folderName}";
         var jobId = store.Add(id =>

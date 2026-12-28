@@ -14,6 +14,10 @@ public sealed record SnapshotOrder
     public string SessionId { get; init; } = "";
     /// <summary>The repository is at the same computer as the source: nothing but progress and result goes over the line.</summary>
     public RepositoryTarget? Target { get; init; }
+    /// <summary>For what the computer with the source keeps, when an encrypted target has to do with it (<see cref="RepositoryAccess.StateKeyFor"/>); null = readable.</summary>
+    public string? StateKey { get; init; }
+
+    public override string ToString() => $"SnapshotOrder {RunId}";
 }
 
 /// <summary>
@@ -33,7 +37,8 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
     }
 
     public Task<SnapshotRunResult> RunAsync(SnapshotOrder order, IRepositorySession session, IProgress<SnapshotProgress>? progress, CancellationToken cancellationToken) =>
-        _backup.RunAsync(() => sources.Create(order.Source, order.SourceName), order.Group, order.RunId, order.Task, session, progress, cancellationToken, order.Target?.ReadKey());
+        _backup.RunAsync(() => sources.Create(order.Source, order.SourceName), order.Group, order.RunId, order.Task, session, progress, cancellationToken,
+            order.Target?.ReadKey() ?? (order.StateKey is { Length: > 0 } key ? RepositoryKey.Parse(key) : null));
 }
 
 /// <summary>Turns the source object of a job into something <see cref="SnapshotBuilder"/> can read.</summary>

@@ -196,6 +196,24 @@ public sealed class TimeMachineHostTests : IDisposable
         Assert.True(Directory.Exists(FolderOf("lisa")));
     }
 
+    /// <summary>Another MatBu has made an encrypted repository in the folder: the server leaves the access out, so it must not look ready any more.</summary>
+    [Fact]
+    public async Task An_access_to_a_folder_that_is_encrypted_now_says_why_it_does_not_work()
+    {
+        await StartAsync();
+        TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
+        await UntilAsync(() => Access("lisa").IsReady);
+        _store.Update(data => data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 5, WantedKeyId = new string('a', 32) }));
+        Worker.Wake();
+        await UntilAsync(() => Access("lisa") is { IsReady: false, ServerMessage: TimeMachineLogic.NotEncrypted });
+        await UntilAsync(() => !_samba.IsRunning);
+
+        // Nothing encrypted lies there any more.
+        _store.Update(data => data.TargetKeys.Clear());
+        Worker.Wake();
+        await UntilAsync(() => Access("lisa") is { IsReady: true, ServerMessage: "" });
+    }
+
     [Fact]
     public async Task A_port_that_is_taken_is_named_and_another_one_helps()
     {

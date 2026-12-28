@@ -77,12 +77,32 @@ internal static class Secrets
                 }
                 looked++;
                 var name = Encoding.UTF8.GetBytes(Path.GetRelativePath(folder, file));
+                var blocks = Unpack(content);
                 foreach (var (what, form) in forms.SelectMany(item => item))
-                    if (content.AsSpan().IndexOf(form) >= 0 || name.AsSpan().IndexOf(form) >= 0) found.Add($"{file}: {what}");
+                    if (content.AsSpan().IndexOf(form) >= 0 || name.AsSpan().IndexOf(form) >= 0 || blocks.Any(block => block.Span.IndexOf(form) >= 0)) found.Add($"{file}: {what}");
             }
         }
         Assert.True(looked > 0, "There was nothing to look through.");
         return found;
+    }
+
+    /// <summary>The readable blocks in a file: they are compressed, so a name in them is not seen like this, but anybody can unpack them.</summary>
+    private static List<ReadOnlyMemory<byte>> Unpack(byte[] content)
+    {
+        var head = new byte[PackFormat.RecordHeaderLength];
+        PackFormat.WriteRecordHeader(head, new StoredChunk(default, ChunkKind.Data, ChunkEncoding.Raw, 0, default));
+        var blocks = new List<ReadOnlyMemory<byte>>();
+        for (int at = 0, next; (next = content.AsSpan(at).IndexOf(head.AsSpan(0, 4))) >= 0; at++)
+        {
+            at += next;
+            try
+            {
+                var header = PackFormat.ReadRecordHeader(content.AsSpan(at));
+                blocks.Add(ChunkCodec.Decode(new StoredChunk(header.Id, header.Kind, header.Encoding, header.RawLength, content.AsMemory(at + PackFormat.RecordHeaderLength, header.StoredLength))));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentOutOfRangeException) { }
+        }
+        return blocks;
     }
 
     /// <summary>Every file of a folder with its content and its time.</summary>
