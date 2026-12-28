@@ -49,5 +49,43 @@
         </div>
     </section>
 
+    @if (!Model.IsPrimary)
+    {
+        <section class="mat-card">
+            <div class="mat-card__head"><icon name="network" /><h2 class="mat-card__title">Bandbreite begrenzen</h2></div>
+            <div class="mat-card__body">
+                <div class="mat-form__grid">
+                    <div class="mat-field @Ui.Invalid(ViewData, "Input.LimitFromSiteMbit")">
+                        <label class="mat-label" asp-for="Input.LimitFromSiteMbit">Vom Standort hierher (Mbit/s)</label>
+                        <input class="mat-input mat-mono" asp-for="Input.LimitFromSiteMbit" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="unbegrenzt" />
+                        <span class="mat-error" asp-validation-for="Input.LimitFromSiteMbit"></span>
+                    </div>
+                    <div class="mat-field @Ui.Invalid(ViewData, "Input.LimitToSiteMbit")">
+                        <label class="mat-label" asp-for="Input.LimitToSiteMbit">Von hier zum Standort (Mbit/s)</label>
+                        <input class="mat-input mat-mono" asp-for="Input.LimitToSiteMbit" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="unbegrenzt" />
+                        <span class="mat-error" asp-validation-for="Input.LimitToSiteMbit"></span>
+                    </div>
+                    <div class="mat-field @Ui.Invalid(ViewData, "Input.LimitFrom")">
+                        <label class="mat-label" asp-for="Input.LimitFrom">Von</label>
+                        <input class="mat-input" asp-for="Input.LimitFrom" type="time" step="60" />
+                        <span class="mat-hint">Beide Uhrzeiten leer: den ganzen Tag.</span>
+                        <span class="mat-error" asp-validation-for="Input.LimitFrom"></span>
+                    </div>
+                    <div class="mat-field @Ui.Invalid(ViewData, "Input.LimitUntil")">
+                        <label class="mat-label" asp-for="Input.LimitUntil">Bis</label>
+                        <input class="mat-input" asp-for="Input.LimitUntil" type="time" step="60" />
+                        <span class="mat-error" asp-validation-for="Input.LimitUntil"></span>
+                    </div>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check">
+                            <input asp-for="Input.LimitOnWeekends" />
+                            <span class="mat-check__text"><strong>Auch am Wochenende</strong></span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </section>
+    }
+
     <partial name="_ActionBar" model="Model.Actions" />
 </form>

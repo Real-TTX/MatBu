@@ -41,7 +41,8 @@ public class EditModel : AppPageModel
         IsPrimary = Id is not null && InstanceLogic.Get(Biz, Id.Value)?.Role == InstanceRole.Primary;
         var created = Id is null;
         long savedId = 0;
-        if (!TryRun(() => savedId = InstanceLogic.Save(Biz, Id, Input.Name, Input.Endpoint, Input.Enabled))) return Page();
+        if (!TryRun(() => savedId = InstanceLogic.Save(Biz, Id, Input.Name, Input.Endpoint, Input.Enabled,
+            new LineLimitInput(Input.LimitFromSiteMbit, Input.LimitToSiteMbit, Input.LimitFrom, Input.LimitUntil, Input.LimitOnWeekends)))) return Page();
         TempData["Message"] = created ? "Secondary erstellt. Jetzt das Compose auf dem entfernten Host einspielen." : "Instanz gespeichert.";
         return created ? RedirectToPage("/Instances/Setup", new { id = savedId }) : RedirectToPage("/Instances/Index");
     }

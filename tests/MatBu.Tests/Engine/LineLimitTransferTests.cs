@@ -194,6 +194,53 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         else Assert.InRange(line.Sent, 3, 5);
     }
 
+    // ---- What the pages say --------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_page_of_the_site_saves_the_limit_and_the_run_says_it()
+    {
+        Start(null, null, isOnPort: false);
+        using var browser = await _primary!.AdminAsync();
+        var page = await browser.GetStringAsync($"/Instances/Edit?id={Site}");
+        Assert.Contains("Bandbreite begrenzen", page);
+        Assert.DoesNotContain("Bandbreite begrenzen", await browser.GetStringAsync("/Instances/Edit?id=1"));
+
+        async Task<HttpResponseMessage> PostAsync(params (string Name, string Value)[] values) => await browser.PostAsync($"/Instances/Edit?id={Site}", new FormUrlEncodedContent(
+            [new("__RequestVerificationToken", SignIn.AntiforgeryToken(page)), new("Input.Name", "Standort B"), new("Input.Endpoint", "https://backup.example.de"), new("Input.Enabled", "true"),
+                .. values.Select(item => KeyValuePair.Create("Input." + item.Name, item.Value))]));
+        MatBuInstance Saved() => _primary.Services.GetRequiredService<PersistentStore>().Read().Instances.Single(item => item.Id == Site);
+
+        foreach (var (name, value, message) in new[] { ("LimitFromSiteMbit", "0", "Bitte 1 bis 10000 Mbit/s eingeben."), ("LimitToSiteMbit", "10001", "Bitte 1 bis 10000 Mbit/s eingeben."), ("LimitFrom", "07:00", "Bitte beide Uhrzeiten eingeben") })
+        {
+            var refused = await PostAsync((name, value));
+            Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
+            Assert.Contains(message, WebUtility.HtmlDecode(await refused.Content.ReadAsStringAsync()));
+        }
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(("LimitToSiteMbit", "viel"))).StatusCode);
+        Assert.Null(Saved().LimitToSiteMbit);
+
+        // Without a check mark the browser sends only the hidden field.
+        Assert.Contains("<input name=\"Input.LimitOnWeekends\" type=\"hidden\" value=\"false\"", page);
+        Assert.Equal(HttpStatusCode.Redirect, (await PostAsync(("LimitFromSiteMbit", "20"), ("LimitToSiteMbit", ""), ("LimitFrom", "22:00"), ("LimitUntil", "06:00"), ("LimitOnWeekends", "false"))).StatusCode);
+        var site = Saved();
+        Assert.Equal((20, null, "22:00", "06:00", false), (site.LimitFromSiteMbit, site.LimitToSiteMbit, site.LimitFrom, site.LimitUntil, site.LimitOnWeekends));
+        page = await browser.GetStringAsync($"/Instances/Edit?id={Site}");
+        Assert.Contains("value=\"22:00\"", page);
+        Assert.Equal(HttpStatusCode.Redirect, (await PostAsync(("LimitFromSiteMbit", "20"), ("LimitToSiteMbit", "5"), ("LimitOnWeekends", "true"))).StatusCode);
+
+        // From the site to here; from here to the site; and a run that has ended.
+        Assert.Equal(20, await LimitOfAsync(7));
+        Assert.Equal(5, await LimitOfAsync(8));
+        Assert.Null(await LimitOfAsync(9));
+        Assert.Contains("begrenzt auf 20 Mbit/s", WebUtility.HtmlDecode(await browser.GetStringAsync("/Jobs/Details?id=7")));
+
+        async Task<int?> LimitOfAsync(long run)
+        {
+            var limit = (await browser.GetFromJsonAsync<JsonElement>($"/api/transfer-jobs/{run}")).GetProperty("limit");
+            return limit.ValueKind == JsonValueKind.Null ? null : limit.GetInt32();
+        }
+    }
+
     // ---- Helpers -------------------------------------------------------------------------------------------------------------------
 
     private string Address => _primary!.ClientOptions.BaseAddress.ToString();
