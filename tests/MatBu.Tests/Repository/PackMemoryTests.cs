@@ -9,13 +9,19 @@ public sealed class PackMemoryTests
 
     private static List<StoredChunk> Blocks(int count, int length, int seed = 1) => [.. Enumerable.Range(seed * 1000, count).Select(number => ChunkCodec.Encode(ChunkKind.Data, RepositoryFixture.Random(length, number)))];
 
-    /// <summary>The runtime takes three quarters of what a container gets.</summary>
+    /// <summary>The runtime takes half of what a container gets (MatBu.csproj).</summary>
     [Theory]
     [InlineData(64 * 1024, 128)]
-    [InlineData(512, 128)]
-    [InlineData(256, 64)]
-    [InlineData(192, 48)]
-    public void It_follows_what_the_container_gets(long container, long expected) => Assert.Equal(expected * MiB, PackMemory.LimitFor(container * MiB * 3 / 4));
+    [InlineData(1024, 128)]
+    [InlineData(512, 112)]
+    [InlineData(256, 48)]
+    [InlineData(192, 32)]
+    [InlineData(64, 16)]
+    public void It_follows_what_the_container_gets(long container, long expected)
+    {
+        Assert.Contains("\"System.GC.HeapHardLimitPercent\": 50", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MatBu.runtimeconfig.json")));
+        Assert.Equal(expected * MiB, PackMemory.LimitFor(container * MiB / 2));
+    }
 
     [Fact]
     public async Task While_a_slow_target_takes_a_pack_only_as_much_of_the_next_one_is_filled_as_there_is_memory_for()
@@ -46,15 +52,17 @@ public sealed class PackMemoryTests
                 Interlocked.Increment(ref done);
             }
         });
-        await isWriting.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        // One pack of 32 MiB is on its way; there is room for three more blocks, and with the fourth it would be too much.
-        for (var wait = 0; Volatile.Read(ref done) < 11 && wait < 500; wait++) await Task.Delay(10);
-        await Task.Delay(100);
-        Assert.Equal(11, Volatile.Read(ref done));
-        Assert.False(putting.IsCompleted);
-        Assert.InRange(memory.Used, 44L * MiB, 48L * MiB);
-
-        target.SetResult();
+        try
+        {
+            await isWriting.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // One pack of 32 MiB is on its way; there is room for three more blocks, and with the fourth it would be too much.
+            for (var wait = 0; Volatile.Read(ref done) < 11 && wait < 500; wait++) await Task.Delay(10);
+            await Task.Delay(100);
+            Assert.Equal(11, Volatile.Read(ref done));
+            Assert.False(putting.IsCompleted);
+            Assert.InRange(memory.Used, 44L * MiB, 48L * MiB);
+        }
+        finally { target.SetResult(); }
         await putting.WaitAsync(TimeSpan.FromSeconds(30));
         await session.FlushAsync(default);
         Assert.Equal(0, memory.Used);

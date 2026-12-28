@@ -129,7 +129,8 @@ internal sealed class PackMemory(long limit)
     public static PackMemory Shared { get; } = new(LimitFor(MemoryShare.Available));
     private long _used;
 
-    public static long LimitFor(long available) => MemoryShare.Of(4L * PackFormat.TargetLength, part: 3, available);
+    /// <summary>Half of what the runtime takes at most, less what a request needs beside it. Four packs are enough for any target.</summary>
+    public static long LimitFor(long available) => Math.Clamp(available / 2 - MemoryShare.Least, MemoryShare.Least, 4L * PackFormat.TargetLength);
 
     public long Used => Interlocked.Read(ref _used);
     public bool HasRoomFor(long bytes) => Used + bytes <= limit;

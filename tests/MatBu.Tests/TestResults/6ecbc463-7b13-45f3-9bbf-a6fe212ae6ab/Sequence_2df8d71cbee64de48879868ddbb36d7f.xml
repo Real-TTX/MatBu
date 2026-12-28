@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<TestSequence>
+  <Test Name="MatBu.Tests.Repository.PackMemoryTests.While_a_slow_target_takes_a_pack_only_as_much_of_the_next_one_is_filled_as_there_is_memory_for" DisplayName="MatBu.Tests.Repository.PackMemoryTests.While_a_slow_target_takes_a_pack_only_as_much_of_the_next_one_is_filled_as_there_is_memory_for" Source="C:\Users\Matthias\Desktop\Development\_mbnext-mem\tests\MatBu.Tests\bin\Debug\net10.0\MatBu.Tests.dll" Completed="False" />
+</TestSequence>
