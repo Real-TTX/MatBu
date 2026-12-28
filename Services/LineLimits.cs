@@ -21,8 +21,7 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
 
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<(long Site, LineDirection Direction), LineBucket> _lines = new();
-    /// <summary>How often in a row a site has given up a block because of the limit, and when that was the last time.</summary>
-    private readonly ConcurrentDictionary<long, (int Times, long At)> _givenUp = new();
+    private readonly ConcurrentDictionary<long, GivenUp> _givenUp = new();
     /// <summary>The bodies that are just being read, by the path of their request.</summary>
     private readonly ConcurrentDictionary<string, (LimitedStream Body, Action Abort)> _blocks = new();
     private readonly Lock _gate = new();
@@ -36,6 +35,12 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
     internal TimeSpan BlockPatience { get; set; } = TimeSpan.FromSeconds(40);
     /// <summary>A Secondary gives the whole request with a catalogue ten minutes.</summary>
     internal TimeSpan CataloguePatience { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How often in a row a site has sent a block once more because of the limit, and the one that did not get through last. Only when that comes again was it given up;
+    /// of a run that somebody has cancelled nothing comes any more, for the next one has other paths.
+    /// </summary>
+    private sealed record GivenUp(int Times, long At, string? Path);
 
     internal LineBucket Line(long instanceId, LineDirection direction) => _lines.GetOrAdd((instanceId, direction), line => new LineBucket(() => RateOf(line), _clock));
 
@@ -54,41 +59,41 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
     internal LimitedStream Send(long instanceId, Stream output, RepositoryConnectionOptions options, bool isAnswer) =>
         new(output, Line(instanceId, LineDirection.ToSite), options.StallTimeout / 4) { BeginsAtOnce = isAnswer };
 
+    /// <summary>The memory for the bodies of a site: with a limit they take long to pass, and the other sites must not wait for that.</summary>
+    internal BodyBudget MemoryFor(long instanceId, LineDirection direction, BodyBudget memory) => Line(instanceId, direction).IsLimited ? memory.Half : memory;
+
     // ---- The older transfers -------------------------------------------------------------------------------------------------------
 
-    internal LimitedStream Send(long instanceId, Stream output) => new(output, Line(instanceId, LineDirection.ToSite), LongestWait);
+    /// <param name="moved">With every piece that has left.</param>
+    internal LimitedStream Send(long instanceId, Stream output, Action moved) => new(output, Line(instanceId, LineDirection.ToSite), LongestWait) { Moved = moved };
 
     /// <summary>
-    /// A block of an archive. Its answer cannot wait, so it has to be read slowly to the end, and after a while it goes before everything else on the line. Something
-    /// in between that takes the whole block at once, or ends requests that take long, would make it fail again and again: after the second time in a row such a site
-    /// gets its blocks through in the time it has, even if that is faster than the limit.
+    /// A block of an archive. Its answer cannot wait, so it has to be read slowly to the end. Something in between that takes the whole block at once, or ends requests that
+    /// take long, would make it fail again and again: after the second time in a row such a site gets its blocks through in the time it has, even if that is faster than
+    /// the limit.
     /// </summary>
     /// <param name="path">A site sends one block after the other. If the same comes again, it has given up the first; without this the Primary would learn it only when
     /// everything that is still under way has been read.</param>
     /// <param name="isCatalogue">The list of all files, with a time limit of its own.</param>
-    internal LimitedStream ReceiveBlock(long instanceId, Stream body, long? length, string path, Action abort, bool isCatalogue = false)
+    /// <param name="moved">With every piece that has arrived.</param>
+    internal LimitedStream ReceiveBlock(long instanceId, Stream body, long? length, string path, Action abort, bool isCatalogue = false, Action? moved = null)
     {
         if (_blocks.TryGetValue(path, out var earlier) && earlier.Body.GiveUp()) earlier.Abort();
-        var isHurried = _givenUp.TryGetValue(instanceId, out var known) && known.Times >= 2 && _clock.GetElapsedTime(known.At) < RememberFor;
+        var isHurried = IsHurried(instanceId, path);
         LimitedStream? block = null;
         block = new LimitedStream(body, Line(instanceId, LineDirection.FromSite), LongestWait)
         {
-            GoesFirstAfter = LongestWait,
             AtMost = isHurried ? BlockPatience : isCatalogue ? CataloguePatience : null,
             BodyLength = length,
             Unseen = Unseen,
             AtTheEnd = BlockPatience,
+            Moved = moved,
             Ended = (isThrough, after) =>
             {
                 // Less says nothing: every site waits that long.
                 if (after <= BlockPatience) return;
-                if (isThrough)
-                {
-                    if (!isHurried) _givenUp.TryRemove(instanceId, out _);
-                    return;
-                }
-                var (times, _) = _givenUp.AddOrUpdate(instanceId, _ => (1, _clock.GetTimestamp()), (_, before) => (before.Times + 1, _clock.GetTimestamp()));
-                if (times == 2) logger.LogWarning("Instance {Instance} gave up a block again after {Seconds} seconds because of the limit of its line. Does a proxy in between take whole requests first or end long ones? For an hour its blocks may be faster than the limit", instanceId, (int)after.TotalSeconds);
+                if (!isThrough) _givenUp[instanceId] = new GivenUp(LastGivenUp(instanceId)?.Times ?? 0, _clock.GetTimestamp(), path);
+                else if (!isHurried) _givenUp.TryRemove(instanceId, out _);
             },
             Closed = () =>
             {
@@ -97,6 +102,18 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
         };
         _blocks[path] = (block, abort);
         return block;
+    }
+
+    private GivenUp? LastGivenUp(long instanceId) => _givenUp.TryGetValue(instanceId, out var known) && _clock.GetElapsedTime(known.At) < RememberFor ? known : null;
+
+    /// <summary>Whether the blocks of this site have to be faster than the limit; <paramref name="path"/> is the one that has just begun.</summary>
+    private bool IsHurried(long instanceId, string path)
+    {
+        if (LastGivenUp(instanceId) is not { } known) return false;
+        if (known.Path != path) return known.Times >= 2;
+        _givenUp[instanceId] = known = new GivenUp(known.Times + 1, _clock.GetTimestamp(), null);
+        if (known.Times == 2) logger.LogWarning("Instance {Instance} gave up a block again because of the limit of its line. Does a proxy in between take whole requests first or end long ones? For an hour its blocks may be faster than the limit", instanceId);
+        return known.Times >= 2;
     }
 
     // ---- The settings --------------------------------------------------------------------------------------------------------------

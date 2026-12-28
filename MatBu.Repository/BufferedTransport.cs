@@ -12,17 +12,35 @@ internal interface IBufferedTransport : IRepositoryTransport
 /// Memory for bodies that wait: whoever finds none left waits too, in the order of arrival. Small ones pass, so that a sign of life never waits for blocks. One
 /// that is larger than everything there is gets all of it.
 /// </summary>
-internal sealed class BodyBudget(long capacity)
+internal sealed class BodyBudget(long capacity, BodyBudget? whole = null)
 {
     private const int Free = 64 * 1024;
     private readonly Lock _gate = new();
     private readonly LinkedList<(long Bytes, TaskCompletionSource Granted)> _waiting = [];
     private long _used;
+    private BodyBudget? _half;
 
     public long Used { get { lock (_gate) return _used; } }
     public int Waiting { get { lock (_gate) return _waiting.Count; } }
+    /// <summary>
+    /// The same memory for lines that are kept slow: all of them together get no more than half of it. Their bodies stay in it for long, and without this everybody
+    /// else would have to wait for them.
+    /// </summary>
+    public BodyBudget Half => whole is not null ? this : LazyInitializer.EnsureInitialized(ref _half, () => new BodyBudget(capacity / 2, this));
 
     public async Task<IDisposable> ReserveAsync(long bytes, CancellationToken cancellationToken)
+    {
+        var own = await TakeAsync(bytes, cancellationToken);
+        if (whole is null) return own;
+        try { return new Rooms(own, await whole.ReserveAsync(bytes, cancellationToken)); }
+        catch
+        {
+            own.Dispose();
+            throw;
+        }
+    }
+
+    private async Task<IDisposable> TakeAsync(long bytes, CancellationToken cancellationToken)
     {
         if (bytes <= Free) return new Reservation(this, 0);
         bytes = Math.Min(bytes, capacity);
@@ -76,6 +94,15 @@ internal sealed class BodyBudget(long capacity)
             _used += first.Value.Bytes;
             _waiting.RemoveFirst();
             first.Value.Granted.SetResult();
+        }
+    }
+
+    private sealed record Rooms(IDisposable Own, IDisposable OfTheWhole) : IDisposable
+    {
+        public void Dispose()
+        {
+            OfTheWhole.Dispose();
+            Own.Dispose();
         }
     }
 

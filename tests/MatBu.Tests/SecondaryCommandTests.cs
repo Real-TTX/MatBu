@@ -163,6 +163,29 @@ public sealed class SecondaryCommandTests : IDisposable
         Assert.Equal("Running", commands.Get(id)!.State);
     }
 
+    /// <summary>A Secondary does not report everything it fetches, and over a slow line a list of files or a block takes minutes.</summary>
+    [Fact]
+    public void Data_on_their_way_are_as_good_as_a_report()
+    {
+        using var primary = Primary(out var store, out var commands);
+        var id = commands.Queue(2, SecondaryCommandKind.ApplyIncrementalTarget, "transfer", new { });
+        Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+
+        // What goes to another site or belongs to another run says nothing about this command.
+        commands.Moved(3, "transfer");
+        commands.Moved(2, "another");
+        Silence(store, id);
+        Assert.Equal(id, commands.LeaseNext(Token)?.Id);
+
+        for (var minute = 0; minute < 12; minute++)
+        {
+            Silence(store, id);
+            commands.Moved(2, "transfer");
+            Assert.Null(commands.LeaseNext(Token));
+        }
+        Assert.Equal("Running", commands.Get(id)!.State);
+    }
+
     [Fact]
     public void What_another_secondary_says_about_a_command_changes_nothing()
     {

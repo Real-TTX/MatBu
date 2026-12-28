@@ -109,14 +109,18 @@ public static class GatewayApi
         {
             var http = context.HttpContext;
             var services = http.RequestServices;
-            if (services.GetRequiredService<SecondaryCommandService>().FindInstance(http.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is not { } instance) return await next(context);
+            var commands = services.GetRequiredService<SecondaryCommandService>();
+            if (commands.FindInstance(http.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is not { } instance) return await next(context);
             var limits = services.GetRequiredService<LineLimits>();
+            var transferId = http.Request.RouteValues["transferId"] as string ?? "";
+            // Whatever passes shows that the command is alive, however slow it is.
+            void Moved() => commands.Moved(instance.Id, transferId);
             if (HttpMethods.IsGet(http.Request.Method))
             {
-                http.Response.Body = limits.Send(instance.Id, http.Response.Body);
+                http.Response.Body = limits.Send(instance.Id, http.Response.Body, Moved);
                 return await next(context);
             }
-            await using var body = limits.ReceiveBlock(instance.Id, http.Request.Body, http.Request.ContentLength, http.Request.Path, http.Abort, isCatalogue: HttpMethods.IsPost(http.Request.Method));
+            await using var body = limits.ReceiveBlock(instance.Id, http.Request.Body, http.Request.ContentLength, http.Request.Path, http.Abort, isCatalogue: HttpMethods.IsPost(http.Request.Method), Moved);
             http.Request.Body = body;
             return await next(context);
         });

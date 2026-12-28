@@ -12,26 +12,30 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
     private TimeSpan _waited;
     private int _hasEnded;
 
-    /// <summary>The whole body is held back no longer than this; the rest is let through at once.</summary>
+    /// <summary>
+    /// The whole body is held back no longer than this; the rest is let through at once. With a <see cref="BodyLength"/> it takes turns with everything else on the line
+    /// until it needs all of it to be through in time; from then on it goes first.
+    /// </summary>
     public TimeSpan? AtMost { get; init; }
     /// <summary>The same for its end: from the time when no more than <see cref="Unseen"/> of its <see cref="BodyLength"/> is left.</summary>
     public TimeSpan? AtTheEnd { get; init; }
     public long? BodyLength { get; init; }
     public long Unseen { get; init; }
-    /// <summary>After this time it goes before everything else on the line.</summary>
-    public TimeSpan? GoesFirstAfter { get; init; }
     public bool BeginsAtOnce { get; init; }
     /// <summary>What was let through without waiting is waited for in <see cref="SettleAsync"/>. Otherwise everything after it on this line waits longer.</summary>
     public bool SettlesLater { get; init; }
     /// <summary>Once: the body is through (true), or its sender has given it up while it was mainly waiting for the limit (false); and after what time.</summary>
     public Action<bool, TimeSpan>? Ended { get; init; }
     public Action? Closed { get; init; }
+    /// <summary>With every piece that has passed.</summary>
+    public Action? Moved { get; init; }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         try
         {
             var read = await inner.ReadAsync(line.IsLimited && buffer.Length > LineBucket.Piece ? buffer[..LineBucket.Piece] : buffer, cancellationToken);
+            if (read > 0) Moved?.Invoke();
             await PassAsync(read, cancellationToken);
             if (read == 0 && buffer.Length > 0) End(isThrough: true);
             return read;
@@ -60,6 +64,7 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
             var piece = line.IsLimited && buffer.Length > LineBucket.Piece ? buffer[..LineBucket.Piece] : buffer;
             await PassAsync(piece.Length, cancellationToken);
             await inner.WriteAsync(piece, cancellationToken);
+            Moved?.Invoke();
             buffer = buffer[piece.Length..];
         }
         while (buffer.Length > 0);
@@ -74,15 +79,22 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
         var clock = line.Clock;
         var elapsed = clock.GetElapsedTime(_started);
         var atMost = BeginsAtOnce && isFirst ? TimeSpan.Zero : longestWait;
-        if (AtMost is { } whole) atMost = Shorter(atMost, whole - elapsed);
-        if (AtTheEnd is { } end && BodyLength - _passed <= Unseen) atMost = Shorter(atMost, end - clock.GetElapsedTime(_endsSince ??= clock.GetTimestamp()));
-        var isLetThrough = await line.TakeAsync(bytes, atMost > TimeSpan.Zero ? atMost : TimeSpan.Zero, GoesFirstAfter is { } patience && elapsed > patience, cancellationToken);
+        var isUrgent = false;
+        var rest = BodyLength - _passed;
+        if (AtMost is { } whole) BeThroughIn(whole - elapsed);
+        if (AtTheEnd is { } end && rest <= Unseen) BeThroughIn(end - clock.GetElapsedTime(_endsSince ??= clock.GetTimestamp()));
+        var isLetThrough = await line.TakeAsync(bytes, atMost > TimeSpan.Zero ? atMost : TimeSpan.Zero, isUrgent, cancellationToken);
         _waited += clock.GetElapsedTime(_started) - elapsed;
         if (isLetThrough) return;
         if (SettlesLater) _owed += bytes;
         else line.Charge(bytes);
 
-        static TimeSpan Shorter(TimeSpan one, TimeSpan other) => one < other ? one : other;
+        void BeThroughIn(TimeSpan time)
+        {
+            if (time < atMost) atMost = time;
+            // What cannot be through in time even with the whole line keeps taking turns: going first would only hold up the others.
+            if (rest is { } more && line.TimeFor(more + bytes) is var needed && needed >= time && needed <= time * 1.5) isUrgent = true;
+        }
     }
 
     /// <summary>Waits until the limit allows what was let through before.</summary>

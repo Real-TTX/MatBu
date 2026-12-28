@@ -192,11 +192,11 @@ public static class TransferJobLogic
 
     private static int? LimitOf(TransferJob job, IReadOnlyList<MatBuInstance> instances, long sourceInstanceId, long targetInstanceId)
     {
+        // Proxmox sends straight to the receiver of the MatBu that has the target (ProxmoxAccessWorker), never over the line between the two.
+        if (job.Method == BackupMethod.Deduplicated && job.SourceObjectKind == nameof(ObjectKind.Proxmox)) return null;
         var now = DateTimeOffset.UtcNow.InAppZone();
         int? At(long instanceId, LineDirection direction) => instances.FirstOrDefault(item => item.Id == instanceId) is { } site ? LineLimitRules.At(site, direction, now) : null;
-        var toTarget = At(targetInstanceId, LineDirection.ToSite);
-        // Proxmox sends to the receiver itself, not over the connection of the Secondary next to it.
-        var fromSource = job.Method == BackupMethod.Deduplicated && job.SourceObjectKind == nameof(ObjectKind.Proxmox) ? null : At(sourceInstanceId, LineDirection.FromSite);
+        var (fromSource, toTarget) = (At(sourceInstanceId, LineDirection.FromSite), At(targetInstanceId, LineDirection.ToSite));
         return fromSource < toTarget ? fromSource : toTarget ?? fromSource;
     }
 

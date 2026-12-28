@@ -26,6 +26,8 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
     private const int MiB = 1024 * 1024;
     private const long Site = 2;
     private const string Token = "secondary-test-token";
+    private const long OtherSite = 3;
+    private const string OtherToken = "token-of-another-site";
     private const string ProxiedLine = "proxied", DirectLine = "direct";
 
     private readonly string _transferId = Guid.NewGuid().ToString("N");
@@ -194,6 +196,153 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         else Assert.InRange(line.Sent, 3, 4);
     }
 
+    /// <summary>A Secondary of an older version says nothing while it fetches a block or a list of files. That it takes them is a sign of life as well.</summary>
+    [Fact]
+    public async Task What_a_site_is_just_fetching_keeps_its_command_alive()
+    {
+        // Three seconds, and after one without a sign the command is given up.
+        Start(fromSite: null, toSite: 4);
+        using var client = Client();
+        var block = RepositoryFixture.Random(3 * MiB / 2, 1);
+        using var source = new HttpRequestMessage(HttpMethod.Put, $"/api/secondary/transfers/{_transferId}/source") { Content = new ByteArrayContent(block) };
+        foreach (var (name, value) in new[] { ("Offset", "0"), ("Job-Id", "0"), ("Total", "-1") }) source.Headers.Add($"X-MatBu-Transfer-{name}", value);
+        (await client.SendAsync(source)).EnsureSuccessStatusCode();
+        var commands = _primary!.Services.GetRequiredService<SecondaryCommandService>();
+        var waiting = commands.WaitForCompletionAsync(commands.LeaseNext(Token)!.Id, TimeSpan.FromSeconds(1), default);
+
+        Assert.Equal(block, await client.GetByteArrayAsync($"/api/secondary/transfers/{_transferId}/stream?offset=0&maxBytes={block.Length}"));
+
+        Assert.False(waiting.IsCompleted);
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Contains("keinen Fortschritt", error.Message);
+    }
+
+    /// <summary>The list names every file, so with many small ones it is what takes longest.</summary>
+    [Fact]
+    public async Task A_long_list_of_files_reaches_a_site_at_1_Mbit()
+    {
+        var line = new SiteLine();
+        using var rig = new SecondaryRig(BackupMethod.ReverseIncremental, sourceInstance: 1, settings: new TransferSettings { SecondaryHeartbeatSeconds = 2 }, network: line);
+        rig.OnPrimary<TransferSettingsStore>().Save(new TransferSettings { SecondaryIdleTimeoutSeconds = 5 });
+        rig.Store.UpdateInstance(Site, site => site.LimitToSiteMbit = 1);
+        for (var number = 0; number < 2000; number++) await File.WriteAllTextAsync(Path.Combine(rig.Source, $"{number}-{new string('a', 100)}.txt"), "1");
+
+        var taken = await MeasureAsync(() => rig.RunSuccessfullyAsync());
+
+        Assert.True(taken > TimeSpan.FromSeconds(6), $"{taken}: the list is too short for this test.");
+        // The page shows that something moves, although no file has arrived yet.
+        Assert.InRange(line.ReportsDuringList, 2, 10);
+    }
+
+    /// <summary>
+    /// Four requests for 4 MiB each at once are 45 seconds of a line with 3 Mbit/s. The Primary reads an answer slowly for only 15, so most of that would come as fast as the
+    /// line can, and it has to have room for each within 20.
+    /// </summary>
+    [Fact]
+    public async Task A_restore_from_a_site_keeps_to_the_limit_brings_nothing_twice_and_holds_up_no_other_site()
+    {
+        const int faster = 20, megabits = 3 * faster;
+        var options = Faster(faster);
+        Start(fromSite: megabits, toSite: null, options);
+        AddOtherSite();
+        var content = RepositoryFixture.Random(32 * MiB, 1);
+        var version = await _fixture.SaveAsync(new Dictionary<string, byte[]> { ["groß.bin"] = content });
+        var (line, other) = (new SiteLine(), new SiteLine());
+        using var stop = new CancellationTokenSource();
+        Task[] sites = [HostAsync(line, Token, stop.Token, options), HostAsync(other, OtherToken, stop.Token, options)];
+        var relay = Relay;
+
+        var restore = MeasureAsync(() => RestoreAsync(Site, content));
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        await RestoreAsync(OtherSite, content);
+        await RestoreAsync(OtherSite, content);
+        Assert.False(restore.IsCompleted, "The other site had to wait.");
+        AssertSpeed(content.Length, megabits, await restore);
+        Assert.Equal((0, 0), (line.Refused, other.Refused));
+        Assert.InRange(line.Answered, content.Length, content.Length * 1.05);
+        // One block at a time, the largest there is.
+        Assert.InRange(line.MostAnswered, 1, 4.1 * MiB);
+        Assert.Equal(0, relay.BufferedBytes);
+        await stop.CancelAsync();
+        await Task.WhenAll(sites).WaitAsync(TimeSpan.FromSeconds(20));
+
+        async Task RestoreAsync(long site, byte[] expected)
+        {
+            await using var session = await relay.OpenAsync(site, new SessionRequest { Purpose = SessionPurpose.Read }, "{}", default);
+            var reader = new RepositoryReader(session);
+            var position = 0;
+            await foreach (var entry in reader.EntriesAsync((await session.GetSnapshotAsync(version.Id, default))!.Manifest))
+                await foreach (var part in reader.ReadFileAsync(entry))
+                {
+                    Assert.True(part.Span.SequenceEqual(expected.AsSpan(position, part.Length)));
+                    position += part.Length;
+                }
+            Assert.Equal(expected.Length, position);
+        }
+    }
+
+    [Fact]
+    public async Task A_block_that_came_faster_than_the_limit_makes_only_its_reader_wait()
+    {
+        const int faster = 20;
+        var options = Faster(faster);
+        Start(fromSite: faster, toSite: null, options);
+        var (chunk, line, relay) = (Chunks(1, 4 * MiB)[0], new SiteLine(), Relay);
+        await (await OpenAsync("task/a")).PutAsync([chunk], default);
+        using var stop = new CancellationTokenSource();
+        var running = HostAsync(line, Token, stop.Token, options);
+        await using (var session = await relay.OpenAsync(Site, new SessionRequest { Purpose = SessionPurpose.Read }, "{}", default))
+        {
+            var reading = MeasureAsync(() => session.ReadAsync([chunk.Id], default));
+            while (line.Answered < 4 * MiB) await Task.Delay(10);
+            // The site is rid of it after 15 of 33 seconds. From then on it takes up no memory that the answers of other sites need.
+            await Task.Delay(50);
+            Assert.Equal((false, 0L), (reading.IsCompleted, relay.BufferedBytes));
+            AssertSpeed(4 * MiB, faster, await reading);
+        }
+        await stop.CancelAsync();
+        await running.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    /// <summary>What is on its way to or from a slow site fills the memory for it, which all sites share. The next one still gets through before anything of that is.</summary>
+    [Fact]
+    public async Task A_site_with_a_limit_takes_no_more_than_half_of_the_memory_for_blocks()
+    {
+        Start(fromSite: 10, toSite: 20);
+        AddOtherSite();
+        using var stop = new CancellationTokenSource();
+        Task[] sites = [HostAsync(new SiteLine(), Token, stop.Token), HostAsync(new SiteLine(), OtherToken, stop.Token)];
+        var chunks = Chunks(8, 4 * MiB);
+        var purpose = new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "run-1" };
+        await using (var slow = await Relay.OpenAsync(Site, purpose, "{}", default))
+        await using (var other = await Relay.OpenAsync(OtherSite, purpose with { Group = "task/b" }, "{}", default))
+        {
+            var transport = ((RemoteRepositorySession)slow).Transport;
+            await BesideAsync(new[] { 0, 4 }.Select(start => (Func<CancellationToken, Task>)(token => transport.InvokeAsync(RepositoryWire.Put, RepositoryWire.EncodeRecords(chunks, start, 4), token))), () => other.PutAsync(chunks, default));
+            await using (var here = await ConnectAsync(Register(await OpenAsync("task/c")), new SiteLine()))
+            await using (var beside = await ConnectAsync(Register(await OpenAsync("task/d"), OtherSite), new SiteLine(), token: OtherToken))
+            {
+                var primary = ((RemoteRepositorySession)here).Transport;
+                await BesideAsync(Enumerable.Range(0, 3).Select(_ => (Func<CancellationToken, Task>)(token => primary.InvokeAsync(RepositoryWire.Put, RepositoryWire.EncodeRecords(chunks, 0, 4), token))), () => beside.PutAsync(chunks, default));
+            }
+            await BesideAsync(chunks.Take(4).Select(chunk => (Func<CancellationToken, Task>)(token => slow.ReadAsync([chunk.Id], token))), () => other.ReadAsync([chunks[7].Id], default));
+        }
+        await stop.CancelAsync();
+        await Task.WhenAll(sites).WaitAsync(TimeSpan.FromSeconds(20));
+
+        // One of the slow ones takes at least three seconds. Together they would fill the memory, for no less than nine.
+        static async Task BesideAsync(IEnumerable<Func<CancellationToken, Task>> slowly, Func<Task> quickly)
+        {
+            using var enough = new CancellationTokenSource();
+            var running = slowly.Select(work => work(enough.Token)).ToList();
+            await Task.Delay(300);
+            await quickly().WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.All(running, work => Assert.False(work.IsCompleted));
+            await enough.CancelAsync();
+            foreach (var work in running) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work);
+        }
+    }
+
     // ---- What the pages say --------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -232,6 +381,8 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         Assert.Equal(20, await LimitOfAsync(7));
         Assert.Equal(5, await LimitOfAsync(8));
         Assert.Null(await LimitOfAsync(9));
+        // Proxmox sends to the receiver of the site itself.
+        Assert.Null(await LimitOfAsync(10));
         Assert.Contains("begrenzt auf 20 Mbit/s", WebUtility.HtmlDecode(await browser.GetStringAsync("/Jobs/Details?id=7")));
 
         async Task<int?> LimitOfAsync(long run)
@@ -261,17 +412,35 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
             data.TransferJobs.Add(new TransferJob { Id = 7, TransferId = _transferId, State = TransferJobLogic.Running, SourceInstanceId = Site, TargetInstanceId = 1 });
             data.TransferJobs.Add(new TransferJob { Id = 8, TransferId = "8", State = TransferJobLogic.Running, SourceInstanceId = 1, TargetInstanceId = Site });
             data.TransferJobs.Add(new TransferJob { Id = 9, TransferId = "9", State = TransferJobLogic.Completed, SourceInstanceId = Site, TargetInstanceId = 1 });
+            data.TransferJobs.Add(new TransferJob { Id = 10, TransferId = "10", State = TransferJobLogic.Running, SourceInstanceId = 1, TargetInstanceId = Site, Method = BackupMethod.Deduplicated, SourceObjectKind = nameof(ObjectKind.Proxmox) });
         });
         _primary.Services.GetRequiredService<SecondaryCommandService>().Queue(Site, SecondaryCommandKind.ExportSource, _transferId, new { });
     }
 
     private HttpClient Client() => new() { BaseAddress = new Uri(Address), DefaultRequestHeaders = { { "X-MatBu-Instance-Token", Token } } };
 
-    private Task<IRepositorySession> OpenAsync(string group) => _fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "run-1" }, default);
-    private string Register(IRepositorySession session) => _primary!.Services.GetRequiredService<RepositorySessionRegistry>().Register(session, Site);
+    private RepositoryRelay Relay => _primary!.Services.GetRequiredService<RepositoryRelay>();
 
-    private Task<IRepositorySession> ConnectAsync(string id, SiteLine line, RepositoryConnectionOptions? options = null) =>
-        PrimaryRepositoryTransport.OpenAsync(new HttpClient(line, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }, Address, Token, id, NullLogger.Instance, default, options);
+    private void AddOtherSite()
+    {
+        var store = _primary!.Services.GetRequiredService<PersistentStore>();
+        store.Update(data =>
+        {
+            data.Instances.Add(new MatBuInstance { Id = OtherSite, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true });
+            store.SetInstanceToken(data, OtherSite, OtherToken);
+        });
+    }
+
+    /// <summary>A Secondary that has the repository.</summary>
+    private Task HostAsync(SiteLine line, string token, CancellationToken cancellationToken, RepositoryConnectionOptions? options = null) =>
+        new RepositoryHostClient(new HttpClient(line) { Timeout = Timeout.InfiniteTimeSpan }, Address, token, NullLogger.Instance, options)
+            .RunAsync((_, request, token) => _fixture.Engine.OpenSessionAsync(request, token), cancellationToken);
+
+    private Task<IRepositorySession> OpenAsync(string group) => _fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "run-1" }, default);
+    private string Register(IRepositorySession session, long site = Site) => _primary!.Services.GetRequiredService<RepositorySessionRegistry>().Register(session, site);
+
+    private Task<IRepositorySession> ConnectAsync(string id, SiteLine line, RepositoryConnectionOptions? options = null, string token = Token) =>
+        PrimaryRepositoryTransport.OpenAsync(new HttpClient(line, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }, Address, token, id, NullLogger.Instance, default, options);
 
     private static RepositoryConnectionOptions Faster(int factor)
     {
@@ -279,6 +448,9 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         return usual with
         {
             AnswerWithin = usual.AnswerWithin / factor,
+            PollWait = usual.PollWait / factor,
+            AliveInterval = usual.AliveInterval / factor,
+            CallSilence = usual.CallSilence / factor,
             StallTimeout = usual.StallTimeout / factor,
             PutTime = usual.PutTime / factor,
             FirstRetryDelay = usual.FirstRetryDelay / factor,
@@ -325,10 +497,43 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         /// <summary>Also those that only ask for the answer.</summary>
         public int Requests { get; private set; }
         public int MostAtOnce { get; private set; }
+        /// <summary>The bytes of the answers from a repository at the site, and how often the Primary had no room for one.</summary>
+        public long Answered { get; private set; }
+        public int Refused { get; private set; }
+        /// <summary>The bytes of the answers that were on their way at once.</summary>
+        public long MostAnswered { get; private set; }
+        private long _answering;
+        /// <summary>What the Secondary says about a command while it fetches the list of all files.</summary>
+        public int ReportsDuringList { get; private set; }
+        private bool _isFetchingList;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            lock (_gate)
+            {
+                if (request.Method == HttpMethod.Get && path.Contains("/incremental-")) _isFetchingList = path.EndsWith("/incremental-manifest", StringComparison.Ordinal);
+                if (_isFetchingList && path.EndsWith("/progress", StringComparison.Ordinal)) ReportsDuringList++;
+            }
+            if (path.Contains("/repository/v1/calls/", StringComparison.Ordinal))
+            {
+                var bytes = request.Content?.Headers.ContentLength ?? 0;
+                lock (_gate) MostAnswered = Math.Max(MostAnswered, _answering += bytes);
+                try
+                {
+                    var answer = await base.SendAsync(request, cancellationToken);
+                    if (answer.StatusCode == HttpStatusCode.ServiceUnavailable) lock (_gate) Refused++;
+                    return answer;
+                }
+                finally
+                {
+                    lock (_gate)
+                    {
+                        Answered += bytes;
+                        _answering -= bytes;
+                    }
+                }
+            }
             if (!path.EndsWith("/put", StringComparison.Ordinal) && !path.Contains("/incremental-chunks/")) return await base.SendAsync(request, cancellationToken);
             var hasBlocks = request.Content?.Headers.ContentLength > 0;
             lock (_gate)

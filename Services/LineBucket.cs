@@ -33,6 +33,13 @@ internal sealed class LineBucket(Func<long> bytesPerSecond, TimeProvider clock)
 
     public TimeProvider Clock => clock;
     public bool IsLimited => bytesPerSecond() > 0;
+    /// <summary>How many are waiting.</summary>
+    public int Waiting { get { lock (_gate) return _waiting.Count; } }
+    /// <summary>How long so much takes when nothing else is on the line.</summary>
+    public TimeSpan TimeFor(long bytes) => bytesPerSecond() is > 0 and var rate ? TimeSpan.FromSeconds((double)bytes / rate) : TimeSpan.Zero;
+
+    /// <summary>How much passes in this time; without a limit more than anybody ever sends.</summary>
+    public long BytesIn(TimeSpan time) => bytesPerSecond() is > 0 and var rate ? (long)(rate * time.TotalSeconds) : long.MaxValue / 4;
 
     /// <summary>Waits until so much may pass. False: <paramref name="atMost"/> was over first, and nothing was let through.</summary>
     /// <param name="isUrgent">Before all others that are waiting.</param>

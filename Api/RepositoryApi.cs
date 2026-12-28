@@ -63,7 +63,7 @@ public static class RepositoryApi
                 // From here on the bytes have to move; the time the request waited for memory does not count.
                 guard.Moved();
                 return await ReceiveAsync(context, input ?? context.Request.Body, guard.Moved, token);
-            }, guard.Token, input is null ? null : input.SettleAsync);
+            }, guard.Token, input is null ? null : input.SettleAsync, isSlow: limits?.Line(key, LineDirection.FromSite).IsLimited == true);
             guard.Moved();
             switch (state)
             {
@@ -141,7 +141,7 @@ public static class RepositoryApi
         {
             relay.Touch(call, host);
             var input = limits.Receive(call.Session.InstanceId, context.Request.Body, relay.Options);
-            var room = await relay.Answers.TryReserveAsync(context.Request.ContentLength ?? RepositoryWire.MaximumBodyLength, relay.Options.AnswerWithin, guard.Token);
+            var room = await relay.AnswersFrom(call.Session.InstanceId).TryReserveAsync(context.Request.ContentLength ?? RepositoryWire.MaximumBodyLength, relay.Options.AnswerWithin, guard.Token);
             if (room is null)
             {
                 Busy(context);

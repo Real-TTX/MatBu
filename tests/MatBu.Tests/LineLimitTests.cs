@@ -2,6 +2,7 @@ using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -176,6 +177,82 @@ public sealed class LineLimitTests : IDisposable
         Assert.InRange((_clock.GetUtcNow() - started).TotalSeconds, 2.5, 3.2);
     }
 
+    /// <summary>One block after the other, as an incremental job sends them, beside a job with two puts on their way: three streams that want all they can get.</summary>
+    [Theory]
+    [InlineData(1), InlineData(5)]
+    public async Task An_older_transfer_with_large_blocks_leaves_the_repositories_beside_it_their_share(int megabits)
+    {
+        var store = Store();
+        store.UpdateInstance(2, site => site.LimitFromSiteMbit = megabits);
+        var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
+        const int length = 16 * 1024 * 1024, unseen = 4 * 1024 * 1024;
+        var ends = new List<double>();
+        using var stop = new CancellationTokenSource();
+        var puts = new[] { PutsAsync(limits, stop.Token), PutsAsync(limits, stop.Token) };
+
+        async Task SendBlocksAsync()
+        {
+            for (var number = 0; number < 2; number++)
+            {
+                await using var body = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length, $"block-{number}", () => { });
+                var buffer = new byte[Piece];
+                DateTimeOffset? end = null;
+                for (int read, passed = 0; (read = await body.ReadAsync(buffer)) > 0;)
+                    if ((passed += read) >= length - unseen) end ??= _clock.GetUtcNow();
+                ends.Add((_clock.GetUtcNow() - end!.Value).TotalSeconds);
+            }
+        }
+        var started = _clock.GetUtcNow();
+        await _clock.AdvanceUntilAsync(SendBlocksAsync(), whenAllWaitAt: (limits.Line(2, LineDirection.FromSite), 3));
+        var taken = (_clock.GetUtcNow() - started).TotalSeconds;
+        await stop.CancelAsync();
+        var saved = (await Task.WhenAll(puts)).Sum();
+
+        Assert.True(saved > 2 * length, $"{saved} bytes for the repositories beside {2 * length}");
+        // The sender hears nothing from here on and would not wait longer.
+        Assert.All(ends, seconds => Assert.InRange(seconds, 1, 40.5));
+        Assert.InRange((saved + 2 * length) / (megabits * 125_000.0) / taken, 0.95, 1.02);
+    }
+
+    [Fact]
+    public async Task A_long_list_of_files_takes_turns_until_it_needs_the_whole_line_to_be_through_in_time()
+    {
+        var store = Store();
+        store.UpdateInstance(2, site => site.LimitFromSiteMbit = 1);
+        var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
+        // Four minutes of this line, and its sender waits five.
+        const int length = 30_000_000;
+        using var stop = new CancellationTokenSource();
+        var puts = new[] { PutsAsync(limits, stop.Token), PutsAsync(limits, stop.Token) };
+        await using var body = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length, "list", () => { }, isCatalogue: true);
+        var started = _clock.GetUtcNow();
+        await _clock.AdvanceUntilAsync(body.CopyToAsync(Stream.Null), whenAllWaitAt: (limits.Line(2, LineDirection.FromSite), 3));
+        var taken = (_clock.GetUtcNow() - started).TotalSeconds;
+        await stop.CancelAsync();
+        var saved = (await Task.WhenAll(puts)).Sum();
+        Assert.InRange(taken, 285, 301);
+        // What it did not need went to the others, and all of it together kept to the limit.
+        Assert.InRange((saved + length) / 125_000.0 / taken, 0.95, 1.02);
+    }
+
+    /// <summary>Puts of a job with a repository, one after the other; how much of them was let through.</summary>
+    private static async Task<long> PutsAsync(LineLimits limits, CancellationToken cancellationToken)
+    {
+        long passed = 0;
+        try
+        {
+            while (true)
+            {
+                var content = new CountingStream(new byte[1024 * 1024]);
+                await using var body = limits.Receive(2, content, new RepositoryConnectionOptions());
+                await body.CopyToAsync(Stream.Null, cancellationToken);
+                await body.SettleAsync(cancellationToken);
+                passed += content.Length;
+            }
+        }
+        catch (OperationCanceledException) { return passed; }
+    }
+
     [Fact]
     public async Task A_site_that_gives_blocks_up_again_and_again_because_of_the_limit_gets_them_through_in_the_time_it_has()
     {
@@ -184,13 +261,15 @@ public sealed class LineLimitTests : IDisposable
         var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
         const int length = 16 * 1024 * 1024;
 
-        async Task<double> SendAsync(TimeSpan? givenUpAfter = null)
+        async Task<double> SendAsync(TimeSpan? givenUpAfter = null, string path = "block")
         {
             using var line = new CancellationTokenSource();
             var started = _clock.GetUtcNow();
-            await using var body = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length, "block", () => { });
+            await using var body = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length, path, () => { });
             var reading = body.CopyToAsync(Stream.Null, line.Token);
             await _clock.AdvanceUntilAsync(reading, () => _clock.GetUtcNow() - started > (givenUpAfter ?? TimeSpan.FromHours(1)));
+            // Whoever gives a block up finds it waiting for the limit, and not just passing a piece on.
+            while (!reading.IsCompleted && limits.Line(2, LineDirection.FromSite).Waiting == 0) await Task.Yield();
             await line.CancelAsync();
             if (givenUpAfter is null) await reading;
             else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
@@ -203,12 +282,16 @@ public sealed class LineLimitTests : IDisposable
         await SendAsync(TimeSpan.FromSeconds(60));
         await SendAsync(TimeSpan.FromSeconds(5));
         Assert.InRange(await SendAsync(), 125, 145);
+        // However often: what was cancelled does not come again, and the next run has paths of its own.
+        foreach (var run in new[] { "first", "second", "third" }) await SendAsync(TimeSpan.FromSeconds(60), run);
+        Assert.InRange(await SendAsync(path: "fourth"), 125, 145);
         // Twice in a row it is.
         await SendAsync(TimeSpan.FromSeconds(60));
         await SendAsync(TimeSpan.FromSeconds(60));
         Assert.InRange(await SendAsync(), 38, 45);
-        Assert.InRange(await SendAsync(), 38, 45);
+        Assert.InRange(await SendAsync(path: "next"), 38, 45);
         _clock.Advance(TimeSpan.FromHours(1));
+        await SendAsync(TimeSpan.FromSeconds(60), "cancelled");
         Assert.InRange(await SendAsync(), 125, 145);
     }
 
@@ -273,7 +356,7 @@ public sealed class LineLimitTests : IDisposable
         var ended = new List<bool>();
         const int length = 16 * 1024 * 1024, unseen = 4 * 1024 * 1024;
         var inner = new CountingStream(new byte[length]);
-        var input = new LimitedStream(inner, bucket, TimeSpan.FromSeconds(10)) { BodyLength = length, Unseen = unseen, AtTheEnd = TimeSpan.FromSeconds(40), GoesFirstAfter = TimeSpan.FromSeconds(10), Ended = (isThrough, _) => ended.Add(isThrough) };
+        var input = new LimitedStream(inner, bucket, TimeSpan.FromSeconds(10)) { BodyLength = length, Unseen = unseen, AtTheEnd = TimeSpan.FromSeconds(40), Ended = (isThrough, _) => ended.Add(isThrough) };
         var started = _clock.GetUtcNow();
         var reading = input.CopyToAsync(Stream.Null);
         await _clock.AdvanceUntilAsync(reading, () => inner.Position >= length - unseen);
@@ -434,14 +517,17 @@ public sealed class LineLimitTests : IDisposable
         }
 
         /// <summary>Goes on only while the task waits for this clock, so that its own work takes no time.</summary>
-        public async Task AdvanceUntilAsync(Task task, Func<bool>? isEnough = null)
+        /// <param name="whenAllWaitAt">There are so many streams on this line, and all of them have to wait.</param>
+        public async Task AdvanceUntilAsync(Task task, Func<bool>? isEnough = null, (LineBucket Line, int Streams)? whenAllWaitAt = null)
         {
             var end = Environment.TickCount64 + 20_000;
             while (!task.IsCompleted && isEnough?.Invoke() != true && Environment.TickCount64 < end)
             {
                 bool isWaiting;
                 lock (_gate) isWaiting = _timers.Any(timer => timer.Due is not null);
-                if (isWaiting) Advance(TimeSpan.FromMilliseconds(50));
+                if (whenAllWaitAt is { } all) isWaiting &= all.Line.Waiting == all.Streams;
+                // With several of them only one piece at a time, or whoever goes first would find its turn taken before it is in line again.
+                if (isWaiting) Advance(TimeSpan.FromMilliseconds(whenAllWaitAt is null ? 50 : 10));
                 else await Task.Yield();
             }
             if (isEnough is null) await task.WaitAsync(TimeSpan.FromSeconds(5));

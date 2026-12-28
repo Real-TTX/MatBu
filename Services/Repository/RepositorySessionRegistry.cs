@@ -146,8 +146,9 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
     /// Carries out an operation, or waits for the one with this id when it is known already. The work goes on when the request that asked for it ends.
     /// <paramref name="receive"/> reads the body; that happens only when there is memory for it. The operation counts as running until <paramref name="settle"/> is through as well.
     /// </summary>
+    /// <param name="isSlow">The body will take long, because its line has a limit.</param>
     public async Task<(OperationState State, RegisteredOperation? Operation, RepositoryAnswer Answer)> InvokeAsync(
-        Guid requestId, string name, bool isRepeat, long? length, Func<CancellationToken, Task<byte[]>> receive, CancellationToken cancellationToken, Func<CancellationToken, Task>? settle = null)
+        Guid requestId, string name, bool isRepeat, long? length, Func<CancellationToken, Task<byte[]>> receive, CancellationToken cancellationToken, Func<CancellationToken, Task>? settle = null, bool isSlow = false)
     {
         RegisteredOperation? operation;
         lock (_gate) operation = _operations.GetValueOrDefault(requestId);
@@ -156,7 +157,8 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
         {
             if (!IsAllowed(name)) return Refuse(new RepositoryException("Über diese Verbindung ist das im Repository nicht erlaubt."), name);
             if (isRepeat) return (OperationState.Unknown, null, default);
-            var room = await ((transport as IBufferedTransport)?.Requests ?? registry.Requests).TryReserveAsync(length ?? RepositoryWire.MaximumBodyLength, registry.Options.AnswerWithin, cancellationToken);
+            var memory = (transport as IBufferedTransport)?.Requests ?? registry.Requests;
+            var room = await (isSlow ? memory.Half : memory).TryReserveAsync(length ?? RepositoryWire.MaximumBodyLength, registry.Options.AnswerWithin, cancellationToken);
             if (room is null) return (OperationState.Busy, null, default);
             try
             {

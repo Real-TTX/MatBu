@@ -335,6 +335,35 @@ public sealed class RepositoryWireTests
         Assert.Equal((0L, 0), (budget.Used, budget.Waiting));
     }
 
+    [Fact]
+    public async Task Bodies_on_slow_lines_get_no_more_than_half_of_the_memory()
+    {
+        var budget = new BodyBudget(16 * MiB);
+        var slow = budget.Half;
+        Assert.Same(slow, budget.Half);
+        Assert.Same(slow, slow.Half);
+        var first = await slow.ReserveAsync(8 * MiB, default);
+        var second = slow.ReserveAsync(4 * MiB, default);
+        // The other half is there at once, however long the slow ones take.
+        var other = await budget.ReserveAsync(8 * MiB, default);
+        Assert.False(second.IsCompleted);
+        Assert.Equal((16L * MiB, 8L * MiB), (budget.Used, slow.Used));
+        first.Dispose();
+        (await second).Dispose();
+
+        // It counts for the whole as well, and one that gives up waiting there leaves nothing behind.
+        var more = await budget.ReserveAsync(8 * MiB, default);
+        Assert.Null(await slow.TryReserveAsync(4 * MiB, TimeSpan.FromMilliseconds(20), default));
+        Assert.Equal((16L * MiB, 0L), (budget.Used, slow.Used));
+        other.Dispose();
+        more.Dispose();
+        // Larger than its half: alone, and counted in full where there is room for all of it.
+        var huge = await slow.ReserveAsync(12 * MiB, default);
+        Assert.Equal((12L * MiB, 8L * MiB), (budget.Used, slow.Used));
+        huge.Dispose();
+        Assert.Equal((0L, 0L, 0), (budget.Used, slow.Used, budget.Waiting));
+    }
+
     /// <summary>Must never be reached by a request that is broken.</summary>
     private sealed class RefusingSession : IRepositorySession
     {

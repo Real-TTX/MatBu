@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using MatBu.Models;
 
 namespace MatBu.Services.Repository;
 
@@ -25,14 +27,17 @@ public sealed class RepositoryRelay : IAsyncDisposable, IDisposable
     /// <summary>The calls that have opened a session, for a while.</summary>
     private readonly Dictionary<string, (long Instance, string Host, long At)> _opened = [];
     private readonly ILogger<RepositoryRelay> _logger;
+    private readonly LineLimits? _limits;
+    private readonly ConcurrentDictionary<long, LimitedReads> _reads = [];
     private readonly Timer _watch;
     private bool _disposed;
 
     private sealed record Poller(long InstanceId, string HostId, TaskCompletionSource<RelayCall?> Source);
 
-    public RepositoryRelay(ILogger<RepositoryRelay> logger, RepositoryConnectionOptions? options = null)
+    public RepositoryRelay(ILogger<RepositoryRelay> logger, RepositoryConnectionOptions? options = null, LineLimits? limits = null)
     {
         _logger = logger;
+        _limits = limits;
         Options = options ?? new RepositoryConnectionOptions();
         Requests = new BodyBudget(Options.RelayRequestBytes);
         Answers = new BodyBudget(Options.RelayAnswerBytes);
@@ -44,6 +49,10 @@ public sealed class RepositoryRelay : IAsyncDisposable, IDisposable
     /// <summary>Apart from <see cref="Answers"/>: requests wait until an answer frees their room, so answers must never wait for requests.</summary>
     internal BodyBudget Requests { get; }
     internal BodyBudget Answers { get; }
+    internal BodyBudget RequestsTo(long instanceId) => _limits?.MemoryFor(instanceId, LineDirection.ToSite, Requests) ?? Requests;
+    internal BodyBudget AnswersFrom(long instanceId) => _limits?.MemoryFor(instanceId, LineDirection.FromSite, Answers) ?? Answers;
+    /// <summary>One for all sessions of a site, because they share its line.</summary>
+    internal LimitedReads? ReadsFrom(long instanceId) => _limits is null ? null : _reads.GetOrAdd(instanceId, id => new LimitedReads(_limits.Line(id, LineDirection.FromSite), Options.AnswerWithin / 5));
     /// <summary>Changes with every start: a Secondary closes what it opened for an earlier one.</summary>
     internal string StartId { get; } = RepositorySessionRegistry.NewId();
 
@@ -189,7 +198,7 @@ public sealed class RepositoryRelay : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// The first answer counts; false when nobody waits for this one. <paramref name="room"/> is given back by whoever takes the answer, after <paramref name="settle"/>.
+    /// The first answer counts; false when nobody waits for this one. Whoever takes it gives <paramref name="room"/> back and waits for <paramref name="settle"/>.
     /// </summary>
     internal bool Answer(RelayCall call, string hostId, bool isError, byte[] body, IDisposable? room, Func<CancellationToken, Task> settle)
     {
@@ -351,6 +360,29 @@ internal sealed class RelayCall(RelaySession session, string operation, ReadOnly
     public int FailedDeliveries { get; set; }
 }
 
+/// <summary>
+/// Blocks from a repository behind a line with a limit: only so many are asked for at a time as get through within a few seconds. An answer cannot be held back for long,
+/// for the Secondary has to get rid of it, and the memory for answers is shared by all sites. Whoever wants more asks again, as with every answer that brings only a part.
+/// </summary>
+internal sealed class LimitedReads(LineBucket line, TimeSpan within)
+{
+    private readonly LineLoad _load = new(isRemote: true, known: () => line.BytesIn(within));
+    private long _blockLength = FastCdc.Normal;
+
+    public async Task<byte[]> RunAsync(ReadOnlyMemory<byte> body, Func<ReadOnlyMemory<byte>, Task<byte[]>> read, CancellationToken cancellationToken)
+    {
+        if (!line.IsLimited || RepositoryWire.DecodeIds(body.Span, RepositoryWire.MaximumRead) is not { Length: > 0 } ids) return await read(body);
+        var blockLength = Interlocked.Read(ref _blockLength);
+        // Two halves: the second is on its way already when the first has arrived.
+        var count = (int)Math.Clamp(line.BytesIn(within) / 2 / blockLength, 1, ids.Length);
+        var answer = await _load.RunAsync(count * blockLength, () => read(count == ids.Length ? body : RepositoryWire.EncodeIds(ids, 0, count)), cancellationToken);
+        var length = Math.Max(answer.Length / count, 1);
+        // At once when they are larger than before, for that is what takes too long.
+        Interlocked.Exchange(ref _blockLength, length > blockLength ? length : (blockLength + length) / 2);
+        return answer;
+    }
+}
+
 /// <summary>A session behind a Secondary, as the transport of whoever uses it: the Primary itself, or another Secondary through <see cref="RepositorySessionRegistry"/>.</summary>
 internal sealed class RelaySession(RepositoryRelay relay, long instanceId) : IBufferedTransport, IPacedTransport
 {
@@ -366,16 +398,20 @@ internal sealed class RelaySession(RepositoryRelay relay, long instanceId) : IBu
     /// <summary>Why the session can no longer be used.</summary>
     public string? Lost { get; set; }
     public TimeSpan IdleTime => Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastUse));
-    public BodyBudget Requests => relay.Requests;
+    public BodyBudget Requests => relay.RequestsTo(instanceId);
     public int PreferredPutLength => _pacer.Length;
 
     public async Task<byte[]> InvokeAsync(string operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
-        using var room = await relay.Requests.ReserveAsync(body.Length, cancellationToken);
+        using var room = await Requests.ReserveAsync(body.Length, cancellationToken);
         return await InvokeReservedAsync(operation, body, cancellationToken);
     }
 
-    public async Task<byte[]> InvokeReservedAsync(string operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+    public Task<byte[]> InvokeReservedAsync(string operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken) => operation == RepositoryWire.Read && relay.ReadsFrom(instanceId) is { } reads
+        ? reads.RunAsync(body, ids => CallAsync(operation, ids, cancellationToken), cancellationToken)
+        : CallAsync(operation, body, cancellationToken);
+
+    private async Task<byte[]> CallAsync(string operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
         if (operation == RepositoryWire.Close)
         {
@@ -388,21 +424,20 @@ internal sealed class RelaySession(RepositoryRelay relay, long instanceId) : IBu
         relay.Queue(call);
         await using var registration = cancellationToken.UnsafeRegister(_ => relay.Cancel(call, cancellationToken), null);
         var (isError, answer, room, settle) = await call.Source.Task;
-        using (room)
+        // From here on it belongs to whoever asked for it, and the next one can arrive.
+        room?.Dispose();
+        // The Secondary is rid of it. If it was faster than its line may be, whoever asked for it waits here, and does not ask for the next one meanwhile.
+        await settle(cancellationToken);
+        Interlocked.Exchange(ref _lastUse, Stopwatch.GetTimestamp());
+        if (!isError)
         {
-            // The Secondary is rid of it. If it was faster than its line may be, whoever asked for it waits here, and does not ask for the next one meanwhile.
-            await settle(cancellationToken);
-            Interlocked.Exchange(ref _lastUse, Stopwatch.GetTimestamp());
-            if (!isError)
-            {
-                if (operation == RepositoryWire.Put) _pacer.Finished(body.Length, Stopwatch.GetElapsedTime(call.HandedOutAt));
-                return answer;
-            }
-            var error = RepositoryWire.DecodeError(answer);
-            // It stays lost, and nobody has to ask the other side again to learn that.
-            if (error is RepositorySessionLostException) relay.MarkLost(this, error.Message);
-            throw error;
+            if (operation == RepositoryWire.Put) _pacer.Finished(body.Length, Stopwatch.GetElapsedTime(call.HandedOutAt));
+            return answer;
         }
+        var error = RepositoryWire.DecodeError(answer);
+        // It stays lost, and nobody has to ask the other side again to learn that.
+        if (error is RepositorySessionLostException) relay.MarkLost(this, error.Message);
+        throw error;
     }
 
     /// <summary>Once, and also when nobody waits for it: the Secondary closes the session as soon as it can be reached.</summary>
