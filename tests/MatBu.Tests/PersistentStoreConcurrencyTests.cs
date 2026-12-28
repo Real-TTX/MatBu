@@ -184,7 +184,7 @@ public sealed class PersistentStoreConcurrencyTests
     }
 
     /// <summary>What the tables of an earlier release do not have yet, newest first: every release that changes them gets a line here.</summary>
-    private const string Before23December = "ALTER TABLE BackupObject DROP COLUMN OwnerUserId; ALTER TABLE BackupTask DROP COLUMN OwnerUserId; ALTER TABLE TransferJob DROP COLUMN OwnerUserId; DROP TABLE DesktopProfile; DROP TABLE DesktopDevice; DROP TABLE TargetKey;";
+    private const string Before23December = "ALTER TABLE BackupObject DROP COLUMN OwnerUserId; ALTER TABLE BackupTask DROP COLUMN OwnerUserId; ALTER TABLE TransferJob DROP COLUMN OwnerUserId; DROP TABLE DesktopProfile; DROP TABLE DesktopDevice;";
     private const string Before22December = Before23December + "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE BackupTask DROP COLUMN CopyTargetId; ALTER TABLE BackupTask DROP COLUMN CopyRetention; ALTER TABLE TransferJob DROP COLUMN WarningCount; ALTER TABLE MatBuInstance DROP COLUMN Version; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; ALTER TABLE MatBuInstance DROP COLUMN TimeMachinePort; DROP TABLE Repository; DROP TABLE ProxmoxAccess; DROP TABLE TimeMachineAccess;";
 
     [Theory]
@@ -205,7 +205,7 @@ public sealed class PersistentStoreConcurrencyTests
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
-                command.CommandText = without;
+                command.CommandText = without + "DROP TABLE TargetKey;";
                 command.ExecuteNonQuery();
             }
             SqliteConnection.ClearAllPools();
