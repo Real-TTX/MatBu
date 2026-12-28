@@ -1,6 +1,7 @@
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
@@ -227,6 +228,13 @@ public sealed class PersistentStoreConcurrencyTests
                 Assert.All(data.Instances, item => Assert.Equal((null, null, "", "", true), (item.LimitFromSiteMbit, item.LimitToSiteMbit, item.LimitFrom, item.LimitUntil, item.LimitOnWeekends)));
                 Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(file)!, "db-backups"), "*.db"));
             }
+
+            // The table made just now takes what one of a new database takes: any number of kept keys that belong to no object.
+            var store = new PersistentStore(environment);
+            RepositoryKey[] keys = [RepositoryKey.Create(), RepositoryKey.Create()];
+            store.Update(data => { for (var i = 0; i < keys.Length; i++) store.SetTargetKey(data, i + 1, keys[i], isConfirmed: true, userId: 0); });
+            store.Update(data => data.TargetKeys.Clear());
+            Assert.Equal(keys.Select(key => key.Id).Order(), store.Read().TargetKeys.Where(item => item.ObjectId == 0).Select(item => item.KeyId).Order());
         }
         finally
         {

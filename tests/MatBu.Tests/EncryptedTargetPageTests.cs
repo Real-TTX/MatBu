@@ -304,7 +304,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
     [InlineData("anderer Schlüssel", null)]
     public async Task A_confirmed_key_stays_whatever_becomes_of_its_target_and_is_taken_again(string how, bool? wish)
     {
-        var name = $"behalten {how} {wish}";
+        var name = $"behalten {how} {(wish is null ? "ohne" : "mit")} Haken";
         var (id, key) = SaveConfirmed(name);
         await MakeRepositoryAsync(name, key);
         switch (how)
@@ -430,7 +430,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
     [InlineData(null)]
     public async Task Without_the_key_a_person_can_start_over_and_the_target_gets_a_new_one(bool? wish)
     {
-        var name = $"neu anfangen {wish}";
+        var name = $"neu anfangen {(wish is null ? "ohne" : "mit")} Haken";
         var folder = await MakeRepositoryAsync(name, RepositoryKey.Create());
         var (id, _) = await BackupObjectLogic.SaveAsync(As(UserRole.Operator), null, Folder(name, wish), default);
         if (wish is null) await Assert.ThrowsAsync<RepositoryKeyException>(() => LookAsync(id));
