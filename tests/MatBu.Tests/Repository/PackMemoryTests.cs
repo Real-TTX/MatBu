@@ -1,3 +1,4 @@
+using System.Runtime;
 using MatBu.Services.Repository;
 
 namespace MatBu.Tests.Repository;
@@ -11,14 +12,15 @@ public sealed class PackMemoryTests
 
     /// <summary>The heap gets 60 % of a container (MatBu.csproj).</summary>
     [Theory]
-    [InlineData(64 * 1024, 128)]
-    [InlineData(1024, 128)]
-    [InlineData(512, 121)]
-    [InlineData(256, 44)]
-    [InlineData(192, 25)]
-    [InlineData(64, 16)]
-    public void It_follows_what_the_container_gets(long container, long expected)
+    [InlineData(64 * 1024, 128, GCLatencyMode.Interactive)]
+    [InlineData(1024, 128, GCLatencyMode.Interactive)]
+    [InlineData(512, 121, GCLatencyMode.Interactive)]
+    [InlineData(256, 44, GCLatencyMode.Batch)]
+    [InlineData(192, 25, GCLatencyMode.Batch)]
+    [InlineData(64, 16, GCLatencyMode.Batch)]
+    public void It_follows_what_the_container_gets(long container, long expected, GCLatencyMode collection)
     {
+        Assert.Equal(collection, MatBu.Services.Repository.MemoryShare.CollectionFor(container * MiB * 60 / 100));
         Assert.Contains("\"System.GC.HeapHardLimitPercent\": 60", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MatBu.runtimeconfig.json")));
         Assert.Equal(expected, PackMemory.LimitFor(container * MiB * 60 / 100) / MiB);
     }

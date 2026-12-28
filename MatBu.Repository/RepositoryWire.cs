@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -376,5 +377,10 @@ internal static class MemoryShare
 
     /// <summary>What the runtime takes at most; MatBu.csproj says how much of a container that is.</summary>
     public static long Available => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+    /// <summary>
+    /// Beside a collection in the background the heap grows on, and in a small container over its limit. Where there is more memory MatBu does not stand still for it: that
+    /// would cost up to a quarter of the speed.
+    /// </summary>
+    public static GCLatencyMode CollectionFor(long available) => available < 256L * 1024 * 1024 ? GCLatencyMode.Batch : GCLatencyMode.Interactive;
     public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, Available / 8));
 }
