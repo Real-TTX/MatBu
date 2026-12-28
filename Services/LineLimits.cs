@@ -60,7 +60,7 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
         new(output, Line(instanceId, LineDirection.ToSite), options.StallTimeout / 4) { BeginsAtOnce = isAnswer };
 
     /// <summary>The memory for the bodies of a site: with a limit they take long to pass, and the other sites must not wait for that.</summary>
-    internal BodyBudget MemoryFor(long instanceId, LineDirection direction, BodyBudget memory) => Line(instanceId, direction).IsLimited ? memory.Half : memory;
+    internal BodyBudget MemoryFor(long instanceId, LineDirection direction, BodyBudget memory) => Line(instanceId, direction).IsLimited ? memory.ForSlowLine(instanceId) : memory;
 
     // ---- The older transfers -------------------------------------------------------------------------------------------------------
 

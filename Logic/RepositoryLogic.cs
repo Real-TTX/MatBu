@@ -39,7 +39,9 @@ public sealed record RepositoryView(
     IReadOnlyList<ProxmoxAccessRow> Accesses,
     IReadOnlyList<BackupTask> HeldTasks,
     IReadOnlyList<BackupObject> CopyTargets,
-    RepositoryKeyState Key);
+    RepositoryKeyState Key,
+    // MatBu knows of no repository there, and the last run could not make one.
+    bool HasNeverSucceeded);
 
 public enum RepositoryKeyState
 {
@@ -87,7 +89,8 @@ public static partial class RepositoryLogic
         return new RepositoryView(target, instance, record, care.Activity(objectId), care.Copying(objectId), groups, accesses,
             [.. data.Tasks.Where(item => item.RetentionHold && item.Method == BackupMethod.Deduplicated && (item.TargetId == objectId || item.CopyTargetId == objectId))],
             [.. data.Objects.Where(item => item.Id != objectId && CanHoldRepository(item)).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)],
-            KeyStateOf(biz, RepositoryRules.FindKey(data, target)));
+            KeyStateOf(biz, RepositoryRules.FindKey(data, target)),
+            string.IsNullOrEmpty(record?.RepositoryId) && data.TransferJobs.Where(item => item.TargetObjectId == objectId && item.Method == BackupMethod.Deduplicated).MaxBy(item => item.Id)?.State == TransferJobLogic.Failed);
     }
 
     private static RepositoryKeyState KeyStateOf(Biz biz, TargetKey? key) =>
@@ -137,8 +140,8 @@ public static partial class RepositoryLogic
             var stored = RepositoryRules.FindKey(data, target) ?? throw new BizException("Dieses Ziel ist nicht verschlüsselt.");
             if (stored.KeyId != keyId || stored.IsKeyMissing) throw new BizException("Der Schlüssel hat sich inzwischen geändert. Bitte den aufbewahren, der jetzt hier steht.");
             if (stored.ConfirmedDate is not null) return;
-            stored.ConfirmedDate = Biz.Now;
-            biz.Stamp(stored, created: false);
+            var key = biz.Store.UnprotectTargetKey(stored) ?? throw new BizException("Der Schlüssel ist hier nicht mehr lesbar. Bitte den aufbewahrten eingeben.");
+            biz.Store.SetTargetKey(data, stored.ObjectId, key, isConfirmed: true, biz.UserId);
         });
         biz.Service<ProxmoxAccessWorker>().Wake();
     }

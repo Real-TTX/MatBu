@@ -142,7 +142,7 @@ public sealed class RepositoryHost(string dataPath, string instanceName, Func<Re
         if (description is null)
         {
             if (knownHere is not null)
-                throw new RepositoryNotFoundException($"In '{target.Location}' lag ein Repository, jetzt fehlt es. Ist die richtige Freigabe eingehängt? Wenn es absichtlich gelöscht wurde, das Repository in MatBu entfernen.");
+                throw new RepositoryNotFoundException($"In '{target.Location}' lag ein Repository, jetzt fehlt es. Ist die richtige Freigabe eingehängt? Wenn es absichtlich gelöscht wurde, auf der Seite des Repositorys neu anfangen.");
             if (mode != RepositoryOpenMode.CreateIfNew) throw new RepositoryNotFoundException($"In '{target.Location}' liegt noch kein Repository.");
             description = await RepositoryEngine.CreateAsync(storage, target.Name, DateTimeOffset.UtcNow, cancellationToken, repositoryKey);
             _logger.LogInformation("Created repository {Repository} in {Location}", description.Id, target.Location);

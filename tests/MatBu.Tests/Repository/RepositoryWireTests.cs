@@ -338,18 +338,22 @@ public sealed class RepositoryWireTests
     }
 
     [Fact]
-    public async Task Bodies_on_slow_lines_get_no_more_than_half_of_the_memory()
+    public async Task Bodies_on_slow_lines_get_a_quarter_of_the_memory_each_and_half_of_it_together()
     {
         var budget = new BodyBudget(16 * MiB);
-        var slow = budget.Half;
-        Assert.Same(slow, budget.Half);
-        Assert.Same(slow, slow.Half);
-        var first = await slow.ReserveAsync(8 * MiB, default);
+        var slow = budget.ForSlowLine(1);
+        Assert.Same(slow, budget.ForSlowLine(1));
+        var first = await slow.ReserveAsync(4 * MiB, default);
         var second = slow.ReserveAsync(4 * MiB, default);
+        // Another slow line does not wait for what this one has still to send, only a third one finds nothing left.
+        var beside = await budget.ForSlowLine(2).ReserveAsync(4 * MiB, default);
+        var third = budget.ForSlowLine(3).ReserveAsync(4 * MiB, default);
         // The other half is there at once, however long the slow ones take.
         var other = await budget.ReserveAsync(8 * MiB, default);
-        Assert.False(second.IsCompleted);
-        Assert.Equal((16L * MiB, 8L * MiB), (budget.Used, slow.Used));
+        Assert.False(second.IsCompleted || third.IsCompleted);
+        Assert.Equal((16L * MiB, 4L * MiB), (budget.Used, slow.Used));
+        beside.Dispose();
+        (await third).Dispose();
         first.Dispose();
         (await second).Dispose();
 
@@ -359,9 +363,11 @@ public sealed class RepositoryWireTests
         Assert.Equal((16L * MiB, 0L), (budget.Used, slow.Used));
         other.Dispose();
         more.Dispose();
-        // Larger than its half: alone, and counted in full where there is room for all of it.
+        // Larger than its share: alone, and counted in full where there is room for all of it.
         var huge = await slow.ReserveAsync(12 * MiB, default);
-        Assert.Equal((12L * MiB, 8L * MiB), (budget.Used, slow.Used));
+        Assert.Equal((12L * MiB, 4L * MiB), (budget.Used, slow.Used));
+        // It leaves another slow line its share.
+        (await budget.ForSlowLine(2).ReserveAsync(4 * MiB, default)).Dispose();
         huge.Dispose();
         Assert.Equal((0L, 0L, 0), (budget.Used, slow.Used, budget.Waiting));
     }

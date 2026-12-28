@@ -106,6 +106,7 @@
                                 ? "Am Ziel sind dann weder Dateinamen noch Inhalte lesbar. Das lässt sich nach der ersten Sicherung nicht mehr ändern."
                                 : "Hier liegen schon Sicherungen, deshalb lässt sich das nicht mehr ändern.")</small></span>
                         </label>
+                        @if (!Model.CanChangeEncryption) { <input type="hidden" name="IsEncryptionLocked" value="true" /> }
                         <span class="mat-error" asp-validation-for="Input.IsEncrypted"></span>
                     </div>
                 </div>

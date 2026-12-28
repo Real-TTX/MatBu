@@ -158,7 +158,7 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
             if (!IsAllowed(name)) return Refuse(new RepositoryException("Über diese Verbindung ist das im Repository nicht erlaubt."), name);
             if (isRepeat) return (OperationState.Unknown, null, default);
             var memory = (transport as IBufferedTransport)?.Requests ?? registry.Requests;
-            var room = await (isSlow ? memory.Half : memory).TryReserveAsync(length ?? RepositoryWire.MaximumBodyLength, registry.Options.AnswerWithin, cancellationToken);
+            var room = await (isSlow ? memory.ForSlowLine(instanceId) : memory).TryReserveAsync(length ?? RepositoryWire.MaximumBodyLength, registry.Options.AnswerWithin, cancellationToken);
             if (room is null) return (OperationState.Busy, null, default);
             try
             {

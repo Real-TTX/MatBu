@@ -304,12 +304,14 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         await running.WaitAsync(TimeSpan.FromSeconds(20));
     }
 
-    /// <summary>What is on its way to or from a slow site fills the memory for it, which all sites share. The next one still gets through before anything of that is.</summary>
-    [Fact]
-    public async Task A_site_with_a_limit_takes_no_more_than_half_of_the_memory_for_blocks()
+    /// <summary>What is on its way to or from a slow site fills the memory for it, which all sites share. The next one still gets through before anything of that is, also when it has a higher limit itself.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1000)]
+    public async Task A_site_with_a_low_limit_does_not_fill_the_memory_for_blocks(int? limitOfOther)
     {
         Start(fromSite: 10, toSite: 20);
-        AddOtherSite();
+        AddOtherSite(limitOfOther);
         using var stop = new CancellationTokenSource();
         Task[] sites = [HostAsync(new SiteLine(), Token, stop.Token), HostAsync(new SiteLine(), OtherToken, stop.Token)];
         var chunks = Chunks(8, 4 * MiB);
@@ -421,12 +423,12 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
 
     private RepositoryRelay Relay => _primary!.Services.GetRequiredService<RepositoryRelay>();
 
-    private void AddOtherSite()
+    private void AddOtherSite(int? limit = null)
     {
         var store = _primary!.Services.GetRequiredService<PersistentStore>();
         store.Update(data =>
         {
-            data.Instances.Add(new MatBuInstance { Id = OtherSite, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true });
+            data.Instances.Add(new MatBuInstance { Id = OtherSite, Name = "Standort C", Role = InstanceRole.Secondary, Enabled = true, LimitFromSiteMbit = limit, LimitToSiteMbit = limit });
             store.SetInstanceToken(data, OtherSite, OtherToken);
         });
     }

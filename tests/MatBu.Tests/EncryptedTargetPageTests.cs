@@ -366,6 +366,78 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         Assert.Single(Kept(key));
     }
 
+    /// <summary>A database from before the confirmation: one target has the key and waits for the tick, a copy of its repository asks for the key.</summary>
+    [Fact]
+    public async Task A_key_that_is_confirmed_serves_every_target_that_waits_for_it_too()
+    {
+        var id = Save(Folder("noch nicht bestätigt", isEncrypted: true));
+        var key = Store.UnprotectTargetKey(KeyOf(id)!)!;
+        await MakeRepositoryAsync("Kopie davon", key);
+        var copy = Save(Folder("Kopie davon", null));
+        await Assert.ThrowsAsync<RepositoryKeyException>(() => LookAsync(copy));
+        RepositoryLogic.ConfirmKey(As(UserRole.Operator), id, key.Id, isKept: true);
+        Assert.Equal((RepositoryKeyState.Ready, RepositoryKeyState.Ready), (StateOf(id), StateOf(copy)));
+    }
+
+    /// <summary>The page was opened while the first run was on its way there, so the browser does not send the box. The run ends without having written anything, and then the person saves.</summary>
+    [Theory]
+    [InlineData("Umzug")]
+    [InlineData("")]
+    public async Task A_box_that_was_locked_when_the_page_was_opened_says_nothing(string newName)
+    {
+        var (id, key) = SaveConfirmed("gesperrtes Kästchen" + newName);
+        var other = Path.Combine(_root, "neuer Ordner" + newName);
+        site.Update(data => data.TransferJobs.Add(new TransferJob { Id = 9000 + id, TargetObjectId = id, TargetInstanceId = 1, Method = BackupMethod.Deduplicated, State = "Running", UpdateDate = DateTimeOffset.UtcNow }));
+        var browser = await site.Admin;
+        var page = await ReadAsync(browser, $"/Objects/Edit?id={id}");
+        Assert.Contains("name=\"IsEncryptionLocked\"", page);
+        site.Update(data => data.TransferJobs.RemoveAll(item => item.Id == 9000 + id));
+        Assert.DoesNotContain("name=\"IsEncryptionLocked\"", await ReadAsync(browser, $"/Objects/Edit?id={id}"));
+
+        var answer = await PostAsync(browser, $"/Objects/Edit?id={id}", page, ("Input.Name", newName), ("Input.Kind", "LocalFolder"), ("Input.Direction", "Target"),
+            ("Input.Location", other), ("Input.InstanceId", "1"), ("Input.IsEncrypted", "false"), ("IsEncryptionLocked", "true"));
+        Assert.Equal((RepositoryKeyState.Ready, key.Id), (StateOf(id), KeyOf(id)!.KeyId));
+        if (newName.Length > 0) Assert.Equal(other, Object(id).Location);
+        // Without a name it is not saved. The page that comes back is not locked any more, so its box has to show how things are.
+        else Assert.Matches("checked=\"checked\"[^>]*name=\"Input.IsEncrypted\"|name=\"Input.IsEncrypted\"[^>]*checked=\"checked\"", WebUtility.HtmlDecode(await answer.Content.ReadAsStringAsync()));
+    }
+
+    /// <summary>The target was deleted in MatBu, its folder emptied and entered again: MatBu misses the repository that lay there, and the person says that this is right.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_target_that_was_deleted_emptied_and_entered_again_can_start_over(bool isEncrypted)
+    {
+        var name = "geleert" + isEncrypted;
+        long Enter()
+        {
+            var id = Save(Folder(name, isEncrypted));
+            if (isEncrypted) RepositoryLogic.ConfirmKey(As(UserRole.Operator), id, KeyOf(id)!.KeyId, isKept: true);
+            return id;
+        }
+        var id = Enter();
+        var folder = Directory.CreateDirectory(Object(id).Location).FullName;
+        await (await Access.OpenOrCreateAsync(Object(id), default)).DisposeAsync();
+        var place = Access.Describe(Object(id), isForWriting: true);
+        BackupObjectLogic.Delete(As(UserRole.Operator), id);
+        Directory.Delete(folder, recursive: true);
+        Directory.CreateDirectory(folder);
+        // As after a restart: other credentials close what is still open.
+        await Assert.ThrowsAsync<RepositoryNotFoundException>(() => site.Services.GetRequiredService<RepositoryHost>().OpenAsync(place with { Username = "anders" }, RepositoryOpenMode.Existing, default));
+
+        id = Enter();
+        var browser = await site.Admin;
+        Assert.DoesNotContain("absichtlich gelöscht?", await ReadAsync(browser, $"/Objects/Repository?id={id}"));
+        Assert.Contains("neu anfangen", (await Assert.ThrowsAsync<RepositoryNotFoundException>(() => Access.OpenOrCreateAsync(Object(id), default))).Message);
+        site.Update(data => data.TransferJobs.Add(new TransferJob { Id = 9000 + id, TargetObjectId = id, TargetInstanceId = 1, Method = BackupMethod.Deduplicated, State = TransferJobLogic.Failed, UpdateDate = DateTimeOffset.UtcNow }));
+        var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
+        Assert.Contains("absichtlich gelöscht?", page);
+        await PostAsync(browser, $"/Objects/Repository?id={id}&handler=Forget", page);
+        await (await Access.OpenOrCreateAsync(Object(id), default)).DisposeAsync();
+        Assert.Equal(isEncrypted ? RepositoryKeyState.Ready : RepositoryKeyState.None, StateOf(id));
+        Assert.DoesNotContain("absichtlich gelöscht?", await ReadAsync(browser, $"/Objects/Repository?id={id}"));
+    }
+
     /// <summary>A server that was set up again: years of backups lie there, although no run of this MatBu has written anything yet.</summary>
     [Theory]
     [InlineData(true)]

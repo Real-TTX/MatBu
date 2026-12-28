@@ -14,6 +14,8 @@ public class EditModel : AppPageModel
 
     public IReadOnlyList<MatBuInstance> Instances { get; private set; } = [];
     public bool HasStoredSmbCredential { get; private set; }
+    /// <summary>The page has shown the box locked, so it was not sent, whatever has become of the target since.</summary>
+    [BindProperty] public bool IsEncryptionLocked { get; set; }
     /// <summary>Whether the target is encrypted can be chosen only as long as nothing lies there.</summary>
     public bool CanChangeEncryption { get; private set; } = true;
     /// <summary>What has to be done with the key of this target before something is written there.</summary>
@@ -88,8 +90,7 @@ public class EditModel : AppPageModel
     {
         // The model binder knows nothing of these: the business layer checks the object as a whole.
         ModelState.Clear();
-        // A box that cannot be changed is not sent.
-        bool? isEncrypted = Id is not null && BackupObjectLogic.Get(Biz, Id.Value)?.CanChangeEncryption == false ? null : Input.IsEncrypted;
+        bool? isEncrypted = IsEncryptionLocked || Id is not null && BackupObjectLogic.Get(Biz, Id.Value)?.CanChangeEncryption == false ? null : Input.IsEncrypted;
         var input = new BackupObjectInput(Input.Name, Input.Kind, Input.Direction, Input.Location, Input.Detail, Input.InstanceId, SmbUsername, SmbPassword, isEncrypted);
         if (await TryRunAsync(async () => (Id, _problem) = await BackupObjectLogic.SaveAsync(Biz, Id, input, cancellationToken))) return true;
 
@@ -103,7 +104,7 @@ public class EditModel : AppPageModel
         var detail = Id is null ? null : BackupObjectLogic.Get(Biz, Id.Value);
         HasStoredSmbCredential = detail?.HasStoredCredential == true;
         CanChangeEncryption = detail?.CanChangeEncryption != false;
-        if (!CanChangeEncryption) Input.IsEncrypted = detail!.Object.IsEncrypted;
+        if ((IsEncryptionLocked || !CanChangeEncryption) && detail is not null) Input.IsEncrypted = detail.Object.IsEncrypted;
         var stored = detail?.Object;
         Input.LastTestDate = stored?.LastTestDate;
         Input.LastTestMessage = stored?.LastTestMessage ?? string.Empty;
