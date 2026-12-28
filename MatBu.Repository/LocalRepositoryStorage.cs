@@ -9,6 +9,10 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
     public const string RepositoryFolder = "MatBu/repository";
     private const string Incoming = "incoming";
     private const int ReadLength = 1024 * 1024;
+    /// <summary>
+    /// What the disk has not got yet lies in memory that counts for the container and cannot be taken back. With little memory a pack is flushed in parts, with 1 GB and more in one.
+    /// </summary>
+    private static readonly long MostUnwritten = Math.Max(4 * 1024 * 1024, MemoryShare.Available / 16);
     private readonly string _target = Path.GetFullPath(target);
     private readonly string _root = Path.GetFullPath(Path.Combine(target, folder.Replace('/', Path.DirectorySeparatorChar)));
 
@@ -109,6 +113,7 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
             }))
             {
                 var buffer = ArrayPool<byte>.Shared.Rent(FileContent.PieceLength);
+                long flushed = 0;
                 try
                 {
                     for (long position = 0; position < content.Length; position += FileContent.PieceLength)
@@ -116,6 +121,9 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
                         var piece = buffer.AsMemory(0, (int)Math.Min(FileContent.PieceLength, content.Length - position));
                         content.Read(position, piece.Span);
                         await output.WriteAsync(piece, cancellationToken);
+                        if (output.Position - flushed < MostUnwritten) continue;
+                        output.Flush(flushToDisk: true);
+                        flushed = output.Position;
                     }
                 }
                 finally { ArrayPool<byte>.Shared.Return(buffer); }

@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 
@@ -122,20 +121,41 @@ public static class PackFormat
 
 /// <summary>
 /// The memory packs take while they are filled and written, those of all repositories in this process together. It follows what the container gets: with little of it one pack
-/// is written while the next one is being filled.
+/// is written while the next one is being filled. The next pack gets the pieces of the last one, but only as long as packs are in work: afterwards others need the memory.
 /// </summary>
 internal sealed class PackMemory(long limit)
 {
     public static PackMemory Shared { get; } = new(LimitFor(MemoryShare.Available));
+    private const int PieceLength = FileContent.PieceLength;
+    private readonly Lock _gate = new();
+    private readonly Stack<byte[]> _free = [];
     private long _used;
 
     /// <summary>Half of what the runtime takes at most, less what a request needs beside it. Four packs are enough for any target.</summary>
-    public static long LimitFor(long available) => Math.Clamp(available / 2 - MemoryShare.Least, MemoryShare.Least, 4L * PackFormat.TargetLength);
+    public static long LimitFor(long available) => Math.Clamp(available / 2 - 2 * MemoryShare.Least, MemoryShare.Least, 4L * PackFormat.TargetLength);
 
-    public long Used => Interlocked.Read(ref _used);
+    public long Used { get { lock (_gate) return _used; } }
     public bool HasRoomFor(long bytes) => Used + bytes <= limit;
-    public void Take(long bytes) => Interlocked.Add(ref _used, bytes);
-    public void Give(long bytes) => Interlocked.Add(ref _used, -bytes);
+
+    public byte[] Take()
+    {
+        lock (_gate)
+        {
+            var piece = _free.TryPop(out var free) ? free : GC.AllocateUninitializedArray<byte>(PieceLength);
+            _used += PieceLength;
+            return piece;
+        }
+    }
+
+    public void Give(List<byte[]> pieces)
+    {
+        lock (_gate)
+        {
+            _used -= pieces.Count * (long)PieceLength;
+            foreach (var piece in pieces) _free.Push(piece);
+            if (_used == 0) _free.Clear();
+        }
+    }
 }
 
 /// <summary>
@@ -210,11 +230,7 @@ internal sealed class PackBuilder : IDisposable
 
     private void MakeRoom(int length)
     {
-        while (_pieces.Count * (long)PieceLength < Length + length)
-        {
-            _pieces.Add(ArrayPool<byte>.Shared.Rent(PieceLength));
-            _memory.Take(PieceLength);
-        }
+        while (_pieces.Count * (long)PieceLength < Length + length) _pieces.Add(_memory.Take());
     }
 
     private void Append(ReadOnlySpan<byte> data)
@@ -232,8 +248,7 @@ internal sealed class PackBuilder : IDisposable
     /// <summary>Gives the memory back.</summary>
     public void Dispose()
     {
-        foreach (var piece in _pieces) ArrayPool<byte>.Shared.Return(piece);
-        _memory.Give(_pieces.Count * (long)PieceLength);
+        _memory.Give(_pieces);
         _pieces.Clear();
     }
 }

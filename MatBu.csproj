@@ -6,6 +6,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- One heap instead of one per processor: a backup hands blocks of up to 4 MiB through, and with a heap per processor hundreds of MB stay reserved for them. -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- Beside a collection in the background the heap grows on, and in a small container over its limit. One that stops MatBu for it takes about 20 ms. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <!-- Watching the code to compile it once more costs about 10 MB and a fifth of the processor time of a short run; the work itself is done by native code. -->
     <TieredPGO>false</TieredPGO>
     <Company>Matthias Schmoldt</Company>
@@ -14,11 +16,11 @@
   </PropertyGroup>
 
   <!-- Those blocks leave gaps in the heap. Closing them halves the memory of a run and costs no measurable time.
-       The heap gets half of the memory of a container, not three quarters: machine code, SQLite and compression need about 80 MB beside it, for which a container
+       The heap gets 60 % of the memory of a container, not three quarters: machine code, SQLite and compression need about 80 MB beside it, for which a container
        with 256 MB had no room. How much MatBu holds at a time follows from it (MemoryShare). -->
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
-    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimitPercent" Value="50" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimitPercent" Value="60" />
   </ItemGroup>
 
   <!-- Versioning (single source of truth: Major/Minor below). CI and the Dockerfile set Channel / BuildNumber / BuildDate:

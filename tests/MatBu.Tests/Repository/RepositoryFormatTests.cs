@@ -83,6 +83,22 @@ public sealed class RepositoryFormatTests
         Assert.Throws<InvalidDataException>(() => ChunkCodec.Decode(noise with { Encoding = (ChunkEncoding)2 }));
     }
 
+    /// <summary>The memory a block is compressed into is used again for the next one; it must neither show in the result nor belong to it.</summary>
+    [Fact]
+    public void A_compressed_block_does_not_depend_on_the_one_before_it()
+    {
+        var plain = new[] { 3_000_000, 70, 1_500_000, 200_000 }.Select(length => TestData(length / 2, length).Concat(new byte[length - length / 2]).ToArray()).ToList();
+        var packed = plain.Select(content => ChunkCodec.Encode(ChunkKind.Data, content)).ToList();
+        for (var index = 0; index < plain.Count; index++)
+        {
+            using var compressor = new ZstdSharp.Compressor(1);
+            var expected = compressor.Wrap(plain[index]).ToArray();
+            Assert.Equal(expected.Length < plain[index].Length - plain[index].Length / 32 ? expected : plain[index], packed[index].Data.ToArray());
+            Assert.Equal(plain[index], ChunkCodec.Decode(packed[index]).ToArray());
+        }
+        Assert.Contains(packed, chunk => chunk.Encoding == ChunkEncoding.Zstd);
+    }
+
     [Fact]
     public void The_head_of_a_record_is_checked_before_its_lengths_are_used()
     {

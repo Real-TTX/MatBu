@@ -11,6 +11,8 @@ public static class ChunkCodec
     private const int Level = 1;
     [ThreadStatic] private static Compressor? _compressor;
     [ThreadStatic] private static Decompressor? _decompressor;
+    /// <summary>Compressed blocks before anyone knows whether they are worth keeping. The collector may take it: it is as large as a block, and there is one for every thread.</summary>
+    [ThreadStatic] private static WeakReference<byte[]>? _scratch;
 
     public static StoredChunk Encode(ChunkKind kind, ReadOnlyMemory<byte> plain) => Encode(ChunkId.Of(plain.Span), kind, plain);
 
@@ -19,11 +21,19 @@ public static class ChunkCodec
     {
         if (plain.Length > MaximumRawLength) throw new ArgumentOutOfRangeException(nameof(plain), "The block is larger than 16 MiB.");
         if (plain.Length < 64) return new StoredChunk(id, kind, ChunkEncoding.Raw, plain.Length, plain);
-        var compressor = _compressor ??= new Compressor(Level);
-        var packed = compressor.Wrap(plain.Span);
+        var scratch = Scratch(Compressor.GetCompressBound(plain.Length));
+        var packed = scratch.AsSpan(0, (_compressor ??= new Compressor(Level)).Wrap(plain.Span, scratch));
         return packed.Length < plain.Length - plain.Length / 32
             ? new StoredChunk(id, kind, ChunkEncoding.Zstd, plain.Length, packed.ToArray())
             : new StoredChunk(id, kind, ChunkEncoding.Raw, plain.Length, plain);
+    }
+
+    private static byte[] Scratch(int length)
+    {
+        if (_scratch is not null && _scratch.TryGetTarget(out var known) && known.Length >= length) return known;
+        var scratch = GC.AllocateUninitializedArray<byte>(length);
+        _scratch = new WeakReference<byte[]>(scratch);
+        return scratch;
     }
 
     /// <summary>The plain content, compared with length and name of the block. <see cref="InvalidDataException"/> if anything is wrong.</summary>

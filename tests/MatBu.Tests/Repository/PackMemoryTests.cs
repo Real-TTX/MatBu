@@ -9,18 +9,33 @@ public sealed class PackMemoryTests
 
     private static List<StoredChunk> Blocks(int count, int length, int seed = 1) => [.. Enumerable.Range(seed * 1000, count).Select(number => ChunkCodec.Encode(ChunkKind.Data, RepositoryFixture.Random(length, number)))];
 
-    /// <summary>The runtime takes half of what a container gets (MatBu.csproj).</summary>
+    /// <summary>The heap gets 60 % of a container (MatBu.csproj).</summary>
     [Theory]
     [InlineData(64 * 1024, 128)]
     [InlineData(1024, 128)]
-    [InlineData(512, 112)]
-    [InlineData(256, 48)]
-    [InlineData(192, 32)]
+    [InlineData(512, 121)]
+    [InlineData(256, 44)]
+    [InlineData(192, 25)]
     [InlineData(64, 16)]
     public void It_follows_what_the_container_gets(long container, long expected)
     {
-        Assert.Contains("\"System.GC.HeapHardLimitPercent\": 50", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MatBu.runtimeconfig.json")));
-        Assert.Equal(expected * MiB, PackMemory.LimitFor(container * MiB / 2));
+        Assert.Contains("\"System.GC.HeapHardLimitPercent\": 60", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MatBu.runtimeconfig.json")));
+        Assert.Equal(expected, PackMemory.LimitFor(container * MiB * 60 / 100) / MiB);
+    }
+
+    [Fact]
+    public void Pieces_are_used_again_only_as_long_as_packs_are_in_work()
+    {
+        var memory = new PackMemory(MiB);
+        var (first, second) = (memory.Take(), memory.Take());
+        memory.Give([first]);
+        Assert.Same(first, memory.Take());
+        Assert.Equal(2L * MiB, memory.Used);
+        memory.Give([first, second]);
+        Assert.Equal(0, memory.Used);
+        var next = memory.Take();
+        Assert.NotSame(first, next);
+        Assert.NotSame(second, next);
     }
 
     [Fact]

@@ -376,5 +376,5 @@ internal static class MemoryShare
 
     /// <summary>What the runtime takes at most; MatBu.csproj says how much of a container that is.</summary>
     public static long Available => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-    public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, Available / 6));
+    public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, Available / 8));
 }
