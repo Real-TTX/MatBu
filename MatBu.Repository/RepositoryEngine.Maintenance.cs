@@ -268,7 +268,7 @@ public sealed partial class RepositoryEngine
             {
                 if (file.IsFolder) continue;
                 await _storage.DeleteFileAsync($"trash/{folder.Name}/{file.Name}", cancellationToken);
-                bytes += file.Length;
+                bytes += Math.Max(0, file.Length);
             }
             await _storage.DeleteFolderAsync("trash/" + folder.Name, cancellationToken);
         }

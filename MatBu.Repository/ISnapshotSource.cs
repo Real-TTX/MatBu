@@ -30,6 +30,8 @@ public sealed record SnapshotBuildRequest
     public string MatBuVersion { get; init; } = "";
     /// <summary>A folder of this job on this computer for the state of an interrupted run; must not lie in the transfer cache (it is cleaned up there).</summary>
     public required string StateFolder { get; init; }
+    /// <summary>Encrypts what is written there: the computer that reads the source also has the repository, and that is encrypted.</summary>
+    public LocalSeal? Seal { get; init; }
     /// <summary>In every run the n-th part of the unchanged files is read completely anyway, so silent changes are found. 1 = always everything, 0 = never.</summary>
     public int FullReadRuns { get; init; } = 30;
     /// <summary>The size of the source as far as somebody adds it up beside the run, 0 as long as it is not known; only for the progress of a first version.</summary>

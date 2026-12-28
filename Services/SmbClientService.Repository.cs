@@ -75,30 +75,30 @@ public sealed partial class SmbClientService
         }, cancellationToken, () => done);
     }
 
-    /// <summary>Length and SHA-256 of a file, read over the connection; null when it does not exist. Continues after a lost connection.</summary>
-    internal async Task<(long Length, ChunkId Hash)?> HashFileAsync(string location, string path, (string Username, string Password)? credential, CancellationToken cancellationToken)
+    /// <summary>Hands over a file from its start to its end, read over the connection; false when it does not exist. Continues after a lost connection.</summary>
+    internal Task<bool> ReadThroughAsync(string location, string path, IFileReader reader, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
-        var hash = new RemoteHash();
-        long known = -1;
-        try
+        long known = -1, position = 0;
+        return RunAsync(location, credential, share =>
         {
-            return await RunAsync<(long, ChunkId)?>(location, credential, share =>
+            using var file = share.TryOpenForReading(share.FullPath(path));
+            if (file is null) return false;
+            var length = file.Length;
+            // For the first time, or not the file from before the connection was lost.
+            if (length != known)
             {
-                using var file = share.TryOpenForReading(share.FullPath(path));
-                if (file is null) return null;
-                var length = file.Length;
-                if (hash.Position > 0 && length != known)
-                {
-                    // Not the file from before the connection was lost.
-                    hash.Dispose();
-                    hash = new RemoteHash();
-                }
-                known = length;
-                hash.Continue(file, length, cancellationToken);
-                return (length, ChunkId.Parse(hash.Finish()));
-            }, cancellationToken, () => hash.Position);
-        }
-        finally { hash.Dispose(); }
+                (known, position) = (length, 0);
+                reader.Start(length);
+            }
+            while (position < length)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var data = file.Read(position, (int)Math.Min(file.ReadSlice, length - position));
+                reader.Add(data);
+                position += data.Length;
+            }
+            return true;
+        }, cancellationToken, () => position);
     }
 
     /// <summary>

@@ -40,7 +40,13 @@ public sealed class SmbRepositoryStorage : IRepositoryStorage
 
     public Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken) => _smb.ReadRangeAsync(_root, Check(path), offset, buffer, _credential, cancellationToken);
 
-    public Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken) => _smb.HashFileAsync(_root, Check(path), _credential, cancellationToken);
+    public async Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken)
+    {
+        using var hash = new FileHash();
+        return await ReadThroughAsync(path, hash, cancellationToken) ? (hash.Length, hash.Finish()) : null;
+    }
+
+    public Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken) => _smb.ReadThroughAsync(_root, Check(path), reader, _credential, cancellationToken);
 
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
     {

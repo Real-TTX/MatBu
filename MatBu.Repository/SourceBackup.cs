@@ -15,21 +15,24 @@ public sealed record SnapshotRunResult
 
 /// <summary>
 /// Backs up one source into a session, wherever the repository behind it is. What makes the next run fast (what the files looked like, how far an interrupted run
-/// came) lies in the data folder of the program that reads the source: a Primary, a Secondary or the desktop client.
+/// came) lies in the data folder of the program that reads the source: a Primary, a Secondary or the desktop client. It holds names of files; when the same computer has
+/// an encrypted repository it is written to, that is encrypted as well.
 /// </summary>
 public sealed class SourceBackup(SnapshotBuilder builder, string dataPath, string instanceName, string version)
 {
     private readonly string _stateFolder = Path.Combine(dataPath, "source-state");
-    private readonly MetadataCache _cache = new(Path.Combine(dataPath, "source-state", "metadata"));
+    private readonly MetadataCaches _caches = new(Path.Combine(dataPath, "source-state", "metadata"));
 
+    /// <param name="key">Of the encrypted repository, when it lies on this computer.</param>
     public async Task<SnapshotRunResult> RunAsync(Func<ISnapshotSource> open, string group, string runId, SnapshotTaskInfo task, IRepositorySession session,
-        IProgress<SnapshotProgress>? progress, CancellationToken cancellationToken)
+        IProgress<SnapshotProgress>? progress, CancellationToken cancellationToken, RepositoryKey? key = null)
     {
+        var seal = key is null ? null : new LocalSeal(key);
         // Not connected yet: when an earlier attempt has completed the version and only its answer was lost, the source is not needed any more (it may even be gone).
         await using var source = open();
         // The first version has none before it that tells how much there is, and it is the one that takes days over a slow line.
         await using var size = progress is not null && session.Info is { Parent: null, Completed: null } ? new SourceSize(open(), cancellationToken) : null;
-        var result = await builder.RunAsync(source, session, _cache, new SnapshotBuildRequest
+        var result = await builder.RunAsync(source, session, _caches.For(seal), new SnapshotBuildRequest
         {
             Group = group,
             RunId = runId,
@@ -37,6 +40,7 @@ public sealed class SourceBackup(SnapshotBuilder builder, string dataPath, strin
             InstanceName = instanceName,
             MatBuVersion = version,
             StateFolder = Path.Combine(_stateFolder, FolderOf(group)),
+            Seal = seal,
             SourceBytes = size is null ? null : () => size.Bytes
         }, progress, cancellationToken);
         return new SnapshotRunResult

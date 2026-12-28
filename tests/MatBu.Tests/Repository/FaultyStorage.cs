@@ -65,6 +65,12 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
         return await inner.HashAsync(path, cancellationToken);
     }
 
+    public async Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken)
+    {
+        EnsureReadable(path);
+        return await inner.ReadThroughAsync(path, reader, cancellationToken);
+    }
+
     public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
     {
         if (BeforeWrite is not null) await BeforeWrite(path);

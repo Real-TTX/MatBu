@@ -1,9 +1,39 @@
+using System.Security.Cryptography;
+
 namespace MatBu.Services.Repository;
 
 /// <summary>A file or folder at the target.</summary>
 public readonly record struct StorageEntry(string Name, long Length, bool IsFolder);
 
 public readonly record struct StorageSpace(long FreeBytes, long TotalBytes);
+
+/// <summary>Takes in a file piece by piece.</summary>
+public interface IFileReader
+{
+    /// <summary>The file begins. Called once more when it has to be read again from its start, because the connection was lost and another file has its place now.</summary>
+    void Start(long length);
+    void Add(ReadOnlySpan<byte> piece);
+}
+
+/// <summary>Length and SHA-256 of a file.</summary>
+internal sealed class FileHash : IFileReader, IDisposable
+{
+    private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    private bool _isStarted;
+
+    public long Length { get; private set; }
+
+    public void Start(long length)
+    {
+        Length = length;
+        if (_isStarted) _hash.GetHashAndReset();
+        _isStarted = true;
+    }
+
+    public void Add(ReadOnlySpan<byte> piece) => _hash.AppendData(piece);
+    public ChunkId Finish() => new(_hash.GetHashAndReset());
+    public void Dispose() => _hash.Dispose();
+}
 
 /// <summary>
 /// The few file operations a repository needs at its target. Paths are relative to the folder of the repository, with "/". Two rules hold for every
@@ -33,6 +63,12 @@ public interface IRepositoryStorage : IDisposable
 
     /// <summary>Length and SHA-256 of what really lies at the target (past the cache of this computer where that is possible); null when it does not exist.</summary>
     Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Hands over a file from its start to its end, read as for <see cref="HashAsync"/>: for whoever has to do more with it than adding up its hash. False when it does
+    /// not exist. What <paramref name="reader"/> throws comes through unchanged.
+    /// </summary>
+    Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken);
 
     /// <summary>
     /// Writes "incoming/&lt;guid&gt;.partial", flushes, reads it back, compares it with <paramref name="hash"/> and gives it its name. If the name

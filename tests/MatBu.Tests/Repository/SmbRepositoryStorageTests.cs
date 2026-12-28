@@ -593,6 +593,29 @@ public sealed class SmbRepositoryEngineTests(ITestOutputHelper output)
     }
 
     [Theory, Shares, RealShare]
+    public async Task An_encrypted_repository_works_on_a_share_as_well(bool isReal)
+    {
+        await using var share = new SmbTestShare(isReal);
+        var key = RepositoryKey.Create();
+        await RepositoryEngine.CreateAsync(share.Storage, "Test", DateTimeOffset.UtcNow, default, key);
+        await using var fixture = await RepositoryFixture.CreateAsync(_ => share.NewStorage(), key);
+        var version1 = await fixture.SaveAsync(Files(1));
+        var version2 = await fixture.SaveAsync(Files(2), group: "task/b");
+        AssertSame(Files(1), await fixture.ReadAsync(version1.Id));
+        foreach (var pack in await PacksAsync(share.Storage)) Assert.True((await share.Storage.ReadFileAsync(pack.Name, (int)pack.Length, default)).AsSpan().StartsWith("MBCRYPT1"u8), pack.Name);
+        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Manage }, default)) await session.DeleteSnapshotsAsync([version1.Id], default);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.True((await fixture.MaintainAsync(new MaintenanceRequest { FreeNow = true, Cleanup = true })).RemovedPacks > 0);
+
+        await fixture.Engine.DisposeAsync();
+        Directory.Delete(fixture.DataFolder, recursive: true);
+        await fixture.OpenAsync();
+        Assert.Equal(version2.Id, Assert.Single(await fixture.VersionsAsync()).Id);
+        AssertSame(Files(2), await fixture.ReadAsync(version2.Id));
+        Assert.Equal(0, (await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1 })).DamagedPacks);
+    }
+
+    [Theory, Shares, RealShare]
     public async Task A_damaged_pack_is_found_and_healed_by_the_next_run(bool isReal)
     {
         await using var share = new SmbTestShare(isReal);

@@ -79,6 +79,7 @@ internal sealed class TestStorage(IRepositoryStorage inner, string hangFile) : I
     public Task<byte[]?> ReadFileAsync(string path, int maximumLength, CancellationToken cancellationToken) => inner.ReadFileAsync(path, maximumLength, cancellationToken);
     public Task ReadRangeAsync(string path, long offset, Memory<byte> buffer, CancellationToken cancellationToken) => inner.ReadRangeAsync(path, offset, buffer, cancellationToken);
     public Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken) => inner.HashAsync(path, cancellationToken);
+    public Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken) => inner.ReadThroughAsync(path, reader, cancellationToken);
     public Task<bool> MoveAsync(string from, string to, CancellationToken cancellationToken) => inner.MoveAsync(from, to, cancellationToken);
     public Task DeleteFileAsync(string path, CancellationToken cancellationToken) => inner.DeleteFileAsync(path, cancellationToken);
     public Task DeleteFolderAsync(string folder, CancellationToken cancellationToken) => inner.DeleteFolderAsync(folder, cancellationToken);

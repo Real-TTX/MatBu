@@ -1,10 +1,13 @@
+using System.Collections.Concurrent;
+
 namespace MatBu.Services.Repository;
 
 /// <summary>
 /// Metadata blocks that were seen lately, on this computer: the manifest of the last version is needed at every run and must not come over the line (or from
-/// a sleeping NAS) every time. A block in the cache is checked like any other, so a damaged file only costs a new read.
+/// a sleeping NAS) every time. A block in the cache is checked like any other, so a damaged file only costs a new read. Those of an encrypted repository are sealed:
+/// they hold the names of files.
 /// </summary>
-public sealed class MetadataCache(string folder, long limitBytes = 512L * 1024 * 1024)
+public sealed class MetadataCache(string folder, long limitBytes = 512L * 1024 * 1024, LocalSeal? seal = null)
 {
     private readonly Lock _gate = new();
     private long _size = -1;
@@ -15,6 +18,7 @@ public sealed class MetadataCache(string folder, long limitBytes = 512L * 1024 *
         try
         {
             var bytes = File.ReadAllBytes(path);
+            if (seal is not null) bytes = seal.Open(bytes, id.ToString());
             var header = PackFormat.ReadRecordHeader(bytes);
             if (header.Id != id || bytes.Length != PackFormat.RecordHeaderLength + header.StoredLength) throw new InvalidDataException();
             var chunk = new StoredChunk(id, ChunkKind.Metadata, header.Encoding, header.RawLength, bytes.AsMemory(PackFormat.RecordHeaderLength));
@@ -38,15 +42,13 @@ public sealed class MetadataCache(string folder, long limitBytes = 512L * 1024 *
             if (File.Exists(path)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var partial = $"{path}.{Guid.NewGuid():N}.tmp";
-            var header = new byte[PackFormat.RecordHeaderLength];
-            PackFormat.WriteRecordHeader(header, chunk);
-            using (var output = File.Create(partial, 4096))
-            {
-                output.Write(header);
-                output.Write(chunk.Data.Span);
-            }
+            var record = new byte[PackFormat.RecordHeaderLength + chunk.Data.Length];
+            PackFormat.WriteRecordHeader(record, chunk);
+            chunk.Data.Span.CopyTo(record.AsSpan(PackFormat.RecordHeaderLength));
+            if (seal is not null) record = seal.Seal(record, chunk.Id.ToString());
+            File.WriteAllBytes(partial, record);
             File.Move(partial, path, overwrite: true);
-            Grow(header.Length + chunk.Data.Length);
+            Grow(record.Length);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* a cache that cannot be written is only slower */ }
     }
@@ -87,4 +89,14 @@ public sealed class MetadataCache(string folder, long limitBytes = 512L * 1024 *
         var name = id.ToString();
         return Path.Combine(folder, name[..2], name);
     }
+}
+
+/// <summary>One cache for everything that may lie on this computer readably, and one per key for the rest.</summary>
+public sealed class MetadataCaches(string folder)
+{
+    private readonly ConcurrentDictionary<string, MetadataCache> _caches = new();
+
+    public MetadataCache For(LocalSeal? seal) => seal is null
+        ? _caches.GetOrAdd("", _ => new MetadataCache(folder))
+        : _caches.GetOrAdd(seal.KeyId, id => new MetadataCache($"{folder}-{id[..16]}", seal: seal));
 }

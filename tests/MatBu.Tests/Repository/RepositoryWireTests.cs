@@ -144,6 +144,8 @@ public sealed class RepositoryWireTests
         Assert.IsType<RepositoryException>(arrived);
         Assert.DoesNotContain("geheim", arrived.Message);
         Assert.Contains("password=geheim", Assert.Single(log.Lines));
+        // The Primary has to learn which key the repository asks for.
+        Assert.Equal(("Der Schlüssel passt nicht.", "abc"), RepositoryWire.DecodeError(RepositoryWire.EncodeError(new RepositoryKeyException("Der Schlüssel passt nicht.", "abc"), log, "open")) is RepositoryKeyException key ? (key.Message, key.KeyId) : default);
         Assert.IsType<RepositorySessionLostException>(RepositoryWire.DecodeError(RepositoryWire.EncodeError(new OperationCanceledException(), log, "put")));
         Assert.IsType<RepositoryException>(RepositoryWire.DecodeError("<html>502</html>"u8));
     }

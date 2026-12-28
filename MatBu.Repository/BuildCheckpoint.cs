@@ -57,7 +57,7 @@ internal sealed record CheckpointOutcome
 
 /// <summary>
 /// "progress.json" in the state folder of a job: how far a run has come, written after everything it names lies safely in the repository. Line 1 is the
-/// content, line 2 its SHA-256; a file that does not fit is ignored, because without it a run only takes longer.
+/// content, line 2 its SHA-256; a file that does not fit is ignored, because without it a run only takes longer. It holds names of files, so it may be sealed.
 /// </summary>
 internal sealed record BuildCheckpoint
 {
@@ -77,8 +77,8 @@ internal sealed record BuildCheckpoint
     public IReadOnlyList<CheckpointFile> Files { get; init; } = [];
     public CheckpointOutcome? Outcome { get; init; }
 
-    public static BuildCheckpoint? Load(string stateFolder) => StateFile.Load<BuildCheckpoint>(stateFolder, FileName) is { Version: CurrentVersion } checkpoint ? checkpoint : null;
-    public void Save(string stateFolder) => StateFile.Save(stateFolder, FileName, this);
+    public static BuildCheckpoint? Load(string stateFolder, LocalSeal? seal = null) => StateFile.Load<BuildCheckpoint>(stateFolder, FileName, seal) is { Version: CurrentVersion } checkpoint ? checkpoint : null;
+    public void Save(string stateFolder, LocalSeal? seal = null) => StateFile.Save(stateFolder, FileName, this, seal);
     public static void Delete(string stateFolder) => File.Delete(Path.Combine(stateFolder, FileName));
 }
 
@@ -93,30 +93,29 @@ internal sealed record LastRun(string SnapshotId, ScanWindow Scan)
 
 internal static class StateFile
 {
-    /// <summary>Null when it is not there, damaged or not readable.</summary>
-    public static T? Load<T>(string folder, string name) where T : class
+    /// <summary>Null when it is not there, damaged, not readable or sealed with another key.</summary>
+    public static T? Load<T>(string folder, string name, LocalSeal? seal = null) where T : class
     {
         try
         {
-            var bytes = File.ReadAllBytes(Path.Combine(folder, name)).AsSpan();
+            var file = File.ReadAllBytes(Path.Combine(folder, name));
+            var bytes = (seal is null ? file : seal.Open(file, name)).AsSpan();
             var end = bytes.IndexOf((byte)'\n');
             if (end <= 0 || !Encoding.ASCII.GetString(bytes[(end + 1)..]).Trim().Equals(Convert.ToHexStringLower(SHA256.HashData(bytes[..end])), StringComparison.Ordinal)) return null;
             return RepositoryJson.FromBytes<T>(bytes[..end]);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidDataException) { return null; }
     }
 
-    public static void Save<T>(string folder, string name, T value)
+    public static void Save<T>(string folder, string name, T value, LocalSeal? seal = null)
     {
         var json = RepositoryJson.ToBytes(value);
+        byte[] content = [.. json, (byte)'\n', .. Encoding.ASCII.GetBytes(Convert.ToHexStringLower(SHA256.HashData(json))), (byte)'\n'];
         var path = Path.Combine(folder, name);
         var partial = path + ".partial";
         using (var output = File.Create(partial))
         {
-            output.Write(json);
-            output.Write("\n"u8);
-            output.Write(Encoding.ASCII.GetBytes(Convert.ToHexStringLower(SHA256.HashData(json))));
-            output.Write("\n"u8);
+            output.Write(seal is null ? content : seal.Seal(content, name));
             output.Flush(flushToDisk: true);
         }
         File.Move(partial, path, overwrite: true);

@@ -33,7 +33,7 @@ public sealed class SnapshotRunner(SnapshotSourceFactory sources, SnapshotBuilde
     }
 
     public Task<SnapshotRunResult> RunAsync(SnapshotOrder order, IRepositorySession session, IProgress<SnapshotProgress>? progress, CancellationToken cancellationToken) =>
-        _backup.RunAsync(() => sources.Create(order.Source, order.SourceName), order.Group, order.RunId, order.Task, session, progress, cancellationToken);
+        _backup.RunAsync(() => sources.Create(order.Source, order.SourceName), order.Group, order.RunId, order.Task, session, progress, cancellationToken, order.Target?.ReadKey());
 }
 
 /// <summary>Turns the source object of a job into something <see cref="SnapshotBuilder"/> can read.</summary>

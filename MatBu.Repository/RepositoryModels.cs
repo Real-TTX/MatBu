@@ -23,6 +23,15 @@ public sealed class RepositoryOwnershipException(string message) : RepositoryExc
 /// <summary>MatBu knows a repository at this place, but it is not there: usually a share that is not mounted. Never answered with a new, empty repository.</summary>
 public sealed class RepositoryNotFoundException(string message) : RepositoryException(message);
 
+/// <summary>
+/// The repository is encrypted and its key is missing or another one, or it is not encrypted although it should be. Nothing was read from it or changed in it.
+/// </summary>
+public sealed class RepositoryKeyException(string message, string keyId = "") : RepositoryException(message)
+{
+    /// <summary>The <see cref="RepositoryKey.Id"/> of the key that fits; empty when the repository is not encrypted.</summary>
+    public string KeyId { get; } = keyId;
+}
+
 /// <summary>Blocks a version needs are missing or damaged.</summary>
 public sealed class RepositoryDamagedException(string message, IReadOnlyList<ChunkId>? chunks = null) : RepositoryException(message)
 {
@@ -43,6 +52,8 @@ public sealed record RepositoryDescription
 {
     public const string FormatName = "matbu-repository";
     public const int CurrentVersion = 1;
+    /// <summary>Of a repository with <see cref="Encryption"/>; everybody who does not know it has to refuse.</summary>
+    public const int EncryptedVersion = 2;
 
     public string Format { get; init; } = FormatName;
     public int FormatVersion { get; init; } = CurrentVersion;
@@ -51,6 +62,17 @@ public sealed record RepositoryDescription
     public string Name { get; init; } = "";
     public DateTimeOffset CreatedUtc { get; init; }
     public string Chunker { get; init; } = FastCdc.Name;
+    /// <summary>Null: the files of the repository are readable for everybody.</summary>
+    public RepositoryEncryption? Encryption { get; init; }
+}
+
+/// <summary>How the files of a repository are encrypted, and with which key (<see cref="RepositoryKey.Id"/>).</summary>
+public sealed record RepositoryEncryption
+{
+    public const string AesGcm = "aes-256-gcm-64k-v1";
+
+    public string Method { get; init; } = AesGcm;
+    public string KeyId { get; init; } = "";
 }
 
 /// <summary>
