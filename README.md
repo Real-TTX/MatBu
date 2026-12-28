@@ -194,12 +194,13 @@ Der Aufbau der Dateien steht in [docs/REPOSITORY-FORMAT.md](docs/REPOSITORY-FORM
 
 Ohne Verschlüsselung kann jeder, der an das Ziel kommt, die Daten lesen. Für ein Ziel außer Haus oder auf einem fremden NAS deshalb unter **Objects → Ziel** die Option **Sicherungen verschlüsseln** einschalten. Dann sind dort weder Dateinamen noch Inhalte lesbar.
 
-1. Die Option vor der ersten Sicherung einschalten. Liegt dort schon etwas, lässt sie sich nicht mehr ändern.
+1. Die Option vor der ersten Sicherung einschalten. Liegt dort schon etwas oder läuft gerade eine Sicherung dorthin, lässt sie sich nicht mehr ändern.
 2. Nach dem Speichern zeigt MatBu den **Wiederherstellungsschlüssel**. Kopieren oder als Textdatei herunterladen, getrennt vom Ziel aufbewahren und **Ich habe den Schlüssel aufbewahrt** bestätigen. Vorher schreibt kein Job dorthin.
 
 **Ohne Schlüssel sind die Sicherungen verloren.** Solange der Server läuft, zeigt er ihn Administratoren auf der Seite **Repository** noch einmal. Nach einem Serverausfall fragt ein neues MatBu dort danach.
 
 - Vorhandene Sicherungen verschlüsseln: ein neues, verschlüsseltes Ziel anlegen und es im Job als **zweites Ziel** wählen. MatBu kopiert die Versionen dorthin, ohne die Quelle noch einmal zu lesen. Das erste Ziel bleibt, wie es ist.
+- Der Schlüssel gehört zum Ordner: Ein zweites Object für denselben Ordner nimmt denselben Schlüssel. Erst mit dem letzten wird er gelöscht.
 - Ein verschlüsseltes Ziel nimmt nur die Methode **Deduplizierend**, Proxmox VE direkt in MatBu und Computer von Personen. Ältere Methoden und Time Machine lehnt MatBu dort ab, ebenso ein Restore in diesen Ordner.
 - Eine Secondary am Ziel bekommt den Schlüssel bei jeder Aufgabe und behält ihn nur im Arbeitsspeicher. Startet sie neu, während die Primary nicht erreichbar ist, warten direkte Sicherungen von Proxmox, bis die Primary wieder da ist. Eine Secondary mit einer älteren Version lehnt MatBu für ein solches Ziel ab.
 - Zu sehen bleiben am Ziel Zahl, Größe und Zeit der Dateien. Was genau verschlüsselt ist und wie, steht in [docs/REPOSITORY-FORMAT.md](docs/REPOSITORY-FORMAT.md#verschlüsselt).

@@ -133,6 +133,7 @@ Alles andere wird mit HKDF-SHA256 daraus abgeleitet:
 | Schlüssel für das Salz | 32 | leer | `MatBu salt v1` |
 | Schlüssel einer Datei | 32 | Salz aus ihrem Kopf | `MatBu file v1`, ein Nullbyte, der Name der Datei ohne Ordner |
 | Schlüssel für das, was auf dem Server liegt | 32 | leer | `MatBu local v1` |
+| Schlüssel für Dateilisten auf anderen Rechnern | 32 | leer | `MatBu state v1`, daraus noch einmal `MatBu local v1` |
 
 ### Datei
 
@@ -162,7 +163,9 @@ Wer nur das Ziel hat, sieht Zahl, Größe und Zeit der Dateien, wann es Versione
 
 ### Was auf dem Server liegt
 
-In `/data` der Instanz, die das Ziel öffnet, liegen Kopien aus dem Repository: im Index die Dateien der Versionen, daneben ein Zwischenspeicher der Verzeichnisse und der Stand unterbrochener Läufe. Bei einem verschlüsselten Repository sind sie mit dem Schlüssel aus der letzten Zeile der Tabelle oben verschlüsselt. Lesbar bleiben dort die SHA-256 der Blöcke, ihre Längen, Zeiten und die Gruppen wie `task/<Kennung>` oder `pve/<Zugang>/vm/100`.
+In `/data` der Instanz, die das Ziel öffnet, liegen Kopien aus dem Repository: im Index die Dateien der Versionen, daneben ein Zwischenspeicher der Verzeichnisse und der Stand unterbrochener Läufe. Bei einem verschlüsselten Repository sind sie mit dem Schlüssel `MatBu local v1` aus der Tabelle oben verschlüsselt. Lesbar bleiben dort die SHA-256 der Blöcke, ihre Längen, Zeiten und die Gruppen wie `task/<Kennung>` oder `pve/<Zugang>/vm/100`.
+
+Auch wer nur die Quelle liest, eine Version anzeigt oder zurückschreibt, merkt sich Dateilisten. Diese sind mit `MatBu state v1` verschlüsselt, wenn das Repository verschlüsselt ist oder auf demselben Rechner ein verschlüsseltes Ziel liegt. Mit diesem Schlüssel lässt sich am Ziel nichts öffnen. Während ein Docker-Volume gesichert wird, liegt sein Inhalt lesbar in einer temporären Datei ohne Namen; sie verschwindet mit dem Lauf, auch wenn er abgebrochen wird.
 
 Den Schlüssel selbst speichert nur die Primary, geschützt wie die Passwörter der Ziele. Eine Secondary bekommt ihn bei jeder Aufgabe und behält ihn nur im Arbeitsspeicher.
 
@@ -191,6 +194,6 @@ docker run --rm -v /mnt/nas/backup:/ziel:ro -v ./schluessel.txt:/schluessel.txt:
 - **Index auf dem Server fehlt oder ist beschädigt:** nichts zu tun, MatBu baut ihn aus dem Ziel neu auf. Die Liste der absichtlich gelöschten Versionen übernimmt es aus dem beschädigten, wenn sie noch lesbar ist.
 - **Blockdatei beschädigt oder weg:** Betroffen sind nur die Dateien, deren Blöcke darin lagen. Die nächste Sicherung schickt die Blöcke erneut, solange die Quelle sie noch hat, und die Version wird wieder vollständig.
 - **Datei einer Version beschädigt:** MatBu schreibt sie aus der Kopie in seinem Index neu. Ohne diese Kopie ist nur diese Version verloren.
-- **`repository.json` fehlt:** Sie enthält `{"format":"matbu-repository","formatVersion":1,"minReaderVersion":1,"id":"…","name":"…","createdUtc":"…","chunker":"fastcdc-1"}`. Die `id` steht als `repositoryId` in jeder Version. Verschlüsselt sind beide Versionsnummern 2, und `encryption` gehört dazu; die `keyId` ergibt sich aus dem Schlüssel.
+- **`repository.json` fehlt:** Sie enthält `{"format":"matbu-repository","formatVersion":1,"minReaderVersion":1,"id":"…","name":"…","createdUtc":"…","chunker":"fastcdc-1"}`. Die `id` steht als `repositoryId` in jeder Version. Verschlüsselt sind beide Versionsnummern 2, und `encryption` gehört dazu; die `keyId` ergibt sich aus dem Schlüssel. Ohne den passenden Schlüssel legt MatBu über verschlüsselten Dateien kein neues Repository an und lässt sie liegen.
 - **Der Wiederherstellungsschlüssel ist weg:** Solange die Primary läuft, zeigt sie ihn Administratoren auf der Seite des Repositorys. Sonst kann niemand mehr etwas lesen.
 - **Verschlüsselte Blockdatei ohne ihr Ende, Index verloren:** Aus einer lesbaren holt MatBu die Blöcke am Anfang heraus, aus einer verschlüsselten nicht. Sie bleibt liegen und gilt als beschädigt.
