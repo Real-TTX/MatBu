@@ -40,7 +40,7 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
         modelBuilder.Entity<UserSession>().ToTable("UserSession");
         modelBuilder.Entity<SmbCredential>().ToTable("SmbCredential");
         modelBuilder.Entity<TargetKey>().ToTable("TargetKey");
-        modelBuilder.Entity<TargetKey>().HasIndex(x => x.ObjectId).IsUnique();
+        modelBuilder.Entity<TargetKey>().HasIndex(x => x.ObjectId).IsUnique().HasFilter("ObjectId > 0");
         modelBuilder.Entity<TransferJob>().ToTable("TransferJob");
         modelBuilder.Entity<JobStep>().ToTable("JobStep");
         modelBuilder.Entity<SecondaryCommand>().ToTable("SecondaryCommand");

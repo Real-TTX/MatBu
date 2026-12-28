@@ -106,7 +106,7 @@ public class RepositoryModel : AppPageModel
     public async Task<IActionResult> OnPostForget(CancellationToken cancellationToken)
     {
         ModelState.Clear();
-        return Done(await TryRunAsync(() => RepositoryLogic.ForgetAsync(Biz, Id, cancellationToken)), "Der nächste Lauf legt an diesem Ziel ein neues Repository an.");
+        return Done(await TryRunAsync(() => RepositoryLogic.ForgetAsync(Biz, Id, cancellationToken)), RepositoryLogic.KeyHint(Biz, Id) ?? "Der nächste Lauf legt an diesem Ziel ein neues Repository an.");
     }
 
     public async Task<IActionResult> OnPostDeleteVersion(string version, CancellationToken cancellationToken)

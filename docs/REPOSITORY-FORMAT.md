@@ -167,7 +167,7 @@ In `/data` der Instanz, die das Ziel öffnet, liegen Kopien aus dem Repository: 
 
 Auch wer nur die Quelle liest, eine Version anzeigt oder zurückschreibt, merkt sich Dateilisten. Diese sind mit `MatBu state v1` verschlüsselt, wenn das Repository verschlüsselt ist oder auf demselben Rechner ein verschlüsseltes Ziel liegt. Mit diesem Schlüssel lässt sich am Ziel nichts öffnen. Während ein Docker-Volume gesichert wird, liegt sein Inhalt lesbar in einer temporären Datei ohne Namen; sie verschwindet mit dem Lauf, auch wenn er abgebrochen wird.
 
-Den Schlüssel selbst speichert nur die Primary, geschützt wie die Passwörter der Ziele. Eine Secondary bekommt ihn bei jeder Aufgabe und behält ihn nur im Arbeitsspeicher.
+Den Schlüssel selbst speichert nur die Primary, geschützt wie die Passwörter der Ziele. Einen bestätigten behält sie, auch wenn sein Ziel gelöscht wird. Eine Secondary bekommt ihn bei jeder Aufgabe und behält ihn nur im Arbeitsspeicher.
 
 ## Ohne MatBu-Server lesen
 
@@ -195,5 +195,5 @@ docker run --rm -v /mnt/nas/backup:/ziel:ro -v ./schluessel.txt:/schluessel.txt:
 - **Blockdatei beschädigt oder weg:** Betroffen sind nur die Dateien, deren Blöcke darin lagen. Die nächste Sicherung schickt die Blöcke erneut, solange die Quelle sie noch hat, und die Version wird wieder vollständig.
 - **Datei einer Version beschädigt:** MatBu schreibt sie aus der Kopie in seinem Index neu. Ohne diese Kopie ist nur diese Version verloren.
 - **`repository.json` fehlt:** Sie enthält `{"format":"matbu-repository","formatVersion":1,"minReaderVersion":1,"id":"…","name":"…","createdUtc":"…","chunker":"fastcdc-1"}`. Die `id` steht als `repositoryId` in jeder Version. Verschlüsselt sind beide Versionsnummern 2, und `encryption` gehört dazu; die `keyId` ergibt sich aus dem Schlüssel. Ohne den passenden Schlüssel legt MatBu über verschlüsselten Dateien kein neues Repository an und lässt sie liegen.
-- **Der Wiederherstellungsschlüssel ist weg:** Solange die Primary läuft, zeigt sie ihn Administratoren auf der Seite des Repositorys. Sonst kann niemand mehr etwas lesen.
+- **Der Wiederherstellungsschlüssel ist weg:** Solange die Primary läuft, zeigt sie ihn Administratoren auf der Seite des Repositorys. Wurde das Ziel in MatBu gelöscht, den Ordner dort wieder eintragen: Die Primary kennt den Schlüssel noch. Sonst kann niemand mehr etwas lesen.
 - **Verschlüsselte Blockdatei ohne ihr Ende, Index verloren:** Aus einer lesbaren holt MatBu die Blöcke am Anfang heraus, aus einer verschlüsselten nicht. Sie bleibt liegen und gilt als beschädigt.

@@ -17,16 +17,24 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
 {
     public static bool CanHoldRepository(ObjectKind kind) => kind is ObjectKind.LocalFolder or ObjectKind.Smb;
 
-    /// <summary>With the credentials and, for an encrypted target, with its key. Nobody writes there before somebody has said that the key is kept safely.</summary>
+    /// <summary>
+    /// With the credentials and, for an encrypted target, with its key. Nobody writes there before somebody has said that the key is kept safely, nor while it is missing:
+    /// also when the repository is gone, or a readable one would begin at a target that everybody takes for an encrypted one.
+    /// </summary>
     public RepositoryTarget Describe(BackupObject target, bool isForWriting)
     {
         var place = PlaceOf(target);
-        // While the key is missing the repository itself says so, or that it is gone and another one may begin.
-        if (store.Query(data => RepositoryRules.FindKey(data, target)) is not { HasKey: true } stored) return place;
-        if (isForWriting && stored.ConfirmedDate is null) throw new RepositoryException(ExplainUnconfirmed(store.Query(data => data.Objects.FirstOrDefault(item => item.Id == stored.ObjectId)) ?? target));
-        var key = store.UnprotectTargetKey(stored)
-            ?? throw new RepositoryKeyException($"Der Schlüssel des Ziels „{target.Name}“ ist nicht mehr lesbar. Bitte auf der Seite seines Repositorys den Wiederherstellungsschlüssel eingeben.", stored.KeyId);
-        return place with { Encrypted = true, Key = key.ToRecoveryText() };
+        if (store.Query(data => RepositoryRules.FindKey(data, target)) is not { } stored) return place;
+        var key = store.UnprotectTargetKey(stored);
+        if (isForWriting)
+        {
+            // A confirmed key may fit again: for a while another folder was mounted there.
+            if (key is null || stored is { IsKeyMissing: true, ConfirmedDate: null })
+                throw new RepositoryKeyException($"Für das Ziel „{target.Name}“ fehlt der Schlüssel. Bitte auf der Seite seines Repositorys den Wiederherstellungsschlüssel eingeben oder dort neu anfangen.", stored.FoundKeyId);
+            if (stored.ConfirmedDate is null) throw new RepositoryException(ExplainUnconfirmed(store.Query(data => data.Objects.FirstOrDefault(item => item.Id == stored.ObjectId)) ?? target));
+        }
+        // Whoever only reads without a key hears from the repository itself that it needs one, or that it is gone.
+        return key is null ? place : place with { Encrypted = true, Key = key.ToRecoveryText() };
     }
 
     public static string ExplainUnconfirmed(BackupObject target) =>
@@ -58,7 +66,7 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
     {
         try
         {
-            await using var session = await OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage },
+            await using var session = await OpenAsGivenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage },
                 new RepositoryOpenOrder { Target = PlaceOf(target) with { Encrypted = true, Key = key.ToRecoveryText() }, Mode = RepositoryOpenMode.Existing }, cancellationToken);
         }
         // The key fits, but another MatBu has worked there until now: the next step is to take the repository over.
@@ -85,7 +93,10 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
             new RepositoryOpenOrder { Target = Describe(target, isForWriting: false), Mode = RepositoryOpenMode.TakeOver }, cancellationToken);
     }
 
-    /// <summary>After somebody deleted the folder on purpose: the next backup may start a new repository. One that is there after all stays known.</summary>
+    /// <summary>
+    /// After somebody deleted the folder on purpose: the next backup may start a new repository. One that is there after all stays known. An encrypted target stays one:
+    /// when its key was missing it gets a new one, which a person has to keep first.
+    /// </summary>
     public async Task ForgetAsync(BackupObject target, CancellationToken cancellationToken)
     {
         try
@@ -93,11 +104,28 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
             await using var session = await OpenAsync(target, new SessionRequest { Purpose = SessionPurpose.Manage },
                 new RepositoryOpenOrder { Target = Describe(target, isForWriting: false), Mode = RepositoryOpenMode.Existing, Forget = true }, cancellationToken);
         }
-        // With the repository its key is gone as well.
-        catch (RepositoryNotFoundException) { RememberWantedKey(target, ""); }
+        catch (RepositoryNotFoundException)
+        {
+            store.Update(data =>
+            {
+                if (RepositoryRules.FindKey(data, target) is not { } stored) return;
+                if (store.UnprotectTargetKey(stored) is null) store.SetTargetKey(data, stored.ObjectId, RepositoryKey.Create(), isConfirmed: false, userId: 0);
+                stored.FoundKeyId = "";
+            });
+        }
     }
 
     private async Task<IRepositorySession> OpenAsync(BackupObject target, SessionRequest request, RepositoryOpenOrder order, CancellationToken cancellationToken)
+    {
+        try { return await OpenAsGivenAsync(target, request, order, cancellationToken); }
+        // MatBu had the right key after all and has just taken it (RememberFoundKey), so nobody has to be asked.
+        catch (RepositoryKeyException ex) when (ex.KeyId.Length > 0 && store.Query(data => RepositoryRules.FindKey(data, target)) is { } stored && stored.KeyId == ex.KeyId && store.UnprotectTargetKey(stored) is { } key)
+        {
+            return await OpenAsGivenAsync(target, request, order with { Target = order.Target with { Encrypted = true, Key = key.ToRecoveryText() } }, cancellationToken);
+        }
+    }
+
+    private async Task<IRepositorySession> OpenAsGivenAsync(BackupObject target, SessionRequest request, RepositoryOpenOrder order, CancellationToken cancellationToken)
     {
         var instance = store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId))
             ?? throw new RepositoryException($"Die Instanz des Ziels „{target.Name}“ gibt es nicht mehr.");
@@ -106,8 +134,9 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
             var session = await OpenAsync(instance, request, order, cancellationToken);
             try
             {
-                if (order.Mode == RepositoryOpenMode.CreateIfNew) RememberRepository(target, session.Info.RepositoryId, order.Target.ReadKey()?.Id ?? "");
-                RememberWantedKey(target, "");
+                var keyId = order.Target.ReadKey()?.Id ?? "";
+                if (order.Mode == RepositoryOpenMode.CreateIfNew) RememberRepository(target, session.Info.RepositoryId, keyId);
+                RememberFoundKey(target, keyId);
                 return session;
             }
             catch
@@ -118,8 +147,13 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
         }
         catch (RepositoryKeyException ex) when (ex.KeyId.Length > 0)
         {
-            // From now on the page of the repository asks for it.
-            RememberWantedKey(target, ex.KeyId);
+            RememberFoundKey(target, ex.KeyId);
+            throw;
+        }
+        // Another MatBu has worked there until now. That comes after the key, so this one fits.
+        catch (RepositoryOwnershipException)
+        {
+            RememberFoundKey(target, order.Target.ReadKey()?.Id ?? "");
             throw;
         }
     }
@@ -150,19 +184,27 @@ public sealed class RepositoryAccess(PersistentStore store, RepositoryHost host,
         });
     }
 
-    private void RememberWantedKey(BackupObject target, string keyId)
+    /// <summary>
+    /// Which key the repository has that lies there; empty for a readable one. A key MatBu has already, from another target or kept from one that is gone, it takes by
+    /// itself. For any other the page of the repository asks from now on.
+    /// </summary>
+    private void RememberFoundKey(BackupObject target, string keyId)
     {
-        var known = store.Query(data => RepositoryRules.FindKey(data, target));
-        // Somebody has only tried another one.
-        if (known is { HasKey: true } && known.KeyId == keyId && store.UnprotectTargetKey(known) is not null) keyId = "";
-        if ((known?.WantedKeyId ?? "") == keyId) return;
+        if ((store.Query(data => RepositoryRules.FindKey(data, target))?.FoundKeyId ?? "") == keyId) return;
         store.Update(data =>
         {
+            // Deleted while its repository was being opened.
+            if (data.Objects.All(item => item.Id != target.Id)) return;
             var now = DateTimeOffset.UtcNow;
             var stored = RepositoryRules.FindKey(data, target);
+            if (keyId.Length == 0 && stored is { HasKey: false })
+            {
+                data.TargetKeys.Remove(stored);
+                return;
+            }
             if (stored is null) data.TargetKeys.Add(stored = new TargetKey { Id = store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = target.Id, CreateDate = now });
-            (stored.WantedKeyId, stored.UpdateDate) = (keyId, now);
-            if (keyId.Length == 0 && !stored.HasKey) data.TargetKeys.Remove(stored);
+            (stored.FoundKeyId, stored.UpdateDate) = (keyId, now);
+            if (stored.IsKeyMissing && store.FindConfirmedKey(data, keyId) is { } key) store.SetTargetKey(data, stored.ObjectId, key, isConfirmed: true, userId: 0);
         });
     }
 

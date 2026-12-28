@@ -5,8 +5,9 @@ using MatBu.Services.Repository;
 namespace MatBu.Logic;
 
 /// <summary>
-/// Whether a target is encrypted, and what becomes of its key while objects are changed, moved and deleted. The key belongs to the place
-/// (<see cref="RepositoryRules.FindKey"/>): it never goes with one object while another one still backs up there, and nobody chooses any more once something was written.
+/// Whether a target is encrypted, and which key it has while objects are changed, moved and deleted. The key belongs to the place (<see cref="RepositoryRules.FindKey"/>):
+/// it never goes with one object while another one still backs up there, and nobody chooses any more once something was written. Whatever is removed or replaced here, a
+/// confirmed key stays in the database (PersistentStore.KeepConfirmedKeys).
 /// </summary>
 internal static class TargetEncryption
 {
@@ -15,15 +16,14 @@ internal static class TargetEncryption
     /// <summary>Nothing lies there yet: a repository stays as it was made.</summary>
     public static bool CanChange(AppData data, BackupObject target) => FindUse(data, target, IdsAt(data, target), RepositoryRules.FindKey(data, target)) is null;
 
-    /// <summary>With this object goes the only key of the backups there.</summary>
-    public static bool IsLastWithKey(AppData data, BackupObject item) => RepositoryRules.FindKey(data, item) is { HasKey: true } && FindHeir(data, item, item) is null;
-
     /// <summary>
     /// After <paramref name="item"/> was changed, still inside the same update: an exception takes everything back. <paramref name="before"/>: the place it named until now,
     /// null for a new object. <paramref name="wish"/> null leaves it as it is.
     /// </summary>
     public static void Apply(Biz biz, AppData data, BackupObject? before, BackupObject item, bool? wish)
     {
+        // One that only now becomes a target is like a new one: its empty box says nothing about what others have there already.
+        if (before is not null && !RepositoryLogic.CanHoldRepository(before)) before = null;
         if (before is not null && !RepositoryRules.IsSamePlace(before, item)) Move(biz, data, before, item, wish);
         else Stay(biz, data, item, wish, isNew: before is null);
     }
@@ -68,7 +68,7 @@ internal static class TargetEncryption
         var heir = FindHeir(data, before, item);
         if (old is not null && old.ObjectId == item.Id && heir is not null)
         {
-            Copy(biz, data, old, heir.Id).WantedKeyId = old.WantedKeyId;
+            Copy(biz, data, old, heir.Id).FoundKeyId = old.FoundKeyId;
             if (data.Repositories.All(record => record.ObjectId != heir.Id) && data.Repositories.FirstOrDefault(record => record.ObjectId == item.Id) is { } known)
             {
                 var copy = new RepositoryRecord { Id = biz.Store.NextId(data.Repositories.Select(record => record.Id)), ObjectId = heir.Id, RepositoryId = known.RepositoryId };
@@ -83,8 +83,6 @@ internal static class TargetEncryption
         var own = data.TargetKeys.FirstOrDefault(row => row.ObjectId == item.Id);
         if (!RepositoryLogic.CanHoldRepository(item) || wish == false && old is not null)
         {
-            // Nobody at the old place would have the key any more.
-            if (old is not null && heir is null && FindUse(data, before, [item.Id], old) is { } use) throw new BizException(use, Field);
             if (own is not null) data.TargetKeys.Remove(own);
             own = old = null;
             if (there is null || !RepositoryLogic.CanHoldRepository(item)) return;
@@ -92,19 +90,17 @@ internal static class TargetEncryption
 
         if (there is not null)
         {
-            if (old is { HasKey: true } && old.KeyId != (there.HasKey ? there.KeyId : there.WantedKeyId))
+            if (old is { HasKey: true } && old.KeyId != there.KeyId)
                 throw new BizException("An diesem Ort liegt schon ein Repository mit einem anderen Schlüssel. Bitte einen anderen Ordner nehmen.", "Input.Location");
             RequireNothingReadable(data, [item.Id]);
-            // MatBu has been looking for this one there.
-            if (!there.HasKey && old is { HasKey: true }) Copy(biz, data, old, there.ObjectId);
             if (own is not null) data.TargetKeys.Remove(own);
             return;
         }
         if (old is null && wish != true) return;
         // Its own backups are at the old place, but readable ones among them would be taken for encrypted ones.
         RequireEncryptable(data, item, old is null ? [.. others, item.Id] : others, [.. others, item.Id]);
-        // What the repository at the old place asked for does not matter any more.
-        if (own is not null) own.WantedKeyId = "";
+        // What lies at the old place does not matter any more.
+        if (own is not null) own.FoundKeyId = "";
         if (old is { HasKey: true }) Copy(biz, data, old, item.Id);
         else biz.Store.SetTargetKey(data, item.Id, RepositoryKey.Create(), isConfirmed: false, biz.UserId);
     }
@@ -113,7 +109,7 @@ internal static class TargetEncryption
     {
         var row = data.TargetKeys.FirstOrDefault(item => item.ObjectId == objectId);
         if (row is null) data.TargetKeys.Add(row = new TargetKey { Id = biz.Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = objectId });
-        (row.KeyId, row.ProtectedKey, row.ConfirmedDate, row.WantedKeyId) = (key.KeyId, key.ProtectedKey, key.ConfirmedDate, "");
+        (row.KeyId, row.ProtectedKey, row.ConfirmedDate, row.FoundKeyId) = (key.KeyId, key.ProtectedKey, key.ConfirmedDate, "");
         biz.Stamp(row, created: row.CreateDate == default);
         return row;
     }
@@ -129,7 +125,7 @@ internal static class TargetEncryption
     {
         // Nothing is written to an encrypted target before its key is confirmed.
         var mayBeWritten = key is not { HasKey: true, ConfirmedDate: null };
-        if (key is { WantedKeyId.Length: > 0 } ||
+        if (key is { FoundKeyId.Length: > 0 } ||
             data.Repositories.Any(item => ids.Contains(item.ObjectId) && item.RepositoryId.Length > 0) ||
             // Readable archives also lie there when the object they were made with is gone; a repository says itself whether it is encrypted.
             data.TransferJobs.Any(item => TransferJobLogic.IsBackupVersion(item) && (ids.Contains(item.TargetObjectId) || item.Method != BackupMethod.Deduplicated && IsAt(item, place))) ||

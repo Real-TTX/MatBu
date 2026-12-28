@@ -6,6 +6,16 @@ namespace MatBu.Tests.Repository;
 /// <summary>Looks through folders for what must not be found in them.</summary>
 internal static class Secrets
 {
+    /// <summary>What a new server knows about keys: nothing. MatBu itself never forgets a confirmed one, so this goes past it.</summary>
+    public static void ForgetKeys(string dataPath)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(dataPath, "matbu.db")}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM TargetKey";
+        command.ExecuteNonQuery();
+    }
+
     /// <summary>Every form in which the key of a repository could lie around.</summary>
     public static Dictionary<string, byte[]> FormsOf(RepositoryKey key)
     {

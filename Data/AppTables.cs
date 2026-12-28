@@ -21,9 +21,14 @@ internal sealed class ReadOnlyTables(MatBuDbContext db) : IAppTables
 internal sealed class TrackedTables(MatBuDbContext db) : IAppTables
 {
     private readonly List<Action> _apply = [];
+    private readonly HashSet<Type> _loaded = [];
+
+    /// <summary>Whether somebody has asked for this table; only then something in it can have changed.</summary>
+    public bool IsLoaded<T>() => _loaded.Contains(typeof(T));
 
     public List<T> Load<T>() where T : class
     {
+        _loaded.Add(typeof(T));
         var rows = db.Set<T>().ToList();
         var original = new HashSet<T>(rows, ReferenceEqualityComparer.Instance);
         _apply.Add(() =>

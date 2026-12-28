@@ -16,7 +16,6 @@ public class EditModel : AppPageModel
     public bool HasStoredSmbCredential { get; private set; }
     /// <summary>Whether the target is encrypted can be chosen only as long as nothing lies there.</summary>
     public bool CanChangeEncryption { get; private set; } = true;
-    private bool IsLastWithKey { get; set; }
     /// <summary>What has to be done with the key of this target before something is written there.</summary>
     public string? KeyHint => Id is null ? null : RepositoryLogic.KeyHint(Biz, Id.Value);
     public string? SmbPathSummary => BackupObjectLogic.SmbSummary(Input.Kind, Input.Location);
@@ -28,7 +27,7 @@ public class EditModel : AppPageModel
         Id is not null && RepositoryLogic.CanHoldRepository(Input) ? new ActionItem("Repository", "archive") { Url = Url.Page("/Objects/Repository", new { id = Id }) } : null,
         Id is not null && TimeMachineLogic.CanServe(Input) && (!Input.IsEncrypted || TimeMachineLogic.Get(Biz, Id.Value) is { Accesses.Count: > 0 }) ? new ActionItem("Time Machine", "monitor") { Url = Url.Page("/Objects/TimeMachine", new { id = Id }) } : null,
         ActionItem.Back(Url.Page("/Objects/Index")!),
-        Id is null ? null : ActionItem.Delete(Url.Page("/Objects/Edit", "Delete", new { id = Id })!, IsLastWithKey ? "Object wirklich löschen? Der Schlüssel seiner Sicherungen wird hier mit gelöscht." : "Object wirklich löschen?"),
+        Id is null ? null : ActionItem.Delete(Url.Page("/Objects/Edit", "Delete", new { id = Id })!, "Object wirklich löschen?"),
     ]);
 
     public IActionResult OnGet()
@@ -42,7 +41,6 @@ public class EditModel : AppPageModel
         SmbUsername = detail.CredentialUserName;
         HasStoredSmbCredential = detail.HasStoredCredential;
         CanChangeEncryption = detail.CanChangeEncryption;
-        IsLastWithKey = detail.IsLastWithKey;
         return Page();
     }
 
@@ -105,7 +103,6 @@ public class EditModel : AppPageModel
         var detail = Id is null ? null : BackupObjectLogic.Get(Biz, Id.Value);
         HasStoredSmbCredential = detail?.HasStoredCredential == true;
         CanChangeEncryption = detail?.CanChangeEncryption != false;
-        IsLastWithKey = detail?.IsLastWithKey == true;
         if (!CanChangeEncryption) Input.IsEncrypted = detail!.Object.IsEncrypted;
         var stored = detail?.Object;
         Input.LastTestDate = stored?.LastTestDate;

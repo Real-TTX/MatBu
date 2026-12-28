@@ -209,7 +209,8 @@ Ohne Verschlüsselung kann jeder, der an das Ziel kommt, die Daten lesen. Für e
 **Ohne Schlüssel sind die Sicherungen verloren.** Solange der Server läuft, zeigt er ihn Administratoren auf der Seite **Repository** noch einmal. Nach einem Serverausfall fragt ein neues MatBu dort danach.
 
 - Vorhandene Sicherungen verschlüsseln: ein neues, verschlüsseltes Ziel anlegen und es im Job als **zweites Ziel** wählen. MatBu kopiert die Versionen dorthin, ohne die Quelle noch einmal zu lesen. Das erste Ziel bleibt, wie es ist.
-- Der Schlüssel gehört zum Ordner: Ein zweites Object für denselben Ordner nimmt denselben Schlüssel. Erst mit dem letzten wird er gelöscht.
+- Der Schlüssel gehört zum Ordner: Ein zweites Object für denselben Ordner nimmt denselben Schlüssel. Einen bestätigten Schlüssel behält MatBu, auch wenn das Ziel gelöscht wird, und nimmt ihn von selbst wieder, sobald der Ordner wieder eingetragen ist.
+- Fehlt der Schlüssel, schreibt MatBu nichts an dieses Ziel. Ist er verloren, den Ordner am Ziel löschen und auf der Seite **Repository** **Neu anfangen** wählen; das Ziel bekommt dann einen neuen.
 - Ein verschlüsseltes Ziel nimmt nur die Methode **Deduplizierend**, Proxmox VE direkt in MatBu und Computer von Personen. Ältere Methoden und Time Machine lehnt MatBu dort ab, ebenso ein Restore in diesen Ordner.
 - Eine Secondary am Ziel bekommt den Schlüssel bei jeder Aufgabe und behält ihn nur im Arbeitsspeicher. Startet sie neu, während die Primary nicht erreichbar ist, warten direkte Sicherungen von Proxmox, bis die Primary wieder da ist. Eine Secondary mit einer älteren Version lehnt MatBu für ein solches Ziel ab.
 - Zu sehen bleiben am Ziel Zahl, Größe und Zeit der Dateien. Was genau verschlüsselt ist und wie, steht in [docs/REPOSITORY-FORMAT.md](docs/REPOSITORY-FORMAT.md#verschlüsselt).

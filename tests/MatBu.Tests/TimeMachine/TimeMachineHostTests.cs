@@ -203,7 +203,7 @@ public sealed class TimeMachineHostTests : IDisposable
         await StartAsync();
         TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
         await UntilAsync(() => Access("lisa").IsReady);
-        _store.Update(data => data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 5, WantedKeyId = new string('a', 32) }));
+        _store.Update(data => data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 5, FoundKeyId = new string('a', 32) }));
         Worker.Wake();
         await UntilAsync(() => Access("lisa") is { IsReady: false, ServerMessage: TimeMachineLogic.NotEncrypted });
         await UntilAsync(() => !_samba.IsRunning);

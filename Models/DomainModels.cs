@@ -94,10 +94,12 @@ public sealed class SmbCredential : AuditedEntity
 
 /// <summary>
 /// The key of an encrypted target. It belongs to the place, not to the object: another object for the same folder uses it as well (RepositoryRules.FindKey). Until
-/// <see cref="ConfirmedDate"/> nothing is written there: whoever loses the server without having kept the recovery key loses the backups as well.
+/// <see cref="ConfirmedDate"/> nothing is written there: whoever loses the server without having kept the recovery key loses the backups as well. A confirmed one never
+/// leaves the database (PersistentStore.KeepConfirmedKeys).
 /// </summary>
 public sealed class TargetKey : AuditedEntity
 {
+    /// <summary>0 = no target uses it any more; it is kept for the day its repository is met again.</summary>
     public long ObjectId { get; set; }
     /// <summary>Which key it is, as "repository.json" names it.</summary>
     public string KeyId { get; set; } = "";
@@ -105,9 +107,11 @@ public sealed class TargetKey : AuditedEntity
     public string ProtectedKey { get; set; } = "";
     /// <summary>When somebody said that the recovery key is kept safely.</summary>
     public DateTimeOffset? ConfirmedDate { get; set; }
-    /// <summary>The key the repository there asks for and MatBu does not have; empty when everything fits.</summary>
-    public string WantedKeyId { get; set; } = "";
+    /// <summary>The key of the repository MatBu has met there, so one lies there; empty as long as it has met none.</summary>
+    public string FoundKeyId { get; set; } = "";
     [NotMapped] public bool HasKey => ProtectedKey.Length > 0;
+    /// <summary>The repository there needs another key than this one, and a person has to enter it.</summary>
+    [NotMapped] public bool IsKeyMissing => !HasKey || FoundKeyId.Length > 0 && FoundKeyId != KeyId;
 }
 
 public sealed class TransferJob : AuditedEntity

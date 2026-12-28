@@ -124,7 +124,7 @@
                 <dt>Zuletzt geprüft</dt><dd><span class="mat-mono">@When(record.LastCheckDate)</span> <small class="mat-muted">· jeden Tag ein Teil, in einem Monat alles@(record.UncheckedPacks > 0 ? $"; {RunFormat.Count(record.UncheckedPacks)} neue Blockdateien stehen noch aus" : "")</small></dd>
             }
         </dl>
-        @if (Model.HasFailed && Model.CanEdit)
+        @if ((Model.HasFailed || view.Key == RepositoryKeyState.Wanted) && Model.CanEdit)
         {
             <details class="mat-collapse">
                 <summary>Der Ordner wurde absichtlich gelöscht?<icon name="chevron-down" class="mat-accordion__chev" /></summary>

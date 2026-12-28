@@ -160,8 +160,7 @@ public sealed class RepositoryRestoreService(
             SnapshotId = snapshotId,
             Paths = paths,
             Target = new GatewayTargetRequest(0, target.Kind, target.Location, credential?.Username, credential?.Password),
-            FolderName = folderName,
-            StateKey = repositories.StateKeyFor(instance.Id, repository)
+            FolderName = folderName
         };
         var destination = target.Kind == ObjectKind.DockerVolume ? $"{instance.Name} · {target.Location}:/{folderName}" : $"{instance.Name} · {target.Location.TrimEnd('/', '\\')}/{folderName}";
         var jobId = store.Add(id =>
@@ -271,7 +270,7 @@ public sealed class RepositoryRestoreService(
             var window = StallWindow ?? TimeSpan.FromSeconds(transferSettings.Read().SecondaryBuildStallSeconds);
             var progress = new Progress(store, jobId);
             await using var session = await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken);
-            return await StallRules.WatchAsync(stop => runner.RunAsync(order, session, progress, stop), () =>
+            return await StallRules.WatchAsync(stop => runner.RunAsync(WithStateKey(), session, progress, stop), () =>
             {
                 if (origin is not null && commands.IsAway(origin)) progress.CountFromNow();
                 return progress.IsSilentFor(window);
@@ -286,11 +285,14 @@ public sealed class RepositoryRestoreService(
         {
             var place = repositories.Describe(repository, isForWriting: false);
             if (place.Encrypted) MatBuCapabilities.Require(instance, MatBuCapabilities.RepositoryEncryption);
-            return await SendAsync(order with { Repository = place });
+            return await SendAsync(WithStateKey() with { Repository = place });
         }
         var sessionId = sessions.Register(await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken), instance.Id, SessionPurpose.Read);
-        try { return await SendAsync(order with { SessionId = sessionId }); }
+        try { return await SendAsync(WithStateKey() with { SessionId = sessionId }); }
         finally { await sessions.ReleaseAsync(sessionId); }
+
+        // Only now: MatBu may learn just by opening the repository that it is an encrypted one.
+        RestoreOrder WithStateKey() => order with { StateKey = repositories.StateKeyFor(instance.Id, repository) };
 
         async Task<RestoreReport> SendAsync(RestoreOrder sent)
         {

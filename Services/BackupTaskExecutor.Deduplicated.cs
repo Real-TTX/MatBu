@@ -48,8 +48,7 @@ public sealed partial class BackupTaskExecutor
             SourceName = source.Name,
             Group = RepositoryRules.GroupOf(task),
             RunId = transferId,
-            Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast },
-            StateKey = repositories.StateKeyFor(sourceInstance.Id, target)
+            Task = new SnapshotTaskInfo { Name = task.Name, Schedule = task.Schedule, RetentionDays = retention.Days, KeepAtLeast = retention.KeepAtLeast }
         };
         // The figures of this attempt; those of a Secondary only ever grow.
         store.UpdateJob(job.Id, current => (current.BytesRead, current.BytesTransferred, current.BytesWritten, current.StoredBytes, current.WarningCount) = (0, 0, 0, 0, 0));
@@ -63,17 +62,17 @@ public sealed partial class BackupTaskExecutor
         if (sourceInstance.Role == InstanceRole.Primary)
         {
             await using var session = await repositories.OpenAsync(target, SessionOf(order), cancellationToken);
-            result = await RunSnapshotHereAsync(order, session, new JobProgress(store, job.Id), targetInstance, cancellationToken);
+            result = await RunSnapshotHereAsync(WithStateKey(), session, new JobProgress(store, job.Id), targetInstance, cancellationToken);
         }
         else if (sourceInstance.Id == targetInstance.Id)
         {
-            result = await RunSnapshotOnSecondaryAsync(sourceInstance, job, order with { Target = repositories.Describe(target, isForWriting: true) }, cancellationToken);
+            result = await RunSnapshotOnSecondaryAsync(sourceInstance, job, WithStateKey() with { Target = repositories.Describe(target, isForWriting: true) }, cancellationToken);
         }
         else
         {
             // The Secondary may only add to it; the registry closes the session.
             var sessionId = repositorySessions.Register(await repositories.OpenAsync(target, SessionOf(order), cancellationToken), sourceInstance.Id);
-            try { result = await RunSnapshotOnSecondaryAsync(sourceInstance, job, order with { SessionId = sessionId }, cancellationToken); }
+            try { result = await RunSnapshotOnSecondaryAsync(sourceInstance, job, WithStateKey() with { SessionId = sessionId }, cancellationToken); }
             finally { await repositorySessions.ReleaseAsync(sessionId); }
         }
 
@@ -82,6 +81,9 @@ public sealed partial class BackupTaskExecutor
         FinishDeduplicated(task, sourceInstance, targetInstance, job, route, destination, result);
         if (HasVersionsOfOtherMethods(task)) await ApplyRetentionSafelyAsync(task, target, targetInstance, job.Id, cancellationToken);
         repositoryCare.Wake(target.Id);
+
+        // Only now: MatBu may learn just by opening the repository that this target is an encrypted one.
+        SnapshotOrder WithStateKey() => order with { StateKey = repositories.StateKeyFor(sourceInstance.Id, target) };
     }
 
     private bool HasVersionsOfOtherMethods(BackupTask task) => store.Query(data => data.TransferJobs.Any(job =>

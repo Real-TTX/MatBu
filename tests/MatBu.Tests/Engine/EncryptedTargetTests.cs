@@ -243,8 +243,8 @@ public sealed class EncryptedTargetTests
         var version = await rig.RunSuccessfullyAsync();
         var before = Secrets.StateOf(rig.TargetFolder);
 
+        Secrets.ForgetKeys(rig.PrimaryData);
         if (hasAnother) Encrypt(rig.Store);
-        else rig.Store.Update(data => data.TargetKeys.Clear());
         var job = await rig.RunAsync();
         Assert.Equal("Fehler", job.State);
         Assert.Contains(hasAnother ? "passt nicht zum Repository" : "ist verschlüsselt", job.Error);
@@ -272,12 +272,98 @@ public sealed class EncryptedTargetTests
         Fill(rig.Source);
         var key = Encrypt(rig.Store);
         await rig.RunSuccessfullyAsync();
-        rig.Store.Update(data => data.TargetKeys.Clear());
+        Secrets.ForgetKeys(rig.PrimaryData);
         var error = await Assert.ThrowsAsync<BizException>(() => RepositoryLogic.EnterKeyAsync(As(rig), 2, RepositoryKey.Create().ToRecoveryText(), default));
         Assert.Contains("gehört nicht", error.Message);
-        rig.Store.Update(data => data.TargetKeys.Clear());
+        Secrets.ForgetKeys(rig.PrimaryData);
         await RepositoryLogic.EnterKeyAsync(As(rig), 2, key.ToRecoveryText(), default);
         await rig.RunSuccessfullyAsync();
+    }
+
+    /// <summary>The target was deleted and its folder entered again, without a word about encryption: the first run goes on with the key MatBu has kept, encrypted everywhere.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    [InlineData(2, 2)]
+    public async Task A_run_takes_the_key_MatBu_has_kept_and_goes_on(long sourceInstance, long targetInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: sourceInstance, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        var key = Encrypt(rig.Store);
+        await rig.RunSuccessfullyAsync();
+        rig.Store.Update(data => { data.TargetKeys.Clear(); data.Repositories.Clear(); });
+        Assert.Equal((0, key.Id), rig.Store.Query(data => (data.TargetKeys.Single().ObjectId, data.TargetKeys.Single().KeyId)));
+        Assert.Equal(RepositoryKeyState.None, RepositoryLogic.Get(As(rig), 2)!.Key);
+
+        Write(rig.Source, $"{Folder}/neu {Name}", Encoding.UTF8.GetBytes(Content + " fristlos"));
+        // As if the last run was long ago: what the computer with the source keeps is written anew.
+        foreach (var data in new[] { rig.PrimaryData, rig.SecondaryData })
+            if (Directory.Exists(Path.Combine(data, "source-state"))) Directory.Delete(Path.Combine(data, "source-state"), recursive: true);
+        await rig.RunSuccessfullyAsync();
+        Assert.Equal((2, key.Id), rig.Store.Query(data => (data.TargetKeys.Single().ObjectId, data.TargetKeys.Single().KeyId)));
+        Assert.Equal(RepositoryKeyState.Ready, RepositoryLogic.Get(As(rig), 2)!.Key);
+        var state = Path.Combine(sourceInstance == 1 ? rig.PrimaryData : rig.SecondaryData, "source-state");
+        Assert.NotEmpty(FilesOf(state));
+        Secrets.AssertNone([rig.TargetFolder, state], Names, Secrets.FormsOf(key));
+    }
+
+    /// <summary>A restore may be the first one to meet the repository again. What the computer keeps meanwhile is encrypted as well.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_restore_takes_the_key_MatBu_has_kept_and_goes_on(long restoreInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: 2, targetInstance: 1);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        Encrypt(rig.Store);
+        var version = await rig.RunSuccessfullyAsync();
+        rig.Store.Update(data => { data.TargetKeys.Clear(); data.Repositories.Clear(); });
+        foreach (var data in new[] { rig.PrimaryData, rig.SecondaryData })
+            if (Directory.Exists(Path.Combine(data, "source-state"))) Directory.Delete(Path.Combine(data, "source-state"), recursive: true);
+
+        var folder = Directory.CreateDirectory(rig.TargetFolder + "-zurück").FullName;
+        var job = await EndOfAsync(rig.Store, rig.OnPrimary<RepositoryRestoreService>().Start(version, new BackupObject { Id = 50, InstanceId = restoreInstance, Name = "Rücksicherung", Kind = ObjectKind.LocalFolder, Location = folder }, [], "alles", 0));
+        Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+        BackupRig.AssertSame(BackupRig.ReadFolder(rig.Source), BackupRig.ReadFolder(Path.Combine(folder, "alles")));
+        var state = Path.Combine(restoreInstance == 1 ? rig.PrimaryData : rig.SecondaryData, "source-state");
+        Assert.NotEmpty(FilesOf(state));
+        Secrets.AssertNone([state], Names);
+    }
+
+    /// <summary>The key is missing and the old repository is gone, or only the share is not mounted. Everybody takes this target for an encrypted one, so nothing readable begins there.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    public async Task While_the_key_is_missing_nothing_is_written_there_even_if_the_repository_is_gone(long sourceInstance, long targetInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: sourceInstance, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(rig.TargetFolder), "Früher", DateTimeOffset.UtcNow, default, RepositoryKey.Create());
+        Assert.Contains("ist verschlüsselt", (await rig.RunAsync()).Error);
+        rig.Store.Update(data => data.ProxmoxAccesses.Add(new ProxmoxAccess { Id = 1, ObjectId = 2, Name = "pve", TokenId = "matbu@pbs!pve", SecretHash = ReceiverAccess.Hash("geheim"), Enabled = true }));
+        void RequireNoReceiver() => Assert.Empty(rig.OnPrimary<ProxmoxAccessWorker>().SettingsFor(targetInstance).Accesses);
+        RequireNoReceiver();
+
+        foreach (var entry in Directory.GetFileSystemEntries(rig.TargetFolder)) if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true); else File.Delete(entry);
+        var job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Contains("Wiederherstellungsschlüssel eingeben oder dort neu anfangen", job.Error);
+        RequireNoReceiver();
+        Assert.Empty(FilesOf(rig.TargetFolder));
+        Assert.True(BackupObjectLogic.Get(As(rig), 2)!.Object.IsEncrypted);
+
+        await RepositoryLogic.ForgetAsync(As(rig), 2, default);
+        Assert.Contains("aufbewahren und das bestätigen", (await rig.RunAsync()).Error);
+        Assert.Empty(FilesOf(rig.TargetFolder));
+        RepositoryLogic.ConfirmKey(As(rig), 2, RepositoryLogic.ReadKey(As(rig), 2).Id, isKept: true);
+        Assert.Single(rig.OnPrimary<ProxmoxAccessWorker>().SettingsFor(targetInstance).Accesses);
+        await rig.RunSuccessfullyAsync();
+        Secrets.AssertNone([rig.TargetFolder], Names);
     }
 
     [Theory]
@@ -318,7 +404,7 @@ public sealed class EncryptedTargetTests
         rig.Store.Update(data =>
         {
             data.TargetKeys.Clear();
-            data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 2, WantedKeyId = RepositoryKey.Create().Id });
+            data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 2, FoundKeyId = RepositoryKey.Create().Id });
         });
         job = await rig.RunAsync();
         Assert.Equal("Fehler", job.State);
@@ -365,7 +451,7 @@ public sealed class EncryptedTargetTests
         rig.Store.Update(data =>
         {
             data.TargetKeys.Clear();
-            data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 2, WantedKeyId = RepositoryKey.Create().Id });
+            data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 2, FoundKeyId = RepositoryKey.Create().Id });
         });
         Assert.Contains("verschlüsselt", Assert.ThrowsAny<Exception>(() => rig.Get<RepositoryRestoreService>().Start(version, target, [], "zurück", 0)).Message);
         Assert.Equal(before, Secrets.StateOf(rig.Target.Location));

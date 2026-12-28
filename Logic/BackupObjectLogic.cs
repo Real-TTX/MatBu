@@ -9,8 +9,7 @@ public sealed record BackupObjectRow(BackupObject Object, string InstanceLabel);
 
 /// <summary>An object as the edit page shows it: the user name of its credential, never the password.</summary>
 /// <param name="CanChangeEncryption">Nothing lies there yet: a repository stays as it was made.</param>
-/// <param name="IsLastWithKey">With this object goes the only key of the backups there.</param>
-public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential, bool CanChangeEncryption, bool IsLastWithKey);
+public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential, bool CanChangeEncryption);
 
 /// <summary>
 /// What a person enters for an object. An empty password keeps the stored one as long as the user name stays the same; <see cref="IsEncrypted"/> null leaves it as it is.
@@ -67,7 +66,7 @@ public static class BackupObjectLogic
         if (item is null) return null;
         item.IsEncrypted = RepositoryLogic.CanHoldRepository(item) && RepositoryRules.IsEncrypted(data, item);
         var credential = UsesCredentials(item.Kind) ? biz.Store.GetSmbCredential(id) : null;
-        return new BackupObjectDetail(item, credential?.Username, credential is not null, TargetEncryption.CanChange(data, item), TargetEncryption.IsLastWithKey(data, item));
+        return new BackupObjectDetail(item, credential?.Username, credential is not null, TargetEncryption.CanChange(data, item));
     }
 
     /// <summary>The instances an object can run on.</summary>
@@ -130,7 +129,7 @@ public static class BackupObjectLogic
         biz.Store.Update(current =>
         {
             var item = existing is null ? null : current.Objects.FirstOrDefault(candidate => candidate.Id == existing.Id) ?? throw new BizException("Das Object gibt es nicht mehr.");
-            var before = item is null ? null : new BackupObject { Kind = item.Kind, Location = item.Location, InstanceId = item.InstanceId };
+            var before = item is null ? null : new BackupObject { Kind = item.Kind, Direction = item.Direction, Location = item.Location, InstanceId = item.InstanceId };
             if (item is null)
             {
                 item = new BackupObject { Id = biz.Store.NextId(current.Objects.Select(candidate => candidate.Id)), Status = ObjectStatus.Warning };

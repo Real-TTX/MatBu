@@ -22,13 +22,13 @@ public static class RepositoryRules
 
     /// <summary>
     /// What MatBu knows of the key of a target; null when it is not encrypted. The key belongs to the place: an object without one of its own uses that of another object for
-    /// the same folder, or it would write readable data there. One without <see cref="TargetKey.HasKey"/> says that the key is still missing.
+    /// the same folder, or it would write readable data there. One with <see cref="TargetKey.IsKeyMissing"/> says that a person still has to enter it.
     /// </summary>
     public static TargetKey? FindKey(AppData data, BackupObject target)
     {
         if (data.TargetKeys.Count == 0) return null;
         var ids = ObjectsAt(data, target).Select(item => item.Id).Append(target.Id).ToHashSet();
-        return data.TargetKeys.Where(item => ids.Contains(item.ObjectId)).OrderByDescending(item => item.HasKey).ThenByDescending(item => item.ObjectId == target.Id).ThenBy(item => item.Id).FirstOrDefault();
+        return data.TargetKeys.Where(item => item.ObjectId > 0 && ids.Contains(item.ObjectId)).OrderByDescending(item => item.HasKey).ThenByDescending(item => item.ObjectId == target.Id).ThenBy(item => item.Id).FirstOrDefault();
     }
 
     /// <summary>All objects that name this place, the given one included.</summary>

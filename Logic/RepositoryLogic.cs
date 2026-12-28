@@ -92,7 +92,7 @@ public static partial class RepositoryLogic
 
     private static RepositoryKeyState KeyStateOf(Biz biz, TargetKey? key) =>
         key is null ? RepositoryKeyState.None
-        : key.WantedKeyId.Length > 0 || biz.Store.UnprotectTargetKey(key) is null ? RepositoryKeyState.Wanted
+        : key.IsKeyMissing || biz.Store.UnprotectTargetKey(key) is null ? RepositoryKeyState.Wanted
         : key.ConfirmedDate is null ? RepositoryKeyState.Unconfirmed
         : RepositoryKeyState.Ready;
 
@@ -107,7 +107,7 @@ public static partial class RepositoryLogic
 
     /// <summary>The targets of which a person has to look after the key first.</summary>
     public static IReadOnlyList<(long Id, string Hint)> KeyHints(Biz biz) =>
-        [.. biz.Store.Query(data => data.TargetKeys.Select(item => item.ObjectId).ToList()).Select(id => (Id: id, Hint: KeyHint(biz, id))).Where(item => item.Hint is not null).Select(item => (item.Id, item.Hint!))];
+        [.. biz.Store.Query(data => data.TargetKeys.Where(item => item.ObjectId > 0).Select(item => item.ObjectId).ToList()).Select(id => (Id: id, Hint: KeyHint(biz, id))).Where(item => item.Hint is not null).Select(item => (item.Id, item.Hint!))];
 
     private static TargetKey? FindKey(Biz biz, BackupObject target) => biz.Store.Query(data => RepositoryRules.FindKey(data, target));
 
@@ -135,7 +135,7 @@ public static partial class RepositoryLogic
         biz.Store.Update(data =>
         {
             var stored = RepositoryRules.FindKey(data, target) ?? throw new BizException("Dieses Ziel ist nicht verschlüsselt.");
-            if (stored.KeyId != keyId || stored.WantedKeyId.Length > 0) throw new BizException("Der Schlüssel hat sich inzwischen geändert. Bitte den aufbewahren, der jetzt hier steht.");
+            if (stored.KeyId != keyId || stored.IsKeyMissing) throw new BizException("Der Schlüssel hat sich inzwischen geändert. Bitte den aufbewahren, der jetzt hier steht.");
             if (stored.ConfirmedDate is not null) return;
             stored.ConfirmedDate = Biz.Now;
             biz.Stamp(stored, created: false);
@@ -154,10 +154,15 @@ public static partial class RepositoryLogic
 
         // The repository has said already which one fits; it need not answer once more.
         var stored = FindKey(biz, target);
-        if (key.Id != (stored is { WantedKeyId.Length: > 0 } ? stored.WantedKeyId : stored?.KeyId))
+        if (key.Id != (stored is { FoundKeyId.Length: > 0 } ? stored.FoundKeyId : stored?.KeyId))
         {
             try { await biz.Service<RepositoryAccess>().CheckKeyAsync(target, key, cancellationToken); }
-            catch (RepositoryKeyException exception) when (exception.KeyId.Length > 0) { throw new BizException("Dieser Schlüssel gehört nicht zu dem Repository an diesem Ziel.", KeyField); }
+            catch (RepositoryKeyException exception) when (exception.KeyId.Length > 0)
+            {
+                // MatBu had the right one itself.
+                if (KeyStateOf(biz, FindKey(biz, target)) == RepositoryKeyState.Ready) return;
+                throw new BizException("Dieser Schlüssel gehört nicht zu dem Repository an diesem Ziel.", KeyField);
+            }
             catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException) { throw new BizException(exception.Message); }
         }
         biz.Store.Update(data =>
@@ -181,7 +186,7 @@ public static partial class RepositoryLogic
     public static async Task<string?> CompareNewKeyAsync(Biz biz, long objectId, CancellationToken cancellationToken)
     {
         if (biz.Store.Query(data => data.Objects.FirstOrDefault(item => item.Id == objectId)) is not { } target || !CanHoldRepository(target)) return null;
-        if (FindKey(biz, target) is not { ConfirmedDate: null, WantedKeyId: "" } stored || biz.Store.UnprotectTargetKey(stored) is not { } key) return null;
+        if (FindKey(biz, target) is not { ConfirmedDate: null, FoundKeyId: "" } stored || biz.Store.UnprotectTargetKey(stored) is not { } key) return null;
         if (biz.Store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)) is not { } instance) return null;
         if (instance.Role == InstanceRole.Secondary && !biz.Service<RepositoryRelay>().IsConnected(instance.Id)) return null;
         using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -246,9 +251,8 @@ public static partial class RepositoryLogic
         await RunAsync(() => biz.Service<RepositoryAccess>().ForgetAsync(target, cancellationToken));
         biz.Store.Update(data =>
         {
-            var record = data.Repositories.FirstOrDefault(item => item.ObjectId == objectId);
-            if (record is null) return;
-            data.Repositories.Remove(record);
+            var ids = RepositoryRules.ObjectsAt(data, target).Select(item => item.Id).ToHashSet();
+            data.Repositories.RemoveAll(item => ids.Contains(item.ObjectId));
         });
     }
 

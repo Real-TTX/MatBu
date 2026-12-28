@@ -7,7 +7,9 @@ using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.Repository;
 using MatBu.Tests.Platform;
+using MatBu.Tests.Repository;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MatBu.Tests;
 
@@ -103,7 +105,6 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         var two = Save(folder with { Name = "zweites " + how, IsEncrypted = null });
         SaveJob(two, BackupMethod.Deduplicated);
         HasRepository(one);
-        Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), one)!.IsLastWithKey);
         Assert.Equal(RepositoryKeyState.Ready, StateOf(two));
 
         if (how == "gelöscht") BackupObjectLogic.Delete(As(UserRole.Operator), one);
@@ -115,8 +116,6 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), two)!.CanChangeEncryption);
         Assert.Contains("das bleibt so", Refusal(folder with { Name = "zweites " + how, IsEncrypted = false }, two).Message);
         Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(two, BackupMethod.Full)).Message);
-        // Now it is the last one, and whoever deletes it is told so.
-        Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), two)!.IsLastWithKey);
         // The one that has moved keeps its key; one that is a source now has none.
         Assert.Equal(how == "verschoben" ? key.KeyId : null, KeyOf(one)?.KeyId);
     }
@@ -205,7 +204,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
     public void Nothing_readable_goes_to_a_target_whose_key_is_still_missing()
     {
         var target = Save(Folder("Schlüssel fehlt", null));
-        site.Update(data => data.TargetKeys.Add(new TargetKey { Id = Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = target, WantedKeyId = RepositoryKey.Create().Id }));
+        site.Update(data => data.TargetKeys.Add(new TargetKey { Id = Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = target, FoundKeyId = RepositoryKey.Create().Id }));
         Assert.True(RepositoryRules.IsEncrypted(Store.Read(), Object(target)));
         Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), target) is { CanChangeEncryption: false, Object.IsEncrypted: true });
         Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(target, BackupMethod.Full)).Message);
@@ -226,7 +225,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
             ("Input.Name", name), ("Input.Kind", "LocalFolder"), ("Input.Direction", "Target"), ("Input.Location", location), ("Input.InstanceId", "1"), ("Input.IsEncrypted", "true"));
         await SaveAsync("Von früher", folder);
         var id = Store.Read().Objects.First(item => item.Name == "Von früher").Id;
-        Assert.Equal((RepositoryKeyState.Wanted, key.Id), (StateOf(id), KeyOf(id)!.WantedKeyId));
+        Assert.Equal((RepositoryKeyState.Wanted, key.Id), (StateOf(id), KeyOf(id)!.FoundKeyId));
         var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
         Assert.Contains("dieses MatBu hat seinen Schlüssel nicht", page);
         Assert.DoesNotContain("Ich habe den Schlüssel aufbewahrt", page);
@@ -254,10 +253,237 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(Object(id).Location), "Früher", DateTimeOffset.UtcNow, default, key);
         var access = site.Services.GetRequiredService<RepositoryAccess>();
         Assert.Equal(key.Id, (await Assert.ThrowsAsync<RepositoryKeyException>(() => access.TakeOverAsync(Object(id), default))).KeyId);
-        Assert.Equal((RepositoryKeyState.Wanted, key.Id), (StateOf(id), KeyOf(id)!.WantedKeyId));
+        Assert.Equal((RepositoryKeyState.Wanted, key.Id), (StateOf(id), KeyOf(id)!.FoundKeyId));
         await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), id, key.ToRecoveryText(), default);
         await access.TakeOverAsync(Object(id), default);
         Assert.Equal(RepositoryKeyState.Ready, StateOf(id));
+    }
+
+    // ---- MatBu forgets no confirmed key ---------------------------------------------------------------------------------------------
+
+    private RepositoryAccess Access => site.Services.GetRequiredService<RepositoryAccess>();
+    private TargetKey[] Kept(RepositoryKey key) => Store.Query(data => data.TargetKeys.Where(item => item.ObjectId == 0 && item.KeyId == key.Id).ToArray());
+
+    /// <summary>A repository MatBu knows nothing of.</summary>
+    private async Task<string> MakeRepositoryAsync(string name, RepositoryKey? key)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, name)).FullName;
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(folder), "Früher", DateTimeOffset.UtcNow, default, key);
+        return folder;
+    }
+
+    /// <summary>With a version in it, and as a new server finds it: it still belongs to the old one.</summary>
+    private async Task MakeRepositoryOfAnotherMatBuAsync(string name, RepositoryKey key)
+    {
+        var target = new RepositoryTarget { Kind = ObjectKind.LocalFolder, Location = Directory.CreateDirectory(Path.Combine(_root, name)).FullName, Name = "Früher", Encrypted = true, Key = key.ToRecoveryText() };
+        await using var host = new RepositoryHost(Path.Combine(_root, "alter Server " + name), "Alt", place => new LocalRepositoryStorage(place.Location), NullLoggerFactory.Instance);
+        await using var session = await host.OpenSessionAsync(target, new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "r1" }, default);
+        await RepositoryFixture.SaveAsync(session, new Dictionary<string, byte[]> { ["a.txt"] = "Hallo"u8.ToArray() }, "task/a", "r1");
+    }
+
+    private async Task LookAsync(long id)
+    {
+        await using var session = await Access.OpenAsync(Object(id), new SessionRequest { Purpose = SessionPurpose.Manage }, default);
+    }
+
+    private (long Id, RepositoryKey Key) SaveConfirmed(string name)
+    {
+        var id = Save(Folder(name, isEncrypted: true));
+        var key = Store.UnprotectTargetKey(KeyOf(id)!)!;
+        RepositoryLogic.ConfirmKey(As(UserRole.Operator), id, key.Id, isKept: true);
+        return (id, key);
+    }
+
+    /// <summary>Whatever happens to the target, its folder can be entered again, with or without the tick, and nobody is asked for the key.</summary>
+    [Theory]
+    [InlineData("gelöscht", true)]
+    [InlineData("gelöscht", null)]
+    [InlineData("abgewählt", null)]
+    [InlineData("Quelle", null)]
+    [InlineData("anderer Schlüssel", true)]
+    [InlineData("anderer Schlüssel", null)]
+    public async Task A_confirmed_key_stays_whatever_becomes_of_its_target_and_is_taken_again(string how, bool? wish)
+    {
+        var name = $"behalten {how} {wish}";
+        var (id, key) = SaveConfirmed(name);
+        await MakeRepositoryAsync(name, key);
+        switch (how)
+        {
+            case "gelöscht": BackupObjectLogic.Delete(As(UserRole.Operator), id); break;
+            case "abgewählt": Save(Folder(name, isEncrypted: false), id); break;
+            case "Quelle": Save(Folder(name, null, ObjectDirection.Source), id); break;
+            default:
+                // The object moves to a folder that holds the repository of another server.
+                var other = RepositoryKey.Create();
+                Save(Folder("fremd " + name, null), id);
+                await MakeRepositoryAsync("fremd " + name, other);
+                Assert.Equal(other.Id, (await Assert.ThrowsAsync<RepositoryKeyException>(() => LookAsync(id))).KeyId);
+                await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), id, other.ToRecoveryText(), default);
+                Assert.Equal((RepositoryKeyState.Ready, other.Id), (StateOf(id), KeyOf(id)!.KeyId));
+                break;
+        }
+        Assert.Equal(key, Store.UnprotectTargetKey(Assert.Single(Kept(key)))!);
+        Assert.DoesNotContain(RepositoryLogic.KeyHints(As(UserRole.Operator)), item => item.Id == 0);
+
+        var (again, problem) = await BackupObjectLogic.SaveAsync(As(UserRole.Operator), null, Folder(name, wish) with { Name = "wieder " + name }, default);
+        Assert.Null(problem);
+        if (wish == true) Assert.Null(RepositoryLogic.KeyHint(As(UserRole.Operator), again));
+        await LookAsync(again);
+        Assert.Equal((RepositoryKeyState.Ready, key.Id, true), (StateOf(again), KeyOf(again)!.KeyId, KeyOf(again)!.ConfirmedDate is not null));
+        Assert.Empty(Kept(key));
+    }
+
+    [Fact]
+    public async Task Whoever_types_in_a_wrong_key_does_not_replace_the_right_one_MatBu_has()
+    {
+        var (id, key) = SaveConfirmed("vertippt");
+        await MakeRepositoryAsync("vertippt", key);
+        BackupObjectLogic.Delete(As(UserRole.Operator), id);
+        id = Save(Folder("vertippt", null));
+        await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), id, RepositoryKey.Create().ToRecoveryText(), default);
+        Assert.Equal((RepositoryKeyState.Ready, key.Id), (StateOf(id), KeyOf(id)!.KeyId));
+    }
+
+    /// <summary>The same repository at two places, one of them a copy: the key is asked for only once.</summary>
+    [Fact]
+    public async Task A_key_that_was_entered_serves_every_target_that_waits_for_it()
+    {
+        var key = RepositoryKey.Create();
+        var ids = new List<long>();
+        foreach (var name in new[] { "Original", "Kopie" })
+        {
+            await MakeRepositoryAsync(name, key);
+            ids.Add(Save(Folder(name, null)));
+            await Assert.ThrowsAsync<RepositoryKeyException>(() => LookAsync(ids[^1]));
+            Assert.Equal(RepositoryKeyState.Wanted, StateOf(ids[^1]));
+        }
+        await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), ids[0], key.ToRecoveryText(), default);
+        Assert.Equal((RepositoryKeyState.Ready, RepositoryKeyState.Ready), (StateOf(ids[0]), StateOf(ids[1])));
+        // One of them still has it when the other one goes; only with the second one it is kept for itself.
+        BackupObjectLogic.Delete(As(UserRole.Operator), ids[0]);
+        Assert.Empty(Kept(key));
+        BackupObjectLogic.Delete(As(UserRole.Operator), ids[1]);
+        Assert.Single(Kept(key));
+    }
+
+    /// <summary>A server that was set up again: years of backups lie there, although no run of this MatBu has written anything yet.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task After_a_key_was_entered_the_target_stays_encrypted(bool wasAskedFor)
+    {
+        var key = RepositoryKey.Create();
+        var name = $"eingegeben {wasAskedFor}";
+        await MakeRepositoryOfAnotherMatBuAsync(name, key);
+        var id = Save(Folder(name, null));
+        if (wasAskedFor) await Assert.ThrowsAsync<RepositoryKeyException>(() => LookAsync(id));
+        await RepositoryLogic.EnterKeyAsync(As(UserRole.Operator), id, key.ToRecoveryText(), default);
+        RequireSettled(id);
+    }
+
+    /// <summary>A database of last week has the key, but knows of no backup yet.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_first_contact_shows_that_a_repository_lies_there(bool isOfAnotherMatBu)
+    {
+        var name = $"ältere Datenbank {isOfAnotherMatBu}";
+        var (id, key) = SaveConfirmed(name);
+        if (isOfAnotherMatBu) await MakeRepositoryOfAnotherMatBuAsync(name, key);
+        else await MakeRepositoryAsync(name, key);
+        Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), id)!.CanChangeEncryption);
+        if (isOfAnotherMatBu) await Assert.ThrowsAsync<RepositoryOwnershipException>(() => LookAsync(id));
+        else await LookAsync(id);
+        RequireSettled(id);
+    }
+
+    /// <summary>The keys of two targets do not get in each other's way, and one that nobody has kept was never used.</summary>
+    [Fact]
+    public void Every_confirmed_key_is_kept_once_and_no_other_one()
+    {
+        var (one, first) = SaveConfirmed("Schlüsselbund 1");
+        var (two, second) = SaveConfirmed("Schlüsselbund 2");
+        var three = Save(Folder("Schlüsselbund 3", isEncrypted: true));
+        var unconfirmed = Store.UnprotectTargetKey(KeyOf(three)!)!;
+        // Moved while another target stays: both have the same key.
+        var beside = Save(Folder("Schlüsselbund 1", null) with { Name = "daneben" });
+        Save(Folder("Schlüsselbund 1 neu", null), one);
+        Assert.Equal((first.Id, first.Id), (KeyOf(one)?.KeyId, KeyOf(beside)?.KeyId));
+        foreach (var id in new[] { one, two, three }) BackupObjectLogic.Delete(As(UserRole.Operator), id);
+        Assert.Equal((0, 1, 0), (Kept(first).Length, Kept(second).Length, Kept(unconfirmed).Length));
+        site.Update(data => data.TargetKeys.Clear());
+        Assert.Equal((1, 1, 0), (Kept(first).Length, Kept(second).Length, Kept(unconfirmed).Length));
+    }
+
+    private void RequireSettled(long id)
+    {
+        Assert.False(BackupObjectLogic.Get(As(UserRole.Operator), id)!.CanChangeEncryption);
+        var input = new BackupObjectInput(Object(id).Name, ObjectKind.LocalFolder, ObjectDirection.Target, Object(id).Location, "", 1, null, null, IsEncrypted: false);
+        Assert.Contains("das bleibt so", Refusal(input, id).Message);
+        Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(id, BackupMethod.Full)).Message);
+        Assert.Equal(RepositoryKeyState.Ready, StateOf(id));
+    }
+
+    /// <summary>The key is lost, so the person has deleted the old backups and wants to begin again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public async Task Without_the_key_a_person_can_start_over_and_the_target_gets_a_new_one(bool? wish)
+    {
+        var name = $"neu anfangen {wish}";
+        var folder = await MakeRepositoryAsync(name, RepositoryKey.Create());
+        var (id, _) = await BackupObjectLogic.SaveAsync(As(UserRole.Operator), null, Folder(name, wish), default);
+        if (wish is null) await Assert.ThrowsAsync<RepositoryKeyException>(() => LookAsync(id));
+        Assert.Equal(RepositoryKeyState.Wanted, StateOf(id));
+        var browser = await site.Admin;
+        var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
+        Assert.Contains("Der Ordner wurde absichtlich gelöscht?", page);
+        // It is still there: nothing begins beside it.
+        await PostAsync(browser, $"/Objects/Repository?id={id}&handler=Forget", page);
+        Assert.Equal(RepositoryKeyState.Wanted, StateOf(id));
+
+        Directory.Delete(folder, recursive: true);
+        Directory.CreateDirectory(folder);
+        await PostAsync(browser, $"/Objects/Repository?id={id}&handler=Forget", page);
+        page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
+        Assert.Contains("Ich habe den Schlüssel aufbewahrt", page);
+        Assert.Contains("aufbewahren und das bestätigen", page);
+        Assert.DoesNotContain("Der Ordner wurde absichtlich gelöscht?", page);
+        Assert.Contains("aufbewahren", Assert.Throws<RepositoryException>(() => Access.Describe(Object(id), isForWriting: true)).Message);
+        Assert.True(KeyOf(id) is { HasKey: true, ConfirmedDate: null, IsKeyMissing: false });
+        Save(Folder(name, isEncrypted: false), id);
+        Assert.Null(KeyOf(id));
+    }
+
+    /// <summary>The database was moved without the keys it was written with, and the recovery key is lost as well.</summary>
+    [Fact]
+    public async Task A_target_whose_key_nobody_can_read_any_more_can_start_over_too()
+    {
+        var (id, key) = SaveConfirmed("unlesbar");
+        Directory.CreateDirectory(Object(id).Location);
+        site.Update(data => data.TargetKeys.First(item => item.ObjectId == id).ProtectedKey = "unlesbar");
+        Assert.Contains("neu anfangen", Assert.Throws<RepositoryKeyException>(() => Access.Describe(Object(id), isForWriting: true)).Message);
+        await RepositoryLogic.ForgetAsync(As(UserRole.Operator), id, default);
+        Assert.Equal((RepositoryKeyState.Unconfirmed, false), (StateOf(id), KeyOf(id)!.KeyId == key.Id));
+        Assert.Single(Kept(key));
+    }
+
+    /// <summary>A source shows an empty box, because it holds no repository. That says nothing about the target beside it.</summary>
+    [Fact]
+    public void A_source_that_becomes_a_target_leaves_the_encryption_of_another_one_alone()
+    {
+        var source = Save(Folder("beides", null, ObjectDirection.Source) with { Name = "war Quelle" });
+        var (target, key) = SaveConfirmed("beides");
+        var detail = BackupObjectLogic.Get(As(UserRole.Operator), source)!;
+        Assert.False(detail.Object.IsEncrypted);
+        Save(Folder("beides", detail.Object.IsEncrypted, ObjectDirection.Both) with { Name = "war Quelle" }, source);
+        Assert.Equal((key.Id, key.Id), (KeyOf(target)?.KeyId, RepositoryRules.FindKey(Store.Read(), Object(source))?.KeyId));
+        Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(target, BackupMethod.Full)).Message);
+
+        // Nor does it take the key along when it becomes a target somewhere else.
+        var elsewhere = Save(Folder("beides", null, ObjectDirection.Source) with { Name = "zweite Quelle" });
+        Save(Folder("ganz woanders", null), elsewhere);
+        Assert.Null(KeyOf(elsewhere));
     }
 
     /// <summary>Between "Speichern" and the first block nothing shows that a repository is being made there.</summary>
@@ -386,7 +612,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
     {
         var id = Save(Folder("fremd", isEncrypted: null));
         var key = RepositoryKey.Create();
-        site.Update(data => data.TargetKeys.Add(new TargetKey { Id = Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = id, WantedKeyId = key.Id }));
+        site.Update(data => data.TargetKeys.Add(new TargetKey { Id = Store.NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = id, FoundKeyId = key.Id }));
         var browser = await site.Admin;
         var page = await ReadAsync(browser, $"/Objects/Repository?id={id}");
         Assert.Contains("dieses MatBu hat seinen Schlüssel nicht", page);
@@ -396,7 +622,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         Assert.Contains("eingegeben sind 55", page);
         await PostAsync(browser, $"/Objects/Repository?id={id}&handler=EnterKey", page, ("RecoveryKey", key.ToRecoveryText()));
         Assert.Equal(key, Store.UnprotectTargetKey(KeyOf(id)!));
-        Assert.True(KeyOf(id) is { WantedKeyId: "", ConfirmedDate: not null });
+        Assert.True(KeyOf(id) is { IsKeyMissing: false, ConfirmedDate: not null });
 
         // A database that was moved without the keys it was written with: nobody can read the key any more, and MatBu says so.
         site.Update(data => data.TargetKeys.First(item => item.ObjectId == id).ProtectedKey = "unlesbar");

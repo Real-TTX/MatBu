@@ -177,8 +177,8 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS ProxmoxAccess (Id INTEGER NOT NULL CONSTRAINT PK_ProxmoxAccess PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Name TEXT NOT NULL, TokenId TEXT NOT NULL, SecretHash TEXT NOT NULL, Enabled INTEGER NOT NULL, Retention TEXT NOT NULL, KeepAtLeast INTEGER NOT NULL, CopyTargetId INTEGER NOT NULL, CopyRetention TEXT NOT NULL, ReceiverPort INTEGER NOT NULL, ReceiverFingerprint TEXT NOT NULL, ReceiverMessage TEXT NOT NULL, ReceiverDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_ProxmoxAccess_Name ON ProxmoxAccess (Name)");
         // Encrypted targets (28.12.2026).
-        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TargetKey (Id INTEGER NOT NULL CONSTRAINT PK_TargetKey PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, KeyId TEXT NOT NULL, ProtectedKey TEXT NOT NULL, ConfirmedDate TEXT NULL, WantedKeyId TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
-        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TargetKey_ObjectId ON TargetKey (ObjectId)");
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TargetKey (Id INTEGER NOT NULL CONSTRAINT PK_TargetKey PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, KeyId TEXT NOT NULL, ProtectedKey TEXT NOT NULL, ConfirmedDate TEXT NULL, FoundKeyId TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TargetKey_ObjectId ON TargetKey (ObjectId) WHERE ObjectId > 0");
         // Time Machine (22.12.2026).
         AddColumn(db, "MatBuInstance", "TimeMachinePort INTEGER NOT NULL DEFAULT 445");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TimeMachineAccess (Id INTEGER NOT NULL CONSTRAINT PK_TimeMachineAccess PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, Name TEXT NOT NULL, ProtectedHash TEXT NOT NULL, Enabled INTEGER NOT NULL, LimitBytes INTEGER NOT NULL, HasFolder INTEGER NOT NULL, UsedBytes INTEGER NOT NULL, DiskFreeBytes INTEGER NOT NULL, DiskTotalBytes INTEGER NOT NULL, LastBackupDate TEXT NULL, LastWriteDate TEXT NULL, IsConnected INTEGER NOT NULL, IsReady INTEGER NOT NULL, ServerMessage TEXT NOT NULL, ServerDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
@@ -505,10 +505,28 @@ public sealed class PersistentStore
     public void Update(Action<AppData> change) => Write(db =>
     {
         var tables = new TrackedTables(db);
-        change(new AppData(tables));
+        var data = new AppData(tables);
+        change(data);
+        if (tables.IsLoaded<TargetKey>()) KeepConfirmedKeys(db, data.TargetKeys);
         tables.Apply();
         return true;
     });
+
+    /// <summary>
+    /// Whatever becomes of a target, the key somebody has confirmed stays: old backups may still need it. Every change of the table comes through here, so nobody who
+    /// removes or replaces a key has to think of it. A kept one belongs to no object, and goes as soon as an object has it again.
+    /// </summary>
+    private void KeepConfirmedKeys(MatBuDbContext db, List<TargetKey> rows)
+    {
+        var used = rows.Where(item => item is { ObjectId: > 0, HasKey: true, ConfirmedDate: not null }).Select(item => item.KeyId).ToHashSet();
+        rows.RemoveAll(item => item.ObjectId == 0 && used.Contains(item.KeyId));
+        foreach (var stored in db.TargetKeys.AsNoTracking().Where(item => item.ConfirmedDate != null && item.ProtectedKey != "").ToList())
+        {
+            if (used.Contains(stored.KeyId) || rows.Any(item => item.ObjectId == 0 && item.KeyId == stored.KeyId)) continue;
+            (stored.Id, stored.ObjectId, stored.FoundKeyId, stored.UpdateDate) = (NextId(rows.Select(item => item.Id)), 0, "", DateTimeOffset.UtcNow);
+            rows.Add(stored);
+        }
+    }
 
     /// <summary>Changes one job; false when it does not exist.</summary>
     public bool UpdateJob(long id, Action<TransferJob> change) => UpdateRow(id, change);
@@ -676,12 +694,18 @@ public sealed class PersistentStore
     public void SetTargetKey(AppData data, long objectId, RepositoryKey key, bool isConfirmed, long userId)
     {
         var now = DateTimeOffset.UtcNow;
-        var stored = data.TargetKeys.FirstOrDefault(item => item.ObjectId == objectId);
-        if (stored is null) data.TargetKeys.Add(stored = new TargetKey { Id = NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = objectId, CreateDate = now, CreateUserId = userId });
-        (stored.KeyId, stored.ProtectedKey, stored.ConfirmedDate) = (key.Id, _repositoryKeyProtector.Protect(key.ToRecoveryText()), isConfirmed ? now : null);
-        if (isConfirmed) stored.WantedKeyId = "";
-        (stored.UpdateDate, stored.UpdateUserId) = (now, userId);
+        if (data.TargetKeys.All(item => item.ObjectId != objectId)) data.TargetKeys.Add(new TargetKey { Id = NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = objectId, CreateDate = now, CreateUserId = userId });
+        // Also where a copy of the same repository waits for it, or where it cannot be read any more.
+        foreach (var stored in data.TargetKeys.Where(item => item.ObjectId == objectId || item.KeyId == key.Id || item.FoundKeyId == key.Id))
+        {
+            (stored.KeyId, stored.ProtectedKey, stored.ConfirmedDate) = (key.Id, _repositoryKeyProtector.Protect(key.ToRecoveryText()), isConfirmed ? now : null);
+            (stored.UpdateDate, stored.UpdateUserId) = (now, userId);
+        }
     }
+
+    /// <summary>A confirmed key MatBu has, whether a target uses it or it was kept from one that is gone; null when it has none with this id.</summary>
+    public RepositoryKey? FindConfirmedKey(AppData data, string keyId) =>
+        data.TargetKeys.Where(item => item.KeyId == keyId && item.ConfirmedDate is not null).Select(UnprotectTargetKey).FirstOrDefault(key => key is not null);
 
     /// <summary>Null when MatBu has none, or when the keys of this MatBu are not the ones it was written with (a database that was moved without them).</summary>
     public RepositoryKey? UnprotectTargetKey(TargetKey stored)
