@@ -10,6 +10,7 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
     private long _passed, _owed;
     private long? _endsSince;
     private TimeSpan _waited;
+    private int _hasEnded;
 
     /// <summary>The whole body is held back no longer than this; the rest is let through at once.</summary>
     public TimeSpan? AtMost { get; init; }
@@ -22,8 +23,9 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
     public bool BeginsAtOnce { get; init; }
     /// <summary>What was let through without waiting is waited for in <see cref="SettleAsync"/>. Otherwise everything after it on this line waits longer.</summary>
     public bool SettlesLater { get; init; }
-    /// <summary>The body is through (true), or it has ended before while it was mainly waiting for the limit (false); and after what time.</summary>
+    /// <summary>Once: the body is through (true), or its sender has given it up while it was mainly waiting for the limit (false); and after what time.</summary>
     public Action<bool, TimeSpan>? Ended { get; init; }
+    public Action? Closed { get; init; }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
@@ -31,15 +33,24 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
         {
             var read = await inner.ReadAsync(line.IsLimited && buffer.Length > LineBucket.Piece ? buffer[..LineBucket.Piece] : buffer, cancellationToken);
             await PassAsync(read, cancellationToken);
-            if (read == 0 && buffer.Length > 0) Ended?.Invoke(true, line.Clock.GetElapsedTime(_started));
+            if (read == 0 && buffer.Length > 0) End(isThrough: true);
             return read;
         }
         catch when (Ended is not null)
         {
-            var elapsed = line.Clock.GetElapsedTime(_started);
-            if (_waited > elapsed / 2) Ended(false, elapsed);
+            GiveUp();
             throw;
         }
+    }
+
+    /// <summary>Its sender does not send it any more. False: it has ended already, or this has nothing to do with the limit.</summary>
+    public bool GiveUp() => _waited > line.Clock.GetElapsedTime(_started) / 2 && End(isThrough: false);
+
+    private bool End(bool isThrough)
+    {
+        if (Interlocked.Exchange(ref _hasEnded, 1) != 0) return false;
+        Ended?.Invoke(isThrough, line.Clock.GetElapsedTime(_started));
+        return true;
     }
 
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
@@ -90,6 +101,12 @@ internal sealed class LimitedStream(Stream inner, LineBucket line, TimeSpan long
     public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
     // The web server never has more than a megabyte, and with a limit the pieces are small.
     public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => base.CopyToAsync(destination, Math.Min(bufferSize, line.IsLimited ? 4 * LineBucket.Piece : 1024 * 1024), cancellationToken);
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Closed?.Invoke();
+        base.Dispose(disposing);
+    }
 
     public override bool CanRead => inner.CanRead;
     public override bool CanWrite => inner.CanWrite;

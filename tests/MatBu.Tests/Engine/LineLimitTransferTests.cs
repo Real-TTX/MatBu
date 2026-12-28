@@ -191,7 +191,7 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
             Assert.Equal(1, line.Sent);
             Assert.True(taken > TimeSpan.FromSeconds(16 * MiB / (faster * 125_000.0) - 0.5), $"{taken}");
         }
-        else Assert.InRange(line.Sent, 3, 5);
+        else Assert.InRange(line.Sent, 3, 4);
     }
 
     // ---- What the pages say --------------------------------------------------------------------------------------------------------

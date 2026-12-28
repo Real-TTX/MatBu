@@ -188,7 +188,8 @@ public sealed class LineLimitTests : IDisposable
         {
             using var line = new CancellationTokenSource();
             var started = _clock.GetUtcNow();
-            var reading = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length).CopyToAsync(Stream.Null, line.Token);
+            await using var body = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length, "block", () => { });
+            var reading = body.CopyToAsync(Stream.Null, line.Token);
             await _clock.AdvanceUntilAsync(reading, () => _clock.GetUtcNow() - started > (givenUpAfter ?? TimeSpan.FromHours(1)));
             await line.CancelAsync();
             if (givenUpAfter is null) await reading;
@@ -209,6 +210,43 @@ public sealed class LineLimitTests : IDisposable
         Assert.InRange(await SendAsync(), 38, 45);
         _clock.Advance(TimeSpan.FromHours(1));
         Assert.InRange(await SendAsync(), 125, 145);
+    }
+
+    [Fact]
+    public async Task A_block_that_comes_again_ends_the_one_its_sender_has_given_up()
+    {
+        var store = Store();
+        store.UpdateInstance(2, site => site.LimitFromSiteMbit = 1);
+        var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
+        const int length = 16 * 1024 * 1024;
+        var (aborted, sends) = (0, new List<Task>());
+
+        // A proxy has taken all of it, so nothing tells the Primary that the Secondary is not waiting any more.
+        async Task SendAsync()
+        {
+            using var request = new CancellationTokenSource();
+            await using var body = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length, "block", () =>
+            {
+                aborted++;
+                request.Cancel();
+            });
+            await body.CopyToAsync(Stream.Null, request.Token);
+        }
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            sends.Add(SendAsync());
+            var until = _clock.GetUtcNow() + TimeSpan.FromSeconds(60);
+            await _clock.AdvanceUntilAsync(sends[^1], () => _clock.GetUtcNow() >= until);
+        }
+        var started = _clock.GetUtcNow();
+        sends.Add(SendAsync());
+        await _clock.AdvanceUntilAsync(sends[^1]);
+        Assert.InRange((_clock.GetUtcNow() - started).TotalSeconds, 38, 45);
+        Assert.Equal(2, aborted);
+        foreach (var given in sends[..2]) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => given);
+        // One that is through is not given up when the next has the same path.
+        await _clock.AdvanceUntilAsync(SendAsync());
+        Assert.Equal(2, aborted);
     }
 
     [Fact]

@@ -105,17 +105,20 @@ public static class GatewayApi
             return isOwn ? await next(context) : Results.NotFound();
         });
         // The data themselves share the line of the site with everything else; questions about them do not wait.
-        var ofData = ofTransfer.MapGroup("").AddEndpointFilter((context, next) =>
+        var ofData = ofTransfer.MapGroup("").AddEndpointFilter(async (context, next) =>
         {
             var http = context.HttpContext;
             var services = http.RequestServices;
-            if (services.GetRequiredService<SecondaryCommandService>().FindInstance(http.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is { } instance)
+            if (services.GetRequiredService<SecondaryCommandService>().FindInstance(http.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is not { } instance) return await next(context);
+            var limits = services.GetRequiredService<LineLimits>();
+            if (HttpMethods.IsGet(http.Request.Method))
             {
-                var limits = services.GetRequiredService<LineLimits>();
-                if (HttpMethods.IsGet(http.Request.Method)) http.Response.Body = limits.Send(instance.Id, http.Response.Body);
-                else http.Request.Body = limits.ReceiveBlock(instance.Id, http.Request.Body, http.Request.ContentLength, isCatalogue: HttpMethods.IsPost(http.Request.Method));
+                http.Response.Body = limits.Send(instance.Id, http.Response.Body);
+                return await next(context);
             }
-            return next(context);
+            await using var body = limits.ReceiveBlock(instance.Id, http.Request.Body, http.Request.ContentLength, http.Request.Path, http.Abort, isCatalogue: HttpMethods.IsPost(http.Request.Method));
+            http.Request.Body = body;
+            return await next(context);
         });
         ofTransfer.MapGet("/source-status", async (string transferId, string? sha256, GatewayTransferService transfers, CancellationToken cancellationToken) => Results.Ok(new { offset = await transfers.GetSourceOffsetAsync(transferId, sha256 ?? "", cancellationToken) }));
         ofTransfer.MapGet("/stream-status", (string transferId, GatewayTransferService transfers) =>
