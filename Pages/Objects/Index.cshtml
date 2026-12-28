@@ -72,6 +72,10 @@
                                         {
                                             <small>@item.Detail</small>
                                         }
+                                        @if (item.IsEncrypted)
+                                        {
+                                            <small>Verschlüsselt</small>
+                                        }
                                     </span>
                                 </div>
                             </td>

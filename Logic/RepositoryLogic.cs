@@ -38,7 +38,19 @@ public sealed record RepositoryView(
     IReadOnlyList<RepositoryGroup> Groups,
     IReadOnlyList<ProxmoxAccessRow> Accesses,
     IReadOnlyList<BackupTask> HeldTasks,
-    IReadOnlyList<BackupObject> CopyTargets);
+    IReadOnlyList<BackupObject> CopyTargets,
+    RepositoryKeyState Key);
+
+public enum RepositoryKeyState
+{
+    /// <summary>The target is not encrypted.</summary>
+    None,
+    /// <summary>Made, but nobody has said yet that it is kept safely; nothing is written there until then.</summary>
+    Unconfirmed,
+    Ready,
+    /// <summary>The repository there is encrypted with a key MatBu does not have (any more).</summary>
+    Wanted
+}
 
 /// <summary>What a person enters for an access of Proxmox.</summary>
 public sealed record ProxmoxAccessInput(string? Name, bool Enabled, string? Retention, int KeepAtLeast, long CopyTargetId, string? CopyRetention);
@@ -74,8 +86,88 @@ public static partial class RepositoryLogic
             .Select(item => new ProxmoxAccessRow(item, data.Objects.FirstOrDefault(copy => copy.Id == item.CopyTargetId)?.Name)).ToList();
         return new RepositoryView(target, instance, record, care.Activity(objectId), care.Copying(objectId), groups, accesses,
             [.. data.Tasks.Where(item => item.RetentionHold && item.Method == BackupMethod.Deduplicated && (item.TargetId == objectId || item.CopyTargetId == objectId))],
-            [.. data.Objects.Where(item => item.Id != objectId && CanHoldRepository(item)).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)]);
+            [.. data.Objects.Where(item => item.Id != objectId && CanHoldRepository(item)).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)],
+            KeyStateOf(biz, data.TargetKeys.FirstOrDefault(item => item.ObjectId == objectId)));
     }
+
+    private static RepositoryKeyState KeyStateOf(Biz biz, TargetKey? key) =>
+        key is null ? RepositoryKeyState.None
+        : key.WantedKeyId.Length > 0 || biz.Store.UnprotectTargetKey(key) is null ? RepositoryKeyState.Wanted
+        : key.ConfirmedDate is null ? RepositoryKeyState.Unconfirmed
+        : RepositoryKeyState.Ready;
+
+    /// <summary>What has to be done with the key of a target before something is written there; null when nothing is in the way.</summary>
+    public static string? KeyHint(Biz biz, long objectId) =>
+        biz.CanEdit && biz.Store.Query(data => data.Objects.FirstOrDefault(item => item.Id == objectId)) is { } target ? KeyStateOf(biz, biz.Store.FindTargetKey(objectId)) switch
+        {
+            RepositoryKeyState.Unconfirmed => $"Das Ziel „{target.Name}“ ist verschlüsselt. Bitte den Wiederherstellungsschlüssel aufbewahren und das bestätigen.",
+            RepositoryKeyState.Wanted => $"Für das Ziel „{target.Name}“ fehlt der Schlüssel. Bitte den Wiederherstellungsschlüssel eingeben.",
+            _ => null
+        } : null;
+
+    /// <summary>The targets of which a person has to look after the key first.</summary>
+    public static IReadOnlyList<(long Id, string Hint)> KeyHints(Biz biz) =>
+        [.. biz.Store.Query(data => data.TargetKeys.Select(item => item.ObjectId).ToList()).Select(id => (Id: id, Hint: KeyHint(biz, id))).Where(item => item.Hint is not null).Select(item => (item.Id, item.Hint!))];
+
+    // ---- The key of an encrypted repository ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The recovery key, for the person who keeps it. Whoever sets up the target sees it until it is confirmed, afterwards only administrators do.
+    /// </summary>
+    public static (string Text, string Id) ReadKey(Biz biz, long objectId)
+    {
+        biz.RequireEditor();
+        var target = Find(biz, objectId);
+        var stored = biz.Store.FindTargetKey(target.Id) ?? throw new BizException("Dieses Ziel ist nicht verschlüsselt.");
+        if (stored.ConfirmedDate is not null) biz.RequireAdmin();
+        var key = biz.Store.UnprotectTargetKey(stored) ?? throw new BizException("Der Schlüssel ist hier nicht mehr lesbar. Bitte den aufbewahrten eingeben.");
+        return (key.ToRecoveryText(), key.Id);
+    }
+
+    /// <summary>From now on backups may go there. <paramref name="keyId"/>: the key the person has seen.</summary>
+    public static void ConfirmKey(Biz biz, long objectId, string? keyId, bool isKept)
+    {
+        biz.RequireEditor();
+        if (!isKept) throw new BizException("Bitte erst den Schlüssel aufbewahren.");
+        biz.Store.Update(data =>
+        {
+            var stored = data.TargetKeys.FirstOrDefault(item => item.ObjectId == objectId && item.IsEncrypted) ?? throw new BizException("Dieses Ziel ist nicht verschlüsselt.");
+            if (stored.KeyId != keyId || stored.WantedKeyId.Length > 0) throw new BizException("Der Schlüssel hat sich inzwischen geändert. Bitte den aufbewahren, der jetzt hier steht.");
+            if (stored.ConfirmedDate is not null) return;
+            stored.ConfirmedDate = Biz.Now;
+            biz.Stamp(stored, created: false);
+        });
+        biz.Service<ProxmoxAccessWorker>().Wake();
+    }
+
+    /// <summary>The recovery key of a repository that another MatBu has made, or whose key this one cannot read any more.</summary>
+    public static async Task EnterKeyAsync(Biz biz, long objectId, string? text, CancellationToken cancellationToken)
+    {
+        biz.RequireEditor();
+        var target = Find(biz, objectId);
+        RepositoryKey key;
+        try { key = RepositoryKey.Parse(text); }
+        catch (FormatException exception) { throw new BizException(exception.Message, KeyField); }
+
+        // The repository has said already which one fits; it need not answer once more.
+        var stored = biz.Store.FindTargetKey(objectId);
+        if (key.Id != (stored is { WantedKeyId.Length: > 0 } ? stored.WantedKeyId : stored?.KeyId))
+        {
+            try { await biz.Service<RepositoryAccess>().CheckKeyAsync(target, key, cancellationToken); }
+            catch (RepositoryKeyException exception) when (exception.KeyId.Length > 0) { throw new BizException("Dieser Schlüssel gehört nicht zu dem Repository an diesem Ziel.", KeyField); }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException) { throw new BizException(exception.Message); }
+        }
+        biz.Store.Update(data =>
+        {
+            biz.Store.SetTargetKey(data, objectId, key, isConfirmed: true, biz.UserId);
+            // That the key was missing is over; everything else the care finds out again.
+            if (data.Repositories.FirstOrDefault(item => item.ObjectId == objectId) is { State: "Fehler" } record) (record.State, record.Message) = ("Ok", "");
+        });
+        biz.Service<ProxmoxAccessWorker>().Wake();
+        biz.Service<RepositoryCare>().Wake(objectId);
+    }
+
+    private const string KeyField = "RecoveryKey";
 
     private static string NameOf(AppData data, string group, TransferJob newest)
     {

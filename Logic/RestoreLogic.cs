@@ -199,7 +199,7 @@ public static class RestoreLogic
 
     /// <summary>The objects a restore can write into: folders, Docker volumes and (from a repository) shares that are not only a source, on an enabled instance.</summary>
     private static IReadOnlyList<RestoreTarget> Targets(AppData data, TransferJob? version) => data.Objects
-        .Where(item => item.Direction != ObjectDirection.Source &&
+        .Where(item => item.Direction != ObjectDirection.Source && !RepositoryRules.IsEncrypted(data, item) &&
             (item.Kind is ObjectKind.LocalFolder or ObjectKind.DockerVolume || item.Kind == ObjectKind.Smb && version is not null && IsInRepository(version)))
         .Select(item => new { Object = item, Instance = data.Instances.FirstOrDefault(instance => instance.Id == item.InstanceId) })
         .Where(item => item.Instance is { Enabled: true })

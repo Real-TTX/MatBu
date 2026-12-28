@@ -24,7 +24,7 @@ internal static class MatBuHost
 
     /// <param name="variables">Environment variables the services read when they are created, besides the data folder.</param>
     /// <param name="network">What the instance talks to its Primary through.</param>
-    public static ServiceProvider Create(string dataPath, IReadOnlyDictionary<string, string?>? variables = null, HttpMessageHandler? network = null, TransferSettings? settings = null)
+    public static ServiceProvider Create(string dataPath, IReadOnlyDictionary<string, string?>? variables = null, HttpMessageHandler? network = null, TransferSettings? settings = null, ILoggerProvider? log = null)
     {
         Directory.CreateDirectory(dataPath);
         var wanted = new Dictionary<string, string?>(variables ?? new Dictionary<string, string?>()) { ["MATBU_DATA_PATH"] = dataPath };
@@ -33,7 +33,11 @@ internal static class MatBuHost
         try
         {
             var services = new ServiceCollection();
-            services.AddLogging(logging => logging.AddDebug());
+            services.AddLogging(logging =>
+            {
+                logging.AddDebug();
+                if (log is not null) logging.AddProvider(log);
+            });
             services.AddDataProtection();
             services.AddSingleton<IHostEnvironment>(new HostEnvironment(dataPath));
             services.AddSingleton<IHttpClientFactory>(new Clients(network ?? new SocketsHttpHandler()));
@@ -51,6 +55,26 @@ internal static class MatBuHost
             return provider;
         }
         finally { foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value); }
+    }
+
+    /// <summary>Everything an instance logs, as a file.</summary>
+    internal sealed class LogFile(string path) : ILoggerProvider, ILogger
+    {
+        private readonly Lock _gate = new();
+        public ILogger CreateLogger(string category) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => level >= LogLevel.Information;
+        public void Dispose() { }
+
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (!IsEnabled(level)) return;
+            lock (_gate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.AppendAllText(path, $"{level}: {formatter(state, exception)} {exception}{Environment.NewLine}");
+            }
+        }
     }
 
     private sealed class Clients(HttpMessageHandler handler) : IHttpClientFactory

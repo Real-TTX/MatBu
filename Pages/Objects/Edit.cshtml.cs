@@ -14,6 +14,10 @@ public class EditModel : AppPageModel
 
     public IReadOnlyList<MatBuInstance> Instances { get; private set; } = [];
     public bool HasStoredSmbCredential { get; private set; }
+    /// <summary>Whether the target is encrypted can be chosen only as long as nothing lies there.</summary>
+    public bool CanChangeEncryption { get; private set; } = true;
+    /// <summary>What has to be done with the key of this target before something is written there.</summary>
+    public string? KeyHint => Id is null ? null : RepositoryLogic.KeyHint(Biz, Id.Value);
     public string? SmbPathSummary => BackupObjectLogic.SmbSummary(Input.Kind, Input.Location);
 
     public ActionBarModel Actions => new(
@@ -21,9 +25,9 @@ public class EditModel : AppPageModel
         ActionItem.Save(),
         new ActionItem("Speichern & testen", "refresh") { FormAction = Url.Page("/Objects/Edit", "Test", new { id = Id }) },
         Id is not null && RepositoryLogic.CanHoldRepository(Input) ? new ActionItem("Repository", "archive") { Url = Url.Page("/Objects/Repository", new { id = Id }) } : null,
-        Id is not null && TimeMachineLogic.CanServe(Input) ? new ActionItem("Time Machine", "monitor") { Url = Url.Page("/Objects/TimeMachine", new { id = Id }) } : null,
+        Id is not null && TimeMachineLogic.CanServe(Input) && !Input.IsEncrypted ? new ActionItem("Time Machine", "monitor") { Url = Url.Page("/Objects/TimeMachine", new { id = Id }) } : null,
         ActionItem.Back(Url.Page("/Objects/Index")!),
-        Id is null ? null : ActionItem.Delete(Url.Page("/Objects/Edit", "Delete", new { id = Id })!, "Object wirklich löschen?"),
+        Id is null ? null : ActionItem.Delete(Url.Page("/Objects/Edit", "Delete", new { id = Id })!, Input.IsEncrypted ? "Object wirklich löschen? Der Schlüssel seiner Sicherungen wird hier mit gelöscht." : "Object wirklich löschen?"),
     ]);
 
     public IActionResult OnGet()
@@ -36,6 +40,7 @@ public class EditModel : AppPageModel
         Input = detail.Object;
         SmbUsername = detail.CredentialUserName;
         HasStoredSmbCredential = detail.HasStoredCredential;
+        CanChangeEncryption = detail.CanChangeEncryption;
         return Page();
     }
 
@@ -43,7 +48,7 @@ public class EditModel : AppPageModel
     {
         if (!Save()) return Page();
         TempData["Message"] = "Object gespeichert.";
-        return RedirectToPage("/Objects/Index");
+        return KeyHint is null ? RedirectToPage("/Objects/Index") : RedirectToPage("/Objects/Repository", new { id = Id });
     }
 
     public async Task<IActionResult> OnPostTest(CancellationToken cancellationToken)
@@ -72,7 +77,9 @@ public class EditModel : AppPageModel
     {
         // The model binder knows nothing of these: the business layer checks the object as a whole.
         ModelState.Clear();
-        var input = new BackupObjectInput(Input.Name, Input.Kind, Input.Direction, Input.Location, Input.Detail, Input.InstanceId, SmbUsername, SmbPassword);
+        // A box that cannot be changed is not sent.
+        bool? isEncrypted = Id is not null && BackupObjectLogic.Get(Biz, Id.Value)?.CanChangeEncryption == false ? null : Input.IsEncrypted;
+        var input = new BackupObjectInput(Input.Name, Input.Kind, Input.Direction, Input.Location, Input.Detail, Input.InstanceId, SmbUsername, SmbPassword, isEncrypted);
         long savedId = 0;
         if (TryRun(() => savedId = BackupObjectLogic.Save(Biz, Id, input)))
         {
@@ -87,8 +94,11 @@ public class EditModel : AppPageModel
     private void PreparePostedPage()
     {
         Instances = BackupObjectLogic.Instances(Biz);
-        HasStoredSmbCredential = Id is not null && BackupObjectLogic.Get(Biz, Id.Value)?.HasStoredCredential == true;
-        var stored = Id is null ? null : BackupObjectLogic.Get(Biz, Id.Value)?.Object;
+        var detail = Id is null ? null : BackupObjectLogic.Get(Biz, Id.Value);
+        HasStoredSmbCredential = detail?.HasStoredCredential == true;
+        CanChangeEncryption = detail?.CanChangeEncryption != false;
+        if (!CanChangeEncryption) Input.IsEncrypted = detail!.Object.IsEncrypted;
+        var stored = detail?.Object;
         Input.LastTestDate = stored?.LastTestDate;
         Input.LastTestMessage = stored?.LastTestMessage ?? string.Empty;
         Input.Status = stored?.Status ?? ObjectStatus.Warning;

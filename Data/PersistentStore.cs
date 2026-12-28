@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
@@ -23,6 +24,7 @@ public sealed class PersistentStore
     private readonly IDataProtector _instanceTokenProtector;
     private readonly IDataProtector _secondaryCommandProtector;
     private readonly IDataProtector _timeMachineProtector;
+    private readonly IDataProtector _repositoryKeyProtector;
     private readonly ILogger? _logger;
 
     public PersistentStore(IHostEnvironment environment, ILogger<PersistentStore>? logger = null)
@@ -41,6 +43,7 @@ public sealed class PersistentStore
         _instanceTokenProtector = _dataProtectionProvider.CreateProtector("MatBu.InstanceToken.v1");
         _secondaryCommandProtector = _dataProtectionProvider.CreateProtector("MatBu.SecondaryCommand.v1");
         _timeMachineProtector = _dataProtectionProvider.CreateProtector("MatBu.TimeMachineAccess.v1");
+        _repositoryKeyProtector = _dataProtectionProvider.CreateProtector("MatBu.RepositoryKey.v1");
         _connectionString = $"Data Source={Path.Combine(directory, "matbu.db")};Default Timeout=30";
         var builder = new DbContextOptionsBuilder<MatBuDbContext>().UseSqlite(_connectionString);
         _options = builder.Options;
@@ -185,6 +188,9 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_DesktopProfile_UserId ON DesktopProfile (UserId)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS DesktopDevice (Id INTEGER NOT NULL CONSTRAINT PK_DesktopDevice PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL, ObjectId INTEGER NOT NULL, TaskId INTEGER NOT NULL, Name TEXT NOT NULL, Platform TEXT NOT NULL, SystemVersion TEXT NOT NULL, AppVersion TEXT NOT NULL, TokenHash TEXT NOT NULL, LastSeenDate TEXT NULL, DisconnectedDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_DesktopDevice_UserId ON DesktopDevice (UserId)");
+        // Encrypted targets (28.12.2026).
+        db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS TargetKey (Id INTEGER NOT NULL CONSTRAINT PK_TargetKey PRIMARY KEY AUTOINCREMENT, ObjectId INTEGER NOT NULL, KeyId TEXT NOT NULL, ProtectedKey TEXT NOT NULL, ConfirmedDate TEXT NULL, WantedKeyId TEXT NOT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
+        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_TargetKey_ObjectId ON TargetKey (ObjectId)");
         // Only from here on all columns are there: what reads whole rows comes after every change of a table.
         var staleTestDetails = db.Objects.AsEnumerable().Where(x => x.Detail.StartsWith("SMB-Verbindung fehlgeschlagen", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var item in staleTestDetails) { item.LastTestMessage = item.Detail; item.LastTestDate ??= item.UpdateDate; item.Detail = ""; }
@@ -241,6 +247,7 @@ public sealed class PersistentStore
                 Users = tables.Load<AppUser>(),
                 UserSessions = tables.Load<UserSession>(),
                 SmbCredentials = tables.Load<SmbCredential>(),
+                TargetKeys = tables.Load<TargetKey>(),
                 TransferJobs = tables.Load<TransferJob>(),
                 JobSteps = tables.Load<JobStep>(),
                 SecondaryCommands = tables.Load<SecondaryCommand>(),
@@ -312,6 +319,7 @@ public sealed class PersistentStore
                 JobLabels = db.JobLabels.AsNoTracking().ToList(),
                 BackupTaskLabels = db.BackupTaskLabels.AsNoTracking().ToList(),
                 Repositories = db.Repositories.AsNoTracking().ToList(),
+                TargetKeys = db.TargetKeys.AsNoTracking().ToList(),
                 ProxmoxAccesses = db.ProxmoxAccesses.AsNoTracking().ToList(),
                 TimeMachineAccesses = db.TimeMachineAccesses.AsNoTracking().ToList(),
                 DesktopProfiles = db.DesktopProfiles.AsNoTracking().ToList(),
@@ -656,6 +664,27 @@ public sealed class PersistentStore
         try { return _secondaryCommandProtector.Unprotect(value[prefix.Length..]); }
         // Its key is lost. Without a payload the command fails at the Secondary; an error here would come back at every poll and hold up all commands behind it.
         catch (CryptographicException) { return ""; }
+    }
+
+    public TargetKey? FindTargetKey(long objectId) => WithDatabase(db => db.TargetKeys.AsNoTracking().FirstOrDefault(item => item.ObjectId == objectId));
+
+    /// <summary>Gives a target its key. <paramref name="isConfirmed"/>: whoever typed it in has it.</summary>
+    public void SetTargetKey(AppData data, long objectId, RepositoryKey key, bool isConfirmed, long userId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var stored = data.TargetKeys.FirstOrDefault(item => item.ObjectId == objectId);
+        if (stored is null) data.TargetKeys.Add(stored = new TargetKey { Id = NextId(data.TargetKeys.Select(item => item.Id)), ObjectId = objectId, CreateDate = now, CreateUserId = userId });
+        (stored.KeyId, stored.ProtectedKey, stored.ConfirmedDate) = (key.Id, _repositoryKeyProtector.Protect(key.ToRecoveryText()), isConfirmed ? now : null);
+        if (isConfirmed) stored.WantedKeyId = "";
+        (stored.UpdateDate, stored.UpdateUserId) = (now, userId);
+    }
+
+    /// <summary>Null when MatBu has none, or when the keys of this MatBu are not the ones it was written with (a database that was moved without them).</summary>
+    public RepositoryKey? UnprotectTargetKey(TargetKey stored)
+    {
+        if (!stored.IsEncrypted) return null;
+        try { return RepositoryKey.Parse(_repositoryKeyProtector.Unprotect(stored.ProtectedKey)); }
+        catch (Exception ex) when (ex is CryptographicException or FormatException) { return null; }
     }
 
     public string ProtectTimeMachineHash(string hash) => _timeMachineProtector.Protect(hash);

@@ -13,6 +13,7 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
     public DbSet<SmbCredential> SmbCredentials => Set<SmbCredential>();
+    public DbSet<TargetKey> TargetKeys => Set<TargetKey>();
     public DbSet<TransferJob> TransferJobs => Set<TransferJob>();
     public DbSet<JobStep> JobSteps => Set<JobStep>();
     public DbSet<SecondaryCommand> SecondaryCommands => Set<SecondaryCommand>();
@@ -38,6 +39,8 @@ public sealed class MatBuDbContext(DbContextOptions<MatBuDbContext> options) : D
         modelBuilder.Entity<AppUser>().ToTable("User");
         modelBuilder.Entity<UserSession>().ToTable("UserSession");
         modelBuilder.Entity<SmbCredential>().ToTable("SmbCredential");
+        modelBuilder.Entity<TargetKey>().ToTable("TargetKey");
+        modelBuilder.Entity<TargetKey>().HasIndex(x => x.ObjectId).IsUnique();
         modelBuilder.Entity<TransferJob>().ToTable("TransferJob");
         modelBuilder.Entity<JobStep>().ToTable("JobStep");
         modelBuilder.Entity<SecondaryCommand>().ToTable("SecondaryCommand");

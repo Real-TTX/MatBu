@@ -1,5 +1,6 @@
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 
 namespace MatBu.Logic;
 
@@ -7,9 +8,12 @@ namespace MatBu.Logic;
 public sealed record BackupObjectRow(BackupObject Object, string InstanceLabel);
 
 /// <summary>An object as the edit page shows it: the user name of its credential, never the password.</summary>
-public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential);
+/// <param name="CanChangeEncryption">Nothing lies there yet: a repository stays as it was made.</param>
+public sealed record BackupObjectDetail(BackupObject Object, string? CredentialUserName, bool HasStoredCredential, bool CanChangeEncryption);
 
-/// <summary>What a person enters for an object. An empty password keeps the stored one as long as the user name stays the same.</summary>
+/// <summary>
+/// What a person enters for an object. An empty password keeps the stored one as long as the user name stays the same; <see cref="IsEncrypted"/> null leaves it as it is.
+/// </summary>
 public sealed record BackupObjectInput(
     string? Name,
     ObjectKind Kind,
@@ -18,7 +22,8 @@ public sealed record BackupObjectInput(
     string? Detail,
     long InstanceId,
     string? UserName,
-    string? Password);
+    string? Password,
+    bool? IsEncrypted = null);
 
 /// <summary>
 /// The objects: sources and targets (SMB, local folder, Docker volume, Proxmox VE, Proxmox Backup Server, MatBu instance), each run by one
@@ -49,16 +54,20 @@ public static class BackupObjectLogic
         objects = sort == "updated"
             ? objects.OrderByDescending(item => item.UpdateDate)
             : objects.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase);
+        var encrypted = data.TargetKeys.Where(key => key.IsEncrypted).Select(key => key.ObjectId).ToHashSet();
+        foreach (var item in data.Objects) item.IsEncrypted = encrypted.Contains(item.Id);
         return objects.Select(item => new BackupObjectRow(item, instances.GetValueOrDefault(item.InstanceId, "Unbekannt"))).ToList();
     }
 
     public static BackupObjectDetail? Get(Biz biz, long id)
     {
         biz.RequireEditor();
-        var item = biz.Store.ReadOverview().Objects.FirstOrDefault(current => current.Id == id && current.OwnerUserId == 0);
+        var data = biz.Store.ReadOverview();
+        var item = data.Objects.FirstOrDefault(current => current.Id == id && current.OwnerUserId == 0);
         if (item is null) return null;
+        item.IsEncrypted = data.TargetKeys.Any(key => key.ObjectId == id && key.IsEncrypted);
         var credential = UsesCredentials(item.Kind) ? biz.Store.GetSmbCredential(id) : null;
-        return new BackupObjectDetail(item, credential?.Username, credential is not null);
+        return new BackupObjectDetail(item, credential?.Username, credential is not null, !HasBackups(data, item));
     }
 
     /// <summary>The instances an object can run on.</summary>
@@ -116,6 +125,15 @@ public static class BackupObjectLogic
         if (existing is not null && !TimeMachineLogic.CanServe(new BackupObject { Kind = input.Kind, Direction = direction }) && data.TimeMachineAccesses.Any(item => item.ObjectId == existing.Id))
             throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur in einen lokalen Ordner als Ziel. Bitte zuerst die Zugänge löschen.", "Input.Kind");
 
+        var isEncrypted = existing is not null && data.TargetKeys.Any(key => key.ObjectId == existing.Id && key.IsEncrypted);
+        var willBeEncrypted = direction != ObjectDirection.Source && RepositoryAccess.CanHoldRepository(input.Kind) && (input.IsEncrypted ?? isEncrypted);
+        if (willBeEncrypted != isEncrypted)
+        {
+            var place = new BackupObject { Id = existing?.Id ?? 0, Kind = input.Kind, Location = location, InstanceId = input.InstanceId };
+            if (isEncrypted && HasBackups(data, existing!)) throw new BizException("Hier liegt schon ein verschlüsseltes Repository, und das bleibt so. Bitte für lesbare Sicherungen ein neues Ziel anlegen.", EncryptedField);
+            if (willBeEncrypted) RequireEncryptable(data, place);
+        }
+
         var secret = !string.IsNullOrEmpty(input.Password) ? input.Password : keepsStoredSecret ? stored!.Value.Password : null;
         var savedId = id ?? 0;
         biz.Store.Update(current =>
@@ -145,8 +163,35 @@ public static class BackupObjectLogic
             {
                 biz.Store.SetSmbCredential(current, item.Id, userName, secret, biz.UserId);
             }
+
+            if (willBeEncrypted == isEncrypted) return;
+            if (willBeEncrypted) biz.Store.SetTargetKey(current, item.Id, RepositoryKey.Create(), isConfirmed: false, biz.UserId);
+            else current.TargetKeys.RemoveAll(key => key.ObjectId == item.Id);
         });
         return savedId;
+    }
+
+    private const string EncryptedField = "Input.IsEncrypted";
+
+    /// <summary>Something MatBu has written lies at this place, also through another object.</summary>
+    private static bool HasBackups(AppData data, BackupObject place)
+    {
+        var ids = ObjectsAt(data, place);
+        return data.Repositories.Any(item => ids.Contains(item.ObjectId) && item.RepositoryId.Length > 0) ||
+            data.TransferJobs.Any(item => ids.Contains(item.TargetObjectId) && TransferJobLogic.IsBackupVersion(item) && !item.RetentionExpired);
+    }
+
+    private static HashSet<long> ObjectsAt(AppData data, BackupObject place) => [.. data.Objects.Where(item => RepositoryRules.IsSamePlace(item, place)).Select(item => item.Id)];
+
+    private static void RequireEncryptable(AppData data, BackupObject place)
+    {
+        if (HasBackups(data, place)) throw new BizException("Hier liegen schon Sicherungen. Verschlüsseln geht nur von Anfang an: bitte ein neues Ziel mit einem leeren Ordner anlegen.", EncryptedField);
+        var ids = ObjectsAt(data, place);
+        if (data.Tasks.FirstOrDefault(task => ids.Contains(task.TargetId) && task.Method != BackupMethod.Deduplicated) is { } task)
+            throw new BizException($"Ein verschlüsseltes Ziel nimmt nur die Methode „Deduplizierend“. Bitte zuerst den Job „{task.Name}“ umstellen.", EncryptedField);
+        if (data.TimeMachineAccesses.Any(item => ids.Contains(item.ObjectId))) throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur lesbar. Bitte zuerst die Zugänge löschen.", EncryptedField);
+        var instance = data.Instances.First(item => item.Id == place.InstanceId);
+        if (!MatBuCapabilities.IsAwaited(instance) && MatBuCapabilities.FindObstacle(instance, MatBuCapabilities.RepositoryEncryption) is { } obstacle) throw new BizException(obstacle, EncryptedField);
     }
 
     /// <summary>Deletes an object and its credential; an object a job still uses stays (the job would point at nothing).</summary>
@@ -168,6 +213,7 @@ public static class BackupObjectLogic
             // What lies at the target stays; a new object for the same place can take it over.
             current.Repositories.RemoveAll(item => item.ObjectId == id);
             current.SmbCredentials.RemoveAll(credential => credential.ObjectId == id);
+            current.TargetKeys.RemoveAll(key => key.ObjectId == id);
         });
     }
 

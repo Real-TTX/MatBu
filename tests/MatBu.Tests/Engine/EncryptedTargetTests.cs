@@ -1,0 +1,274 @@
+using System.Text;
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+using MatBu.Services;
+using MatBu.Services.ProxmoxReceiver;
+using MatBu.Services.Repository;
+using MatBu.Tests.Repository;
+
+namespace MatBu.Tests.Engine;
+
+/// <summary>A target with "Sicherungen verschlüsseln" through the real executor, beside the Primary and at a Secondary.</summary>
+public sealed class EncryptedTargetTests
+{
+    private const string Name = "Kündigung Müller.docx", Folder = "Personalakten", Content = "Hiermit kündigen wir das Arbeitsverhältnis";
+    private static readonly Dictionary<string, byte[]> Names = Secrets.FormsOf("Personalakten", "Müller", "Kündigung", "Hiermit", "Großauftrag", "Prüfjob");
+
+    private static void Write(string folder, string path, byte[] content)
+    {
+        var file = Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, content);
+    }
+
+    private static void Fill(string folder)
+    {
+        Write(folder, $"{Folder}/{Name}", Encoding.UTF8.GetBytes(Content));
+        Write(folder, $"{Folder}/Großauftrag.bin", RepositoryFixture.Random(6_000_000, 1));
+        for (var index = 0; index < 20; index++) Write(folder, $"{index:D2} {Name}", Encoding.UTF8.GetBytes($"{Content} {index}"));
+    }
+
+    private static RepositoryKey Encrypt(PersistentStore store, bool isConfirmed = true, RepositoryKey? key = null)
+    {
+        key ??= RepositoryKey.Create();
+        store.Update(data => store.SetTargetKey(data, 2, key, isConfirmed, 0));
+        return key;
+    }
+
+    private static string[] FilesOf(string folder) => Directory.Exists(folder) ? Directory.GetFiles(folder, "*", SearchOption.AllDirectories) : [];
+
+    private static async Task<TransferJob> EndOfAsync(PersistentStore store, long id)
+    {
+        for (var end = DateTime.UtcNow.AddSeconds(60); DateTime.UtcNow < end; await Task.Delay(50))
+            if (store.FindJob(id) is { State: not "Running" } job) return job;
+        throw new TimeoutException("The restore did not end: " + store.FindJob(id)?.Phase);
+    }
+
+    private static Biz As(SecondaryRig rig, UserRole role = UserRole.Admin) => new(rig.Store, new AppUser { Id = 1, UserName = "wer", Role = role }, new Services(rig));
+    private sealed class Services(SecondaryRig rig) : IServiceProvider
+    {
+        public object? GetService(Type type) => typeof(SecondaryRig).GetMethod(nameof(SecondaryRig.OnPrimary))!.MakeGenericMethod(type).Invoke(rig, null);
+    }
+
+    // ---- What a Secondary keeps ---------------------------------------------------------------------------------------------------
+
+    /// <summary>1 = Primary, 2 = Secondary. The target lies at the Secondary, as it does when the second copy is at another site: all of it may be stolen together.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Neither_the_target_nor_the_data_of_its_Secondary_shows_a_name_a_content_or_the_key(long sourceInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: sourceInstance, targetInstance: 2);
+        var key = Encrypt(rig.Store);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        var first = await rig.RunSuccessfullyAsync();
+        Write(rig.Source, $"{Folder}/neu {Name}", Encoding.UTF8.GetBytes(Content + " fristlos"));
+        var second = await rig.RunSuccessfullyAsync();
+        Assert.InRange(second.SourceBytes - first.SourceBytes, 1, 100);
+        Assert.InRange(second.StoredBytes, 1, 100_000);
+        // The most talkative there can be: a pack is gone, and the check names the versions it belongs to.
+        var pack = Directory.GetFiles(rig.TargetFolder, "*.pack", SearchOption.AllDirectories).MaxBy(path => new FileInfo(path).Length)!;
+        File.Move(pack, pack + ".weg");
+        await using (var session = await rig.OnPrimary<RepositoryAccess>().OpenAsync(rig.Store.Query(data => data.Objects.First(item => item.Id == 2)), new SessionRequest { Purpose = SessionPurpose.Manage }, default))
+        {
+            Assert.NotEmpty((await session.MaintainAsync(new MaintenanceRequest { CheckPart = 1 }, default)).DamagedVersions);
+            File.Move(pack + ".weg", pack);
+            await session.MaintainAsync(new MaintenanceRequest { CheckPart = 1 }, default);
+        }
+
+        // The Primary shows names, contents and a restored folder; the Secondary has helped with all of that.
+        var restores = rig.OnPrimary<RepositoryRestoreService>();
+        Assert.Contains(await restores.BrowseAsync(second, Folder, default), entry => entry.Name == Name);
+        var file = await restores.OpenFileAsync(first, $"{Folder}/{Name}", 0, default);
+        using (var reader = new StreamReader(file.Stream)) Assert.Equal(Content, await reader.ReadToEndAsync());
+        foreach (var instance in new[] { 1L, 2L })
+        {
+            var folder = Path.Combine(rig.TargetFolder + "-zurück", instance.ToString());
+            Directory.CreateDirectory(folder);
+            var job = await EndOfAsync(rig.Store, restores.Start(second, new BackupObject { Id = 50 + instance, InstanceId = instance, Name = "Rücksicherung", Kind = ObjectKind.LocalFolder, Location = folder }, [], "alles", 0));
+            Assert.True(job.State == "Completed", $"{job.State}: {job.Error}");
+            BackupRig.AssertSame(BackupRig.ReadFolder(rig.Source), BackupRig.ReadFolder(Path.Combine(folder, "alles")));
+        }
+
+        Secrets.AssertNone([rig.TargetFolder, rig.SecondaryData, rig.SecondaryLog], Names, Secrets.FormsOf(key));
+        // The database of the Primary has the key and every order it ever gave, but not for whoever only reads the file.
+        Secrets.AssertNone([rig.PrimaryData], Secrets.FormsOf(key));
+    }
+
+    [Fact]
+    public async Task Neither_does_a_Secondary_that_receives_from_Proxmox_and_after_a_restart_it_waits_for_the_key()
+    {
+        await using var proxmox = await FakeProxmox.StartAsync();
+        const string access = "pve-buero", secret = "geheim-0123456789";
+        proxmox.Guests.RemoveAll(guest => guest.Id != 102);
+        proxmox.Disks[102] = [.. Encoding.UTF8.GetBytes(Content), .. RepositoryFixture.Random(5_000_000, 3)];
+        proxmox.Access = (access, $"matbu@pbs!{access}", secret);
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, proxmox.Source, credential: FakeProxmox.Token, sourceInstance: 1, targetInstance: 2);
+        Directory.CreateDirectory(rig.TargetFolder);
+        var key = Encrypt(rig.Store, isConfirmed: false);
+        rig.Store.Update(data => data.ProxmoxAccesses.Add(new ProxmoxAccess { Id = 1, ObjectId = 2, Name = access, TokenId = $"matbu@pbs!{access}", SecretHash = ReceiverAccess.Hash(secret) }));
+        await rig.StartReceiversAsync();
+        ProxmoxAccess Access() => rig.Store.Query(data => data.ProxmoxAccesses.First());
+        await UntilAsync(() => Access().ReceiverMessage.Contains("aufbewahren"), () => Access().ReceiverMessage);
+        Assert.Empty(FilesOf(rig.TargetFolder));
+
+        RepositoryLogic.ConfirmKey(As(rig), 2, key.Id, isKept: true);
+        await UntilAsync(() => Access() is { ReceiverFingerprint.Length: > 0, ReceiverMessage: "" }, () => Access().ReceiverMessage);
+        proxmox.Receiver = () => (Access().ReceiverPort, Access().ReceiverFingerprint);
+        var job = await rig.RunSuccessfullyAsync();
+        await Task.Delay(300);
+        Secrets.AssertNone([rig.TargetFolder, rig.SecondaryData, rig.SecondaryLog], Names, Secrets.FormsOf(key), Secrets.FormsOf("gast-102"));
+        Assert.Contains(FilesOf(rig.SecondaryData), path => path.Contains("proxmox"));
+
+        // The settings are there again after a restart, but not the key: it comes with the next message of the Primary.
+        var host = rig.NewReceiverHost();
+        await host.StartAsync(default);
+        try
+        {
+            await UntilAsync(() => host.State.IsRunning, () => host.State.Error);
+            var error = await Assert.ThrowsAsync<RepositoryKeyException>(() => host.OpenSessionAsync(access, new SessionRequest { Purpose = SessionPurpose.Manage }, default));
+            Assert.Contains("wartet auf den Schlüssel", error.Message);
+        }
+        finally { await host.StopAsync(default); }
+        Assert.Equal("Completed", job.State);
+    }
+
+    private static async Task UntilAsync(Func<bool> condition, Func<string> state)
+    {
+        for (var end = DateTime.UtcNow.AddSeconds(30); !condition(); await Task.Delay(50))
+            if (DateTime.UtcNow > end) throw new TimeoutException(state());
+    }
+
+    // ---- The key ------------------------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Nothing_is_written_before_somebody_has_kept_the_key(long targetInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: 1, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        Encrypt(rig.Store, isConfirmed: false);
+        var job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Contains("aufbewahren und das bestätigen", job.Error);
+        Assert.Empty(FilesOf(rig.TargetFolder));
+        Assert.Contains("aufbewahren", RepositoryLogic.KeyHint(As(rig), 2));
+
+        var (text, id) = RepositoryLogic.ReadKey(As(rig, UserRole.Operator), 2);
+        Assert.Throws<BizException>(() => RepositoryLogic.ConfirmKey(As(rig, UserRole.Operator), 2, id, isKept: false));
+        Assert.Throws<BizException>(() => RepositoryLogic.ConfirmKey(As(rig, UserRole.Operator), 2, RepositoryKey.Create().Id, isKept: true));
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.ConfirmKey(As(rig, UserRole.User), 2, id, isKept: true));
+        RepositoryLogic.ConfirmKey(As(rig, UserRole.Operator), 2, id, isKept: true);
+        Assert.Null(RepositoryLogic.KeyHint(As(rig), 2));
+        // From now on it is for administrators only.
+        Assert.Throws<ForbiddenException>(() => RepositoryLogic.ReadKey(As(rig, UserRole.Operator), 2));
+        Assert.Equal((text, id), RepositoryLogic.ReadKey(As(rig), 2));
+        await rig.RunSuccessfullyAsync();
+    }
+
+    /// <summary>A new server, or the key was entered wrong: MatBu asks for it, and until it is right nothing happens at the target.</summary>
+    [Theory]
+    [InlineData(1, 1, false)]
+    [InlineData(1, 2, false)]
+    [InlineData(2, 2, false)]
+    [InlineData(1, 2, true)]
+    [InlineData(2, 2, true)]
+    public async Task Without_the_right_key_MatBu_asks_for_it_and_goes_on_with_it(long sourceInstance, long targetInstance, bool hasAnother)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: sourceInstance, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        var key = Encrypt(rig.Store);
+        var version = await rig.RunSuccessfullyAsync();
+        var before = Secrets.StateOf(rig.TargetFolder);
+
+        if (hasAnother) Encrypt(rig.Store);
+        else rig.Store.Update(data => data.TargetKeys.Clear());
+        var job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Contains(hasAnother ? "passt nicht zum Repository" : "ist verschlüsselt", job.Error);
+        Assert.Equal(before, Secrets.StateOf(rig.TargetFolder));
+        Assert.Equal(RepositoryKeyState.Wanted, RepositoryLogic.Get(As(rig), 2)!.Key);
+
+        async Task<string> RefusalOfAsync(string? text) => (await Assert.ThrowsAsync<BizException>(() => RepositoryLogic.EnterKeyAsync(As(rig), 2, text, default))).Message;
+        Assert.Contains("Bitte den Wiederherstellungsschlüssel", await RefusalOfAsync(""));
+        Assert.Contains("Tippfehler", await RefusalOfAsync(key.ToRecoveryText()[..^1] + (key.ToRecoveryText()[^1] == '0' ? '1' : '0')));
+        Assert.Contains("gehört nicht zu dem Repository", await RefusalOfAsync(RepositoryKey.Create().ToRecoveryText()));
+        Assert.Equal(before, Secrets.StateOf(rig.TargetFolder));
+
+        await RepositoryLogic.EnterKeyAsync(As(rig), 2, key.ToRecoveryText().ToLowerInvariant().Replace("-", " "), default);
+        Assert.Equal(RepositoryKeyState.Ready, RepositoryLogic.Get(As(rig), 2)!.Key);
+        Assert.Contains(await rig.OnPrimary<RepositoryRestoreService>().BrowseAsync(version, Folder, default), entry => entry.Name == Name);
+        await rig.RunSuccessfullyAsync();
+    }
+
+    /// <summary>Nobody has asked yet, for instance because the target was just set up on a new server: then the repository itself is asked whether the key fits.</summary>
+    [Fact]
+    public async Task A_key_that_nobody_has_asked_for_yet_is_compared_at_the_target()
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: 1, targetInstance: 2);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        var key = Encrypt(rig.Store);
+        await rig.RunSuccessfullyAsync();
+        rig.Store.Update(data => data.TargetKeys.Clear());
+        var error = await Assert.ThrowsAsync<BizException>(() => RepositoryLogic.EnterKeyAsync(As(rig), 2, RepositoryKey.Create().ToRecoveryText(), default));
+        Assert.Contains("gehört nicht", error.Message);
+        rig.Store.Update(data => data.TargetKeys.Clear());
+        await RepositoryLogic.EnterKeyAsync(As(rig), 2, key.ToRecoveryText(), default);
+        await rig.RunSuccessfullyAsync();
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    public async Task Nothing_readable_goes_to_a_target_that_should_be_encrypted(long sourceInstance, long targetInstance)
+    {
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, sourceInstance: sourceInstance, targetInstance: targetInstance);
+        Directory.CreateDirectory(rig.TargetFolder);
+        Fill(rig.Source);
+        await rig.RunSuccessfullyAsync();
+        var before = Secrets.StateOf(rig.TargetFolder);
+        Encrypt(rig.Store);
+        var job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Contains("ohne Verschlüsselung", job.Error);
+        Assert.Equal(before, Secrets.StateOf(rig.TargetFolder));
+    }
+
+    // ---- Everything that would write readable data --------------------------------------------------------------------------------
+
+    public static TheoryData<BackupMethod> OtherMethods() => [.. Enum.GetValues<BackupMethod>().Where(method => method != BackupMethod.Deduplicated)];
+
+    [Theory, MemberData(nameof(OtherMethods))]
+    public async Task Every_other_method_is_refused_when_it_runs(BackupMethod method)
+    {
+        using var rig = new BackupRig(method);
+        Directory.CreateDirectory(rig.Target.Location);
+        Fill(rig.Source);
+        Encrypt(rig.Store);
+        var job = await rig.RunAsync();
+        Assert.Equal("Fehler", job.State);
+        Assert.Contains("verschlüsselt", job.Error);
+        Assert.Empty(FilesOf(rig.Target.Location));
+    }
+
+    [Fact]
+    public async Task Nor_is_anything_restored_into_an_encrypted_target()
+    {
+        using var rig = new BackupRig(BackupMethod.Deduplicated);
+        Directory.CreateDirectory(rig.Target.Location);
+        Fill(rig.Source);
+        Encrypt(rig.Store);
+        var version = await rig.RunSuccessfullyAsync();
+        var before = Secrets.StateOf(rig.Target.Location);
+        var target = rig.Store.Query(data => data.Objects.First(item => item.Id == 2));
+        Assert.Contains("verschlüsselt", Assert.ThrowsAny<Exception>(() => rig.Get<RepositoryRestoreService>().Start(version, target, [], "zurück", 0)).Message);
+        Assert.Equal(before, Secrets.StateOf(rig.Target.Location));
+    }
+}

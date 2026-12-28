@@ -49,7 +49,7 @@ public sealed class TimeMachineAccessWorker(
     internal TimeMachineSettings SettingsFor(MatBuInstance instance)
     {
         var accesses = store.Query(data => data.TimeMachineAccesses.Where(item => item.Enabled)
-            .Join(data.Objects.Where(item => item.InstanceId == instance.Id && item.Kind == ObjectKind.LocalFolder), access => access.ObjectId, target => target.Id, (access, target) => (Access: access, target.Location))
+            .Join(data.Objects.Where(item => item.InstanceId == instance.Id && item.Kind == ObjectKind.LocalFolder).ToList().Where(item => !RepositoryRules.IsEncrypted(data, item)), access => access.ObjectId, target => target.Id, (access, target) => (Access: access, target.Location))
             .OrderBy(item => item.Access.Name, StringComparer.Ordinal).ToList());
         return new TimeMachineSettings
         {

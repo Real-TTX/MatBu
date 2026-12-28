@@ -2,6 +2,7 @@ using System.Text.Json;
 using MatBu.Controls;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Services.Repository;
 using MatBu.Services.TimeMachine;
 
 namespace MatBu.Logic;
@@ -517,6 +518,11 @@ public static class BackupTaskLogic
         if (routeError is not null)
         {
             throw new BizException(routeError, nameof(BackupTask.Method));
+        }
+
+        if (values.Method != BackupMethod.Deduplicated && RepositoryRules.IsEncrypted(data, target))
+        {
+            throw new BizException(RepositoryRules.OnlyThroughRepository, nameof(BackupTask.Method));
         }
     }
 

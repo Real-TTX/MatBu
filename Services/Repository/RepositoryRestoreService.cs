@@ -151,6 +151,7 @@ public sealed class RepositoryRestoreService(
         var instance = store.Query(data => data.Instances.FirstOrDefault(item => item.Id == target.InstanceId)) ?? throw new InvalidOperationException("Die Instanz des Restore-Ziels wurde nicht gefunden.");
         if (!instance.Enabled) throw new InvalidOperationException($"Die Zielinstanz '{instance.Name}' ist deaktiviert.");
         MatBuCapabilities.Require(instance, MatBuCapabilities.Repository);
+        if (store.Query(data => RepositoryRules.IsEncrypted(data, target))) throw new InvalidOperationException(RepositoryRules.NoRestoreIntoEncrypted);
         var credential = target.Kind == ObjectKind.Smb ? store.GetSmbCredential(target.Id) : null;
         var transferId = Guid.NewGuid().ToString("N");
         var order = new RestoreOrder
@@ -279,7 +280,12 @@ public sealed class RepositoryRestoreService(
                 _ = running.ContinueWith(ended => logger.LogInformation(ended.Exception?.GetBaseException(), "Restore {JobId} that was left behind has ended", jobId), TaskScheduler.Default);
             }, cancellationToken);
         }
-        if (instance.Id == repository.InstanceId) return await SendAsync(order with { Repository = repositories.Describe(repository) });
+        if (instance.Id == repository.InstanceId)
+        {
+            var place = repositories.Describe(repository, isForWriting: false);
+            if (place.Encrypted) MatBuCapabilities.Require(instance, MatBuCapabilities.RepositoryEncryption);
+            return await SendAsync(order with { Repository = place });
+        }
         var sessionId = sessions.Register(await repositories.OpenAsync(repository, RestoreRunner.SessionOf(order), cancellationToken), instance.Id, SessionPurpose.Read);
         try { return await SendAsync(order with { SessionId = sessionId }); }
         finally { await sessions.ReleaseAsync(sessionId); }

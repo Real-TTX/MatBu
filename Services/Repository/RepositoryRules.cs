@@ -14,6 +14,28 @@ public static class RepositoryRules
     /// <summary>Where the repository of a target object lies, for people to read.</summary>
     public static string FolderOf(BackupObject target) => $"{target.Location.TrimEnd('/', '\\')}/{LocalRepositoryStorage.RepositoryFolder}";
 
+    public const string OnlyThroughRepository = "Dieses Ziel ist verschlüsselt und nimmt nur die Methode „Deduplizierend“.";
+    public const string NoRestoreIntoEncrypted = "Dieses Ziel ist verschlüsselt. Bitte in ein anderes Ziel wiederherstellen.";
+
+    /// <summary>Only a repository may be written there, everything else would be readable.</summary>
+    public static bool IsEncrypted(AppData data, BackupObject target) => FindKey(data, target) is not null;
+
+    /// <summary>The key of a target: its own, or that of another object that names the same place. Otherwise the second one would write readable data there.</summary>
+    public static TargetKey? FindKey(AppData data, BackupObject target)
+    {
+        var keys = data.TargetKeys.Where(item => item.IsEncrypted).ToDictionary(item => item.ObjectId);
+        if (keys.Count == 0) return null;
+        return keys.GetValueOrDefault(target.Id) ?? data.Objects.Where(item => keys.ContainsKey(item.Id) && IsSamePlace(item, target)).Select(item => keys[item.Id]).FirstOrDefault();
+    }
+
+    public static bool IsSamePlace(BackupObject one, BackupObject other)
+    {
+        if (one.Id > 0 && one.Id == other.Id) return true;
+        return one.InstanceId == other.InstanceId && RepositoryAccess.CanHoldRepository(one.Kind) && RepositoryAccess.CanHoldRepository(other.Kind) && KeyOf(one) == KeyOf(other);
+
+        static string KeyOf(BackupObject item) => RepositoryHost.KeyOf(new RepositoryTarget { Kind = item.Kind, Location = item.Location });
+    }
+
     /// <summary>The groups a Proxmox access writes ("pve/&lt;name&gt;/vm/100").</summary>
     public static string PrefixOf(ProxmoxAccess access) => $"pve/{access.Name}/";
 

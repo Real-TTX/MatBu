@@ -91,6 +91,9 @@ public sealed partial class BackupTaskExecutor(
                 sourceInstance.Name,
                 source.Location);
 
+            // Asked again here, not only when the job is saved: a single run of these methods would put everything there readably.
+            if (task.Method != BackupMethod.Deduplicated && store.Query(data => RepositoryRules.IsEncrypted(data, target))) throw new InvalidOperationException(RepositoryRules.OnlyThroughRepository);
+
             if (task.Method == BackupMethod.ProxmoxNative)
             {
                 await ExecuteProxmoxNativeAsync(task, source, target, sourceInstance, targetInstance, job, route, cancellationToken);

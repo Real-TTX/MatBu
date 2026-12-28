@@ -16,6 +16,9 @@ public class DetailsModel : AppPageModel
     public TransferJobDetail Run { get; private set; } = null!;
     public TransferJob Job => Run.Job;
 
+    /// <summary>Nothing can be written to the target before somebody has looked after its key.</summary>
+    public string? KeyHint => TransferJobLogic.IsActive(Job.State) || Job.State == TransferJobLogic.Failed ? RepositoryLogic.KeyHint(Biz, Job.TargetObjectId) : null;
+
     /// <summary>Administrators and operators cancel a run that runs or waits and was not asked to stop yet.</summary>
     public bool CanCancel => (Biz.CanEdit || Biz.Owns(Job.OwnerUserId)) && TransferJobLogic.IsActive(Job.State) && !Job.CancelRequested;
 
