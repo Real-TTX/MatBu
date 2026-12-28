@@ -1,5 +1,6 @@
 using MatBu.Data;
 using MatBu.Models;
+using MatBu.Services;
 using MatBu.Services.Repository;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
@@ -37,11 +38,12 @@ public static class RepositoryApi
     internal static Task DescribeForAsync(HttpContext context, long key, string sessionId, RepositorySessionRegistry registry, IHostApplicationLifetime lifetime) =>
         WithSessionAsync(context, key, sessionId, registry, lifetime, (session, guard) => WriteAsync(context, isError: false, RepositoryJson.ToBytes(session.Info), guard));
 
-    private static Task InvokeAsync(HttpContext context, string sessionId, string operation, RepositorySessionRegistry registry, PersistentStore store, IHostApplicationLifetime lifetime) =>
-        Authenticate(context, store) is { } instance ? InvokeForAsync(context, instance.Id, sessionId, operation, registry, lifetime) : Task.CompletedTask;
+    private static Task InvokeAsync(HttpContext context, string sessionId, string operation, RepositorySessionRegistry registry, PersistentStore store, LineLimits limits, IHostApplicationLifetime lifetime) =>
+        Authenticate(context, store) is { } instance ? InvokeForAsync(context, instance.Id, sessionId, operation, registry, lifetime, limits) : Task.CompletedTask;
 
     /// <inheritdoc cref="DescribeForAsync(HttpContext, long, string, RepositorySessionRegistry, IHostApplicationLifetime)"/>
-    internal static Task InvokeForAsync(HttpContext context, long key, string sessionId, string operation, RepositorySessionRegistry registry, IHostApplicationLifetime lifetime) =>
+    /// <param name="limits">Null for a computer: only the line of a site has a limit.</param>
+    internal static Task InvokeForAsync(HttpContext context, long key, string sessionId, string operation, RepositorySessionRegistry registry, IHostApplicationLifetime lifetime, LineLimits? limits = null) =>
         WithSessionAsync(context, key, sessionId, registry, lifetime, async (session, guard) =>
         {
             if (!Guid.TryParse(context.Request.Headers[RepositoryHeaders.Request].FirstOrDefault(), out var requestId))
@@ -55,17 +57,18 @@ public static class RepositoryApi
                 await WriteAsync(context, isError: false, default, guard);
                 return;
             }
+            var input = limits?.Receive(key, context.Request.Body, registry.Options);
             var (state, known, answer) = await session.InvokeAsync(requestId, operation, context.Request.Headers.ContainsKey(RepositoryHeaders.Repeat), context.Request.ContentLength, async token =>
             {
                 // From here on the bytes have to move; the time the request waited for memory does not count.
                 guard.Moved();
-                return await ReceiveAsync(context, guard.Moved, token);
-            }, guard.Token);
+                return await ReceiveAsync(context, input ?? context.Request.Body, guard.Moved, token);
+            }, guard.Token, input is null ? null : input.SettleAsync, isSlow: limits?.Line(key, LineDirection.FromSite).IsLimited == true);
             guard.Moved();
             switch (state)
             {
                 case OperationState.Finished:
-                    await WriteAsync(context, answer.IsError, answer.Body, guard);
+                    await WriteAsync(context, answer.IsError, answer.Body, guard, output: limits?.Send(key, context.Response.Body, registry.Options, isAnswer: true));
                     if (known is not null) session.Delivered(known);
                     break;
                 case OperationState.Pending:
@@ -100,7 +103,7 @@ public static class RepositoryApi
 
     // ---- A Secondary has a repository ----------------------------------------------------------------------------------------------
 
-    private static async Task NextAsync(HttpContext context, RepositoryRelay relay, PersistentStore store, IHostApplicationLifetime lifetime)
+    private static async Task NextAsync(HttpContext context, RepositoryRelay relay, PersistentStore store, LineLimits limits, IHostApplicationLifetime lifetime)
     {
         if (Authenticate(context, store) is not { } instance) return;
         var host = context.Request.Headers[RepositoryHeaders.Host].FirstOrDefault() ?? "";
@@ -120,7 +123,7 @@ public static class RepositoryApi
                 context.Response.Headers[RepositoryHeaders.Call] = call.Id;
                 context.Response.Headers[RepositoryHeaders.Session] = call.Session.Id;
                 context.Response.Headers[RepositoryHeaders.Operation] = call.Operation;
-                await WriteAsync(context, isError: false, call.Body, guard, () => relay.Delivering(call));
+                await WriteAsync(context, isError: false, call.Body, guard, () => relay.Delivering(call), limits.Send(instance.Id, context.Response.Body, relay.Options, isAnswer: false));
                 isDelivered = true;
             }
             finally
@@ -130,14 +133,15 @@ public static class RepositoryApi
         });
     }
 
-    private static async Task AnswerAsync(HttpContext context, string callId, RepositoryRelay relay, PersistentStore store, IHostApplicationLifetime lifetime)
+    private static async Task AnswerAsync(HttpContext context, string callId, RepositoryRelay relay, PersistentStore store, LineLimits limits, IHostApplicationLifetime lifetime)
     {
         var host = context.Request.Headers[RepositoryHeaders.Host].FirstOrDefault() ?? "";
         if (FindCall(context, callId, host, relay, store) is not { } call) return;
         await GuardAsync(context, relay.Options, lifetime, async guard =>
         {
             relay.Touch(call, host);
-            var room = await relay.Answers.TryReserveAsync(context.Request.ContentLength ?? RepositoryWire.MaximumBodyLength, relay.Options.AnswerWithin, guard.Token);
+            var input = limits.Receive(call.Session.InstanceId, context.Request.Body, relay.Options);
+            var room = await relay.AnswersFrom(call.Session.InstanceId).TryReserveAsync(context.Request.ContentLength ?? RepositoryWire.MaximumBodyLength, relay.Options.AnswerWithin, guard.Token);
             if (room is null)
             {
                 Busy(context);
@@ -146,12 +150,12 @@ public static class RepositoryApi
             try
             {
                 guard.Moved();
-                var body = await ReceiveAsync(context, () =>
+                var body = await ReceiveAsync(context, input, () =>
                 {
                     guard.Moved();
                     relay.Touch(call);
                 }, guard.Token);
-                if (!relay.Answer(call, host, context.Request.Headers[RepositoryHeaders.Status].FirstOrDefault() == RepositoryHeaders.Error, body, room))
+                if (!relay.Answer(call, host, context.Request.Headers[RepositoryHeaders.Status].FirstOrDefault() == RepositoryHeaders.Error, body, room, input.SettleAsync))
                 {
                     NotWaiting(context, callId, call.Session.InstanceId, host, relay);
                     return;
@@ -224,9 +228,9 @@ public static class RepositoryApi
     /// <summary>
     /// A cancelled read leaves the body in the middle. Nothing can follow it on this connection, and Kestrel would report its own attempt to skip the rest as an error.
     /// </summary>
-    private static async Task<byte[]> ReceiveAsync(HttpContext context, Action moved, CancellationToken cancellationToken)
+    private static async Task<byte[]> ReceiveAsync(HttpContext context, Stream input, Action moved, CancellationToken cancellationToken)
     {
-        try { return await RepositoryWire.ReceiveAsync(context.Request.Body, context.Request.ContentLength, moved, cancellationToken); }
+        try { return await RepositoryWire.ReceiveAsync(input, context.Request.ContentLength, moved, cancellationToken); }
         catch (OperationCanceledException)
         {
             context.Abort();
@@ -246,12 +250,12 @@ public static class RepositoryApi
         context.Response.Headers.RetryAfter = "5";
     }
 
-    private static async Task WriteAsync(HttpContext context, bool isError, ReadOnlyMemory<byte> body, StallGuard guard, Action? moved = null)
+    private static async Task WriteAsync(HttpContext context, bool isError, ReadOnlyMemory<byte> body, StallGuard guard, Action? moved = null, Stream? output = null)
     {
         Refuse(context, StatusCodes.Status200OK, isError ? RepositoryHeaders.Error : RepositoryHeaders.Ok);
         context.Response.ContentType = "application/octet-stream";
         context.Response.ContentLength = body.Length;
-        await RepositoryWire.SendAsync(context.Response.Body, body, () =>
+        await RepositoryWire.SendAsync(output ?? context.Response.Body, body, () =>
         {
             guard.Moved();
             moved?.Invoke();

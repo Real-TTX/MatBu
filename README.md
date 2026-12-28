@@ -103,6 +103,15 @@ Der Healthcheck des Images prüft `/api/health`. SQLite, Sitzungen, verschlüsse
 
 Der Docker-Socket gewährt dem Container praktisch administrative Kontrolle über den Docker-Host; `:ro` begrenzt die Docker-API nicht. Der Mount ist für Docker-Volume-Backups und Container-Konsistenzsteuerung vorgesehen. MatBu deshalb nur auf einem dedizierten, vertrauenswürdigen Backup-Host betreiben und den Socket nicht an fremde Container weitergeben.
 
+### Bandbreite begrenzen
+
+Damit ein Backup die Internetleitung eines Standorts nicht füllt, lässt sich unter **Instanzen → Secondary bearbeiten → Bandbreite begrenzen** für jede Richtung eine Grenze in Mbit/s eintragen. Leer heißt unbegrenzt.
+
+- **Wann:** Mit **Von** und **Bis** gilt sie nur in dieser Zeit, auch über Mitternacht (Zeitzone aus **Einstellungen → Allgemein**). Ohne **Auch am Wochenende** gilt sie nur von Montag bis Freitag; eine Nacht zählt zu dem Tag, an dem sie beginnt.
+- **Wofür:** Alle Daten zwischen der Primary und diesem Standort teilen sich die Grenze, auch mehrere Jobs gleichzeitig. Steuerung und Fortschritt gehen immer sofort durch. Sichert Proxmox in ein Ziel des Standorts, gehen die Daten direkt dorthin und zählen nicht dazu.
+- **Änderungen** gelten nach wenigen Sekunden, auch für einen laufenden Job. Dessen Seite nennt die Grenze neben der Geschwindigkeit.
+- **Reverse-Proxy:** Nimmt er Anfragen erst ganz an (nginx mit `proxy_request_buffering on`), kommt ein Block vom Standort mit voller Geschwindigkeit an, und die Grenze gilt nur im Durchschnitt. Bei wenigen Mbit/s gehen große Blöcke der älteren Methoden dann auch schneller durch. Mit `proxy_request_buffering off` gilt die Grenze durchgehend.
+
 ## Aktueller Stand
 
 - Dashboard mit Aktivitätsübersicht und Systemstatus

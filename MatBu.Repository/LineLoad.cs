@@ -6,7 +6,8 @@ namespace MatBu.Services.Repository;
 /// Limits what is on its way over a line at once to what the line takes in about a minute, and always lets one request through. On a slow line four large blocks side by side would each
 /// need minutes, and all of them start anew when it breaks; on any other the limit is never reached. What is counted may be plain or compressed, as long as it is always the same.
 /// </summary>
-internal sealed class LineLoad(bool isRemote, TimeSpan? within = null)
+/// <param name="known">So much may be on its way, where that need not be found out.</param>
+internal sealed class LineLoad(bool isRemote, TimeSpan? within = null, Func<long>? known = null)
 {
     // One large block. As much is on its way until the first answer has shown how fast the line is.
     private const long Least = FastCdc.Maximum;
@@ -62,7 +63,7 @@ internal sealed class LineLoad(bool isRemote, TimeSpan? within = null)
                 Task freed;
                 lock (_gate)
                 {
-                    if (_onItsWay == 0 || _onItsWay + bytes <= _most)
+                    if (_onItsWay == 0 || _onItsWay + bytes <= (known?.Invoke() ?? _most))
                     {
                         _onItsWay += bytes;
                         return _arrived;

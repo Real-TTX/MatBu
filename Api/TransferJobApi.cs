@@ -21,7 +21,7 @@ public static class TransferJobApi
         app.MapGet("/api/transfer-jobs/{id:long}", (long id, [FromServices] Biz biz) =>
         {
             var run = TransferJobLogic.Get(biz, id);
-            return run is null ? Results.NotFound() : Results.Ok(new { job = run.Job, steps = run.Steps });
+            return run is null ? Results.NotFound() : Results.Ok(new { job = run.Job, steps = run.Steps, limit = run.LineLimitMbit });
         });
 
         app.MapPost("/api/transfer-jobs/{id:long}/cancel", (long id, [FromServices] Biz biz) => TransferJobLogic.Cancel(biz, id) switch

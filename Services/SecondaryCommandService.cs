@@ -30,6 +30,8 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
     private readonly ConcurrentDictionary<long, int> _silentLeases = new();
     // To the second, while the database gets it only every few. After a restart every Secondary has a moment to call again.
     private readonly ConcurrentDictionary<long, DateTimeOffset> _contacts = new();
+    /// <summary>When data of a transfer last passed between here and a site. A Secondary does not report everything it fetches, and over a slow line that may take minutes.</summary>
+    private readonly ConcurrentDictionary<(long InstanceId, string TransferId), DateTimeOffset> _moved = new();
     private DateTimeOffset _started = DateTimeOffset.UtcNow;
 
     /// <summary>A Secondary asks for work every second; one that was not heard of for so long is out of contact. Tests shorten it.</summary>
@@ -49,6 +51,8 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
                 command.CancelRequested = true;
                 command.UpdateDate = DateTimeOffset.UtcNow;
             });
+        foreach (var (transfer, at) in _moved)
+            if (DateTimeOffset.UtcNow - at > TimeSpan.FromHours(1)) _moved.TryRemove(transfer, out _);
 
         var protectedPayload = store.ProtectSecondaryCommandPayload(JsonSerializer.Serialize(payload));
         return store.Add(id =>
@@ -89,7 +93,7 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         foreach (var open in store.OpenCommands().OrderBy(x => x.Id))
         {
             // The Secondary that ran it stopped reporting. A command that is to be cancelled is not brought back this way.
-            if (open.State == "Running" && open.UpdateDate < staleBefore && !open.CancelRequested)
+            if (open.State == "Running" && LastSign(open) < staleBefore && !open.CancelRequested)
             {
                 store.UpdateCommand(open.Id, command =>
                 {
@@ -125,6 +129,12 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
         }
         return null;
     }
+
+    /// <summary>A piece of the data of this transfer has passed between here and the site.</summary>
+    public void Moved(long instanceId, string transferId) => _moved[(instanceId, transferId)] = DateTimeOffset.UtcNow;
+
+    private DateTimeOffset LastSign(SecondaryCommand command) =>
+        _moved.TryGetValue((command.InstanceId, command.TransferId), out var at) && at > command.UpdateDate ? at : command.UpdateDate;
 
     private static string Shorten(string value, int length) => value.Length <= length ? value : value[..length];
 
@@ -187,9 +197,10 @@ public sealed class SecondaryCommandService(PersistentStore store, TransferSetti
                         countedFrom = now;
                         return now - (LastContact(instance) is { } seen && seen > _started ? seen : _started) > Patience ? $"{DescribeAway(instance)}." : null;
                     }
-                    if (now - (command.UpdateDate > countedFrom ? command.UpdateDate : countedFrom) <= inactivityTimeout) return null;
+                    var last = LastSign(command);
+                    if (now - (last > countedFrom ? last : countedFrom) <= inactivityTimeout) return null;
                     if (command.State != "Queued") return $"Secondary-Kommando {commandId} hat seit {inactivityTimeout.TotalSeconds:0} Sekunden keinen Fortschritt gemeldet.";
-                    if (IsPartOfARun(command.Kind) && store.OpenCommands().Any(other => other.InstanceId == command.InstanceId && other.State == "Running" && now - other.UpdateDate <= inactivityTimeout))
+                    if (IsPartOfARun(command.Kind) && store.OpenCommands().Any(other => other.InstanceId == command.InstanceId && other.State == "Running" && now - LastSign(other) <= inactivityTimeout))
                     {
                         countedFrom = now;
                         return null;

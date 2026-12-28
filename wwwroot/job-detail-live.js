@@ -259,6 +259,10 @@
         if (!job) throw new Error('Keine Ausführung in der Antwort.');
         if (ACTIVE.has(job.state) !== renderedActive) { leave(); return; }
         apply(job, payload.steps);
+        for (const target of all('[data-job-limit]')) {
+          target.hidden = !payload.limit;
+          if (payload.limit) target.textContent = ` · begrenzt auf ${payload.limit} Mbit/s`;
+        }
         root.classList.remove('is-stale');
       } catch {
         root.classList.add('is-stale');

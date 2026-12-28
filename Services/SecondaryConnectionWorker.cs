@@ -868,8 +868,12 @@ public sealed partial class SecondaryConnectionWorker(
         SecondaryCommandEnvelope command,
         CancellationToken cancellationToken)
     {
-        var manifest = await ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/incremental-manifest", _ => { },
-            async (body, ct) => await JsonSerializer.DeserializeAsync<IncrementalBackupManifest>(body, JsonOptions, ct) ?? throw new InvalidDataException("Das Incremental-Manifest der Primary ist leer."), cancellationToken);
+        // It names every file, which over a slow line takes minutes.
+        long described = 0;
+        var manifest = await RunWithHeartbeatAsync(client, command.Id, 0, 0, 0, JobPhase.Transferring,
+            stop => ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/incremental-manifest", count => Interlocked.Add(ref described, count),
+                async (body, ct) => await JsonSerializer.DeserializeAsync<IncrementalBackupManifest>(body, JsonOptions, ct) ?? throw new InvalidDataException("Das Incremental-Manifest der Primary ist leer."), stop),
+            () => Interlocked.Read(ref described), cancellationToken);
         var missing = incrementalSources.FindMissingChangedHashes(manifest, command.TransferId);
         var expectedByHash = manifest.Files.SelectMany(file => file.Chunks).Where(chunk => chunk.Changed)
             .GroupBy(chunk => chunk.Hash, StringComparer.OrdinalIgnoreCase)
@@ -931,12 +935,15 @@ public sealed partial class SecondaryConnectionWorker(
                 if (offset == 0) await File.WriteAllTextAsync(originPath, origin = status.Origin, cancellationToken);
                 // A block comes completely or not at all; a broken one is requested again at the same offset.
                 var from = offset;
-                var block = await ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/stream?offset={from}&maxBytes={ChunkSize}", _ => { }, async (body, ct) =>
-                {
-                    using var received = new MemoryStream();
-                    await body.CopyToAsync(received, ct);
-                    return received.ToArray();
-                }, cancellationToken);
+                long arrived = 0;
+                var block = await RunWithHeartbeatAsync(client, command.Id, from, status.TotalBytes, 0, JobPhase.Transferring,
+                    stop => ReceiveAsync(client, $"/api/secondary/transfers/{command.TransferId}/stream?offset={from}&maxBytes={ChunkSize}", count => Interlocked.Add(ref arrived, count), async (body, ct) =>
+                    {
+                        Interlocked.Exchange(ref arrived, 0);
+                        using var received = new MemoryStream();
+                        await body.CopyToAsync(received, ct);
+                        return received.ToArray();
+                    }, stop), () => Interlocked.Read(ref arrived), cancellationToken, Counted.Transferred);
                 await using (var output = new FileStream(partial, offset > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan))
                     await output.WriteAsync(block, cancellationToken);
                 offset = new FileInfo(partial).Length;
