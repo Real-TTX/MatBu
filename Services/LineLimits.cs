@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Services.Repository;
@@ -8,8 +9,10 @@ namespace MatBu.Services;
 /// <summary>
 /// Keeps what goes between this Primary and a Secondary within the limit that is set for its line (page of the instance). Everything the Primary sends to a site or
 /// receives from it goes through one <see cref="LineBucket"/> per direction, so jobs that run at the same time share the limit. Polls, progress and signs of life do not.
-/// <para>A limit must never look like a dead line. What goes to a site leaves in small pieces, so it always moves. What comes from there is read more slowly; but its
-/// sender sees nothing of that any more once the rest of a body has left it, and gives up after a while (<see cref="LimitedStream"/>).</para>
+/// <para>A line is spared evenly only by the one who sends, so every answer tells a site its limit and it slows itself down (<see cref="SendLimit"/>). What comes from
+/// there is counted here all the same: that guarantees the average, and it is all there is for a Secondary that is too old to slow down.</para>
+/// <para>A limit must never look like a dead line. What goes to a site leaves in small pieces, so it always moves. What comes from an old Secondary is read more slowly;
+/// but it sees nothing of that any more once the rest of a body has left it, and gives up after a while (<see cref="LimitedStream"/>).</para>
 /// </summary>
 public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger, TimeProvider? timeProvider = null)
 {
@@ -18,6 +21,11 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
     private static readonly TimeSpan RememberFor = TimeSpan.FromHours(1);
     /// <summary>What may be on its way between the sender and here without either side noticing: the buffers of two systems, of a proxy between them and of the web server.</summary>
     private const long Unseen = 4L * 1024 * 1024;
+    /// <summary>
+    /// So much may arrive at once from a site that sends evenly: the largest body, for a proxy in between may take all of it before it passes it on. If that had to wait
+    /// here once more, everything would take twice as long.
+    /// </summary>
+    private const long AtOnce = RepositoryWire.MaximumBodyLength;
 
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<(long Site, LineDirection Direction), LineBucket> _lines = new();
@@ -26,6 +34,8 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
     private readonly ConcurrentDictionary<string, (LimitedStream Body, Action Abort)> _blocks = new();
     private readonly Lock _gate = new();
     private volatile IReadOnlyDictionary<(long, LineDirection), long> _rates = new Dictionary<(long, LineDirection), long>();
+    /// <summary>The sites that send evenly by themselves.</summary>
+    private volatile IReadOnlySet<long> _even = new HashSet<long>();
     private long _readAt;
     private bool _isRead;
 
@@ -42,7 +52,15 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
     /// </summary>
     private sealed record GivenUp(int Times, long At, string? Path);
 
-    internal LineBucket Line(long instanceId, LineDirection direction) => _lines.GetOrAdd((instanceId, direction), line => new LineBucket(() => RateOf(line), _clock));
+    internal LineBucket Line(long instanceId, LineDirection direction) => _lines.GetOrAdd((instanceId, direction), line =>
+        new LineBucket(() => RateOf(line), _clock, () => line.Direction == LineDirection.FromSite && _even.Contains(line.Site) ? AtOnce : LineBucket.LeastBurst));
+
+    /// <summary>Tells a site with this answer how fast it may send. Asked only when the answer begins, for one to a poll may have been held for long.</summary>
+    public void Announce(HttpResponse response, long instanceId) => response.OnStarting(() =>
+    {
+        response.Headers[SendLimit.Header] = RateOf((instanceId, LineDirection.FromSite)).ToString(CultureInfo.InvariantCulture);
+        return Task.CompletedTask;
+    });
 
     // ---- Repositories --------------------------------------------------------------------------------------------------------------
 
@@ -133,7 +151,9 @@ public sealed class LineLimits(PersistentStore store, ILogger<LineLimits> logger
             try
             {
                 var now = _clock.GetUtcNow().InAppZone();
-                _rates = store.Query(data => data.Instances.ToList())
+                var sites = store.Query(data => data.Instances.ToList());
+                _even = sites.Where(site => MatBuCapabilities.Has(site, MatBuCapabilities.EvenSending)).Select(site => site.Id).ToHashSet();
+                _rates = sites
                     .SelectMany(site => new[] { LineDirection.FromSite, LineDirection.ToSite }.Select(direction => (Line: (site.Id, direction), Limit: LineLimitRules.At(site, direction, now))))
                     .Where(item => item.Limit is not null)
                     // A line is measured in bits, and a megabit are a million of them.

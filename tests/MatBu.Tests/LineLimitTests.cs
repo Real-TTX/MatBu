@@ -1,3 +1,4 @@
+using System.Net;
 using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
@@ -141,6 +142,127 @@ public sealed class LineLimitTests : IDisposable
         _clock.Advance(TimeSpan.FromSeconds(1.01));
         await DoneAsync(next);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bucket.TakeAsync(Piece, Forever, cancellationToken: stop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    // ---- How a site sends ----------------------------------------------------------------------------------------------------------
+
+    /// <summary>What was not used is made up for, but not at once: whoever else is on this line would notice a quarter of a second of it.</summary>
+    [Fact]
+    public async Task A_line_that_is_even_makes_up_for_a_pause_little_by_little()
+    {
+        var bucket = new LineBucket(() => _rate, _clock, isEven: true);
+        var pieces = Queue(bucket, 400, Piece);
+        await PassedAsync(pieces, 50_000, Piece);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await PassedAsync(pieces, 1_050_000, Piece);
+        _clock.Advance(TimeSpan.FromSeconds(9));
+        // Hours without anything.
+        await PassedAsync(pieces, 400 * Piece, Piece);
+        _clock.Advance(TimeSpan.FromHours(3));
+        pieces = Queue(bucket, 400, Piece);
+        await PassedAsync(pieces, 50_000, Piece);
+        _clock.Advance(TimeSpan.FromSeconds(0.2));
+        await PassedAsync(pieces, 350_000, Piece);
+        _clock.Advance(TimeSpan.FromSeconds(1.8));
+        await PassedAsync(pieces, 2_300_000, Piece);
+    }
+
+    [Fact]
+    public async Task What_a_site_sends_evenly_does_not_wait_here_again_but_its_average_is_kept()
+    {
+        var store = Store();
+        foreach (var id in new[] { 2, 3 }) store.UpdateInstance(id, site => site.LimitFromSiteMbit = 8);
+        store.UpdateInstance(2, site => site.Capabilities = MatBuCapabilities.All);
+        var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
+        const int block = 1024 * 1024;
+        var (even, old) = (Queue(limits.Line(2, LineDirection.FromSite), 50, block), Queue(limits.Line(3, LineDirection.FromSite), 50, block));
+        await PassedAsync(even, 32 * block, block);
+        await PassedAsync(old, 250_000, block);
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        await PassedAsync(even, 32 * block + 10_000_000, block);
+        await PassedAsync(old, 10_250_000, block);
+        // The other direction is the Primary's own to slow down.
+        await PassedAsync(Queue(limits.Line(2, LineDirection.ToSite), 2, block), 2 * block, block);
+        store.UpdateInstance(2, site => site.LimitToSiteMbit = 8);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        await PassedAsync(Queue(limits.Line(2, LineDirection.ToSite), 5, block), 250_000, block);
+    }
+
+    [Fact]
+    public async Task A_site_does_as_its_Primary_says_and_an_older_one_says_nothing()
+    {
+        var limit = new SendLimit(NullLogger<SendLimit>.Instance, _clock);
+        async Task<bool> AfterAsync(HttpStatusCode code, string? header)
+        {
+            await AnswerAsync(limit, code, header);
+            return limit.Line.IsLimited;
+        }
+        Assert.False(await AfterAsync(HttpStatusCode.OK, null));
+        Assert.True(await AfterAsync(HttpStatusCode.Conflict, "1000000"));
+        // The page of a proxy while the Primary starts again.
+        Assert.True(await AfterAsync(HttpStatusCode.BadGateway, null));
+        Assert.True(await AfterAsync(HttpStatusCode.NoContent, "1000000"));
+        Assert.False(await AfterAsync(HttpStatusCode.NoContent, "0"));
+        Assert.True(await AfterAsync(HttpStatusCode.NoContent, "1000000"));
+        Assert.False(await AfterAsync(HttpStatusCode.NoContent, null));
+    }
+
+    [Fact]
+    public async Task A_site_whose_long_requests_are_cut_off_sends_them_in_the_time_they_have()
+    {
+        var limit = new SendLimit(NullLogger<SendLimit>.Instance, _clock);
+        await AnswerAsync(limit, HttpStatusCode.NoContent, "125000");
+        var block = new byte[16 * 1024 * 1024];
+        async Task<double> SendAsync(int? cutOffAfter = null, int? length = null, int atOnce = 1)
+        {
+            var started = _clock.GetUtcNow();
+            var sending = Task.WhenAll(Enumerable.Range(0, atOnce).Select(_ => AnswerAsync(limit, HttpStatusCode.OK, "125000", new MemoryStream(block, 0, length ?? block.Length), cutOffAfter)));
+            if (cutOffAfter is null) await _clock.AdvanceUntilAsync(sending);
+            else await Assert.ThrowsAsync<HttpRequestException>(() => _clock.AdvanceUntilAsync(sending));
+            return (_clock.GetUtcNow() - started).TotalSeconds;
+        }
+
+        // Once, or a line that breaks early, or one that is through in between: no reason.
+        await SendAsync(cutOffAfter: 60);
+        await SendAsync(cutOffAfter: 20);
+        await SendAsync(cutOffAfter: 20);
+        Assert.InRange(await SendAsync(), 130, 140);
+        await SendAsync(cutOffAfter: 60);
+        Assert.InRange(await SendAsync(), 130, 140);
+        // Several at once are cut off once.
+        await SendAsync(cutOffAfter: 60, atOnce: 2);
+        Assert.InRange(await SendAsync(), 130, 140);
+
+        await SendAsync(cutOffAfter: 60);
+        await SendAsync(cutOffAfter: 60);
+        Assert.InRange(await SendAsync(), 38, 42);
+        // That counts for whoever comes next, and what has the time keeps to the limit.
+        Assert.InRange(await SendAsync(length: 1_000_000), 16, 19);
+        _clock.Advance(TimeSpan.FromHours(1));
+        Assert.InRange(await SendAsync(), 130, 140);
+    }
+
+    /// <summary>One request through the handler of a site. A proxy takes its body and gives it up after so many seconds, or passes it on and brings the answer.</summary>
+    private async Task AnswerAsync(SendLimit limit, HttpStatusCode code, string? header, Stream? body = null, int? cutOffAfter = null)
+    {
+        using var client = new HttpMessageInvoker(new SendLimitHandler(limit) { InnerHandler = new Proxy(async request =>
+        {
+            var started = _clock.GetTimestamp();
+            if (request.Content is { } content) await content.CopyToAsync(new WatchedStream(new CountingStream([]), _ =>
+            {
+                if (cutOffAfter is { } seconds && _clock.GetElapsedTime(started).TotalSeconds > seconds) throw new HttpRequestException("The proxy has ended the request.");
+            }));
+            var answer = new HttpResponseMessage(code);
+            if (header is not null) answer.Headers.Add(SendLimit.Header, header);
+            return answer;
+        }) });
+        using var request = new HttpRequestMessage(HttpMethod.Put, "http://primary.test/matbu/api/secondary/transfers/1/source") { Content = body is null ? null : new StreamContent(body, Piece) };
+        (await client.SendAsync(request, default)).Dispose();
+    }
+
+    private sealed class Proxy(Func<HttpRequestMessage, Task<HttpResponseMessage>> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => answer(request);
     }
 
     // ---- The stream ----------------------------------------------------------------------------------------------------------------

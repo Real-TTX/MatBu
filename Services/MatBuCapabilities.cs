@@ -13,9 +13,11 @@ public static class MatBuCapabilities
     public const string RepositoryOwners = "repository-owners/1";
     /// <summary>It can write encrypted repositories, and keeps nothing about them readably on its own disk.</summary>
     public const string RepositoryEncryption = "repository-encryption/1";
+    /// <summary>It keeps to the limit of its line itself when it sends (<see cref="SendLimit"/>).</summary>
+    public const string EvenSending = "even-sending/1";
     public const string VersionHeader = "X-MatBu-Version";
     public const string CapabilitiesHeader = "X-MatBu-Capabilities";
-    public static string All { get; } = string.Join(' ', Repository, ProxmoxReceiver, TimeMachine, RepositoryOwners, RepositoryEncryption);
+    public static string All { get; } = string.Join(' ', Repository, ProxmoxReceiver, TimeMachine, RepositoryOwners, RepositoryEncryption, EvenSending);
 
     public static bool Has(MatBuInstance instance, string capability) =>
         instance.Role == InstanceRole.Primary || instance.Capabilities.Split(' ').Contains(capability, StringComparer.Ordinal);

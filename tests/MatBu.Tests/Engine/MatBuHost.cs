@@ -40,7 +40,7 @@ internal static class MatBuHost
             });
             services.AddDataProtection();
             services.AddSingleton<IHostEnvironment>(new HostEnvironment(dataPath));
-            services.AddSingleton<IHttpClientFactory>(new Clients(network ?? new SocketsHttpHandler()));
+            services.AddSingleton<IHttpClientFactory>(provider => new Clients(network ?? new SocketsHttpHandler(), provider.GetRequiredService<SendLimit>()));
             services.AddSingleton<IHostApplicationLifetime, Lifetime>();
             services.AddRepositories(dataPath, proxmoxPort: 0);
             // Neither a real Samba nor the users of this computer.
@@ -77,9 +77,9 @@ internal static class MatBuHost
         }
     }
 
-    private sealed class Clients(HttpMessageHandler handler) : IHttpClientFactory
+    private sealed class Clients(HttpMessageHandler handler, SendLimit limit) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+        public HttpClient CreateClient(string name) => new(new SendLimitHandler(limit) { InnerHandler = handler }, disposeHandler: false);
     }
 
     private sealed class Lifetime : IHostApplicationLifetime, IDisposable

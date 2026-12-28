@@ -5,11 +5,13 @@ namespace MatBu.Services;
 /// limit together. Whoever has to wait gets its turn piece by piece, one after the other, and a change of the limit counts for those who are waiting already.
 /// </summary>
 /// <param name="bytesPerSecond">Asked again and again; 0 = no limit. Must not fail.</param>
-internal sealed class LineBucket(Func<long> bytesPerSecond, TimeProvider clock)
+/// <param name="leastBurst">If a quarter of a second is less than this, it holds this much. Asked again and again as well.</param>
+/// <param name="isEven">What it holds is not let through at once but little by little, never faster than half as fast again as the limit.</param>
+internal sealed class LineBucket(Func<long> bytesPerSecond, TimeProvider clock, Func<long>? leastBurst = null, bool isEven = false)
 {
     /// <summary>As much is let through at a time, so that everyone who waits moves on all the time.</summary>
     public const int Piece = 16 * 1024;
-    private const long LeastBurst = 64 * 1024;
+    public const long LeastBurst = 64 * 1024;
     /// <summary>What passed without being let through counts, but nobody waits longer than this for it.</summary>
     private static readonly TimeSpan MostDebt = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LookAgain = TimeSpan.FromSeconds(1);
@@ -19,6 +21,8 @@ internal sealed class LineBucket(Func<long> bytesPerSecond, TimeProvider clock)
     private readonly LinkedList<Waiter> _waiting = [];
     private ITimer? _timer;
     private double _left;
+    /// <summary>Only when it is even: what is still to be made up for.</summary>
+    private double _saved;
     /// <summary>When <see cref="_left"/> was right; null while there is no limit.</summary>
     private long? _at;
     private long _rate;
@@ -110,8 +114,7 @@ internal sealed class LineBucket(Func<long> bytesPerSecond, TimeProvider clock)
         if (_rate == 0) _at = null;
         else
         {
-            var most = Math.Max(LeastBurst, _rate / 4.0);
-            _left = _at is { } at ? Math.Min(most, _left + clock.GetElapsedTime(at, now).TotalSeconds * _rate) : most;
+            Fill(_at is { } at ? clock.GetElapsedTime(at, now).TotalSeconds * _rate : null);
             _at = now;
         }
         while (_waiting.First is { Value: var next } && (_rate == 0 || _left > 0))
@@ -130,6 +133,22 @@ internal sealed class LineBucket(Func<long> bytesPerSecond, TimeProvider clock)
             }
             node = following;
         }
+    }
+
+    /// <param name="allowed">So much more may pass since the last time; null = the limit has just begun.</param>
+    private void Fill(double? allowed)
+    {
+        // When it is even: enough for a timer that rings late.
+        var most = isEven ? Math.Max(Piece, _rate / 20.0) : Math.Max(leastBurst?.Invoke() ?? LeastBurst, _rate / 4.0);
+        if (allowed is not { } more)
+        {
+            (_left, _saved) = (most, 0);
+            return;
+        }
+        var made = Math.Min(_saved, more / 2);
+        _left += more + made;
+        if (isEven) _saved = Math.Min(_rate / 4.0, _saved - made + Math.Max(0, _left - most));
+        _left = Math.Min(_left, most);
     }
 
     private void Schedule()

@@ -102,7 +102,9 @@ public static class GatewayApi
             var request = context.HttpContext.Request;
             var isOwn = context.HttpContext.RequestServices.GetRequiredService<SecondaryCommandService>()
                 .IsOwnTransfer(request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "", request.RouteValues["transferId"] as string ?? "");
-            return isOwn ? await next(context) : Results.NotFound();
+            if (isOwn) return await next(context);
+            await ReadToEndAsync(request.Body, context.HttpContext.RequestAborted);
+            return Results.NotFound();
         });
         // The data themselves share the line of the site with everything else; questions about them do not wait.
         var ofData = ofTransfer.MapGroup("").AddEndpointFilter(async (context, next) =>
@@ -122,7 +124,8 @@ public static class GatewayApi
             }
             await using var body = limits.ReceiveBlock(instance.Id, http.Request.Body, http.Request.ContentLength, http.Request.Path, http.Abort, isCatalogue: HttpMethods.IsPost(http.Request.Method), Moved);
             http.Request.Body = body;
-            return await next(context);
+            try { return await next(context); }
+            finally { await ReadToEndAsync(body, http.RequestAborted); }
         });
         ofTransfer.MapGet("/source-status", async (string transferId, string? sha256, GatewayTransferService transfers, CancellationToken cancellationToken) => Results.Ok(new { offset = await transfers.GetSourceOffsetAsync(transferId, sha256 ?? "", cancellationToken) }));
         ofTransfer.MapGet("/stream-status", (string transferId, GatewayTransferService transfers) =>
@@ -242,5 +245,16 @@ public static class GatewayApi
             if (offset > 0) { context.Response.StatusCode = StatusCodes.Status206PartialContent; context.Response.Headers.ContentRange = $"bytes {offset}-{length - 1}/{length}"; }
             return Results.Stream(transfers.OpenSourceRange(archivePath, offset), "application/x-tar");
         });
+    }
+
+    /// <summary>
+    /// Not every block is needed: it is here already, or its command was cancelled. The site hears that only when it has sent all of it, which with a limit takes longer than
+    /// the web server waits for the rest of a body (5 seconds); it would find a broken line, and send the block again and again.
+    /// </summary>
+    private static async Task ReadToEndAsync(Stream body, CancellationToken cancellationToken)
+    {
+        var rest = new byte[LineBucket.Piece];
+        try { while (await body.ReadAsync(rest, cancellationToken) > 0) { } }
+        catch (Exception exception) when (exception is IOException or OperationCanceledException) { /* nobody waits for the answer any more */ }
     }
 }
