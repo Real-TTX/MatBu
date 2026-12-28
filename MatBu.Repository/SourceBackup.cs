@@ -15,15 +15,15 @@ public sealed record SnapshotRunResult
 
 /// <summary>
 /// Backs up one source into a session, wherever the repository behind it is. What makes the next run fast (what the files looked like, how far an interrupted run
-/// came) lies in the data folder of the program that reads the source: a Primary, a Secondary or the desktop client. It holds names of files; when the same computer has
-/// an encrypted repository it is written to, that is encrypted as well.
+/// came) lies in the data folder of the program that reads the source: a Primary, a Secondary or the desktop client. It holds names of files; for an encrypted repository
+/// it is encrypted as well, because that may lie on the same computer.
 /// </summary>
 public sealed class SourceBackup(SnapshotBuilder builder, string dataPath, string instanceName, string version)
 {
     private readonly string _stateFolder = Path.Combine(dataPath, "source-state");
     private readonly MetadataCaches _caches = new(Path.Combine(dataPath, "source-state", "metadata"));
 
-    /// <param name="key">Of the encrypted repository, when it lies on this computer.</param>
+    /// <param name="key">Encrypts what is kept: that of the repository when it lies on this computer, else <see cref="RepositoryKey.ForState"/>.</param>
     public async Task<SnapshotRunResult> RunAsync(Func<ISnapshotSource> open, string group, string runId, SnapshotTaskInfo task, IRepositorySession session,
         IProgress<SnapshotProgress>? progress, CancellationToken cancellationToken, RepositoryKey? key = null)
     {

@@ -116,6 +116,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     /// <summary>Creates "repository.json" and the note for people who find the folder one day. With a key everything else in the repository is encrypted.</summary>
     public static async Task<RepositoryDescription> CreateAsync(IRepositoryStorage storage, string name, DateTimeOffset now, CancellationToken cancellationToken, RepositoryKey? key = null)
     {
+        await RequireNothingForeignAsync(storage, key, cancellationToken);
         var description = new RepositoryDescription { Id = Guid.NewGuid().ToString("N"), Name = name, CreatedUtc = now };
         if (key is not null)
             description = description with { FormatVersion = RepositoryDescription.EncryptedVersion, MinReaderVersion = RepositoryDescription.EncryptedVersion, Encryption = new RepositoryEncryption { KeyId = key.Id } };
@@ -123,6 +124,37 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         await WriteSmallAsync(storage, "repository.json", RepositoryJson.ToBytes(description), cancellationToken);
         return description;
     }
+
+    /// <summary>
+    /// "repository.json" may be gone while everything else is still there. A new one beside encrypted files would say nothing of the key they need, or name another one, and
+    /// without a key they would look damaged. Those the key opens are taken in like readable ones. A few files are enough to know.
+    /// </summary>
+    private static async Task RequireNothingForeignAsync(IRepositoryStorage storage, RepositoryKey? key, CancellationToken cancellationToken)
+    {
+        const int enough = 8;
+        var samples = (await storage.ListAsync("snapshots", cancellationToken)).Where(file => !file.IsFolder && SnapshotName().IsMatch(file.Name)).Take(enough / 2).Select(file => "snapshots/" + file.Name).ToList();
+        foreach (var folder in (await storage.ListAsync("packs", cancellationToken)).Where(folder => folder.IsFolder && folder.Name.Length == 2))
+        {
+            if (samples.Count >= enough) break;
+            samples.AddRange((await storage.ListAsync("packs/" + folder.Name, cancellationToken)).Where(file => !file.IsFolder && PackName().IsMatch(file.Name)).Take(enough - samples.Count).Select(file => $"packs/{folder.Name}/{file.Name}"));
+        }
+
+        var isEncrypted = false;
+        foreach (var path in samples)
+        {
+            if (!await EncryptedFile.IsOneAsync(storage, path, cancellationToken)) continue;
+            isEncrypted = true;
+            if (key is null) break;
+            // One of them may be damaged.
+            try { await new EncryptedRepositoryStorage(storage, key).ReadRangeAsync(path, 0, new byte[1], cancellationToken); return; }
+            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or FileNotFoundException) { }
+        }
+        if (isEncrypted) throw new RepositoryException($"In '{storage.Location}' liegen verschlüsselte Sicherungen, aber die Datei „repository.json“ fehlt. Es wurde nichts verändert. Bitte diese Datei wiederherstellen.");
+        if (key is not null && samples.Count > 0) throw PlainInstead(storage.Location);
+    }
+
+    private static RepositoryKeyException PlainInstead(string location) =>
+        new($"In '{location}' liegt ein Repository ohne Verschlüsselung, das Ziel soll aber verschlüsselt sein. Es wurde nichts geschrieben. Bitte einen leeren Ordner als Ziel nehmen.");
 
     public static async Task<RepositoryEngine> OpenAsync(IRepositoryStorage storage, RepositoryDescription description, RepositoryOptions options, ILogger logger, CancellationToken cancellationToken)
     {
@@ -146,7 +178,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         if (description.Encryption is not { } encryption)
         {
-            if (key is not null) throw new RepositoryKeyException($"In '{location}' liegt ein Repository ohne Verschlüsselung, das Ziel soll aber verschlüsselt sein. Es wurde nichts geschrieben. Bitte einen leeren Ordner als Ziel nehmen.");
+            if (key is not null) throw PlainInstead(location);
             return;
         }
         if (key is null) throw new RepositoryKeyException($"Das Repository in '{location}' ist verschlüsselt. Bitte auf seiner Seite den Wiederherstellungsschlüssel eingeben.", encryption.KeyId);

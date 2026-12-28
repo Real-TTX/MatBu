@@ -19,6 +19,15 @@ public static class EncryptedFile
 
     private static ReadOnlySpan<byte> Magic => "MBCRYPT1"u8;
 
+    /// <summary>Whether a file begins like an encrypted one: whoever has no key for it must leave it alone.</summary>
+    internal static async Task<bool> IsOneAsync(IRepositoryStorage storage, string path, CancellationToken cancellationToken)
+    {
+        var begin = new byte[Magic.Length];
+        try { await storage.ReadRangeAsync(path, 0, begin, cancellationToken); }
+        catch (Exception ex) when (ex is EndOfStreamException or FileNotFoundException) { return false; }
+        return begin.AsSpan().SequenceEqual(Magic);
+    }
+
     /// <summary>An empty file has one empty segment, so that it can be recognised as whole as well.</summary>
     internal static long SegmentsOf(long length) => Math.Max(1, (length + SegmentLength - 1) / SegmentLength);
 

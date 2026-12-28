@@ -84,6 +84,12 @@ public sealed class RepositoryKey : IEquatable<RepositoryKey>
     /// <summary>The key for what MatBu keeps about the repository on its own computer.</summary>
     internal byte[] LocalKey() => Derive("MatBu local v1"u8, [], Size);
 
+    /// <summary>
+    /// A key of its own for the lists of files a computer keeps that only reads or writes the files and does not have the repository open. It opens nothing at the target, and
+    /// nobody gets from it to this one.
+    /// </summary>
+    public RepositoryKey ForState() => new(Derive("MatBu state v1"u8, [], Size));
+
     private byte[] Derive(ReadOnlySpan<byte> info, ReadOnlySpan<byte> salt, int length)
     {
         var key = new byte[length];

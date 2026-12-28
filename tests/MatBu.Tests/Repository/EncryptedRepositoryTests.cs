@@ -88,6 +88,27 @@ public sealed class EncryptedRepositoryTests
         Assert.Equal(0, (await fixture.MaintainAsync(CheckAll)).DamagedPacks);
     }
 
+    /// <summary>An encrypted pack can only be read by the segment of 64 KiB: one read for every small block would fetch the pack many times.</summary>
+    [Fact]
+    public async Task Freeing_space_between_small_files_reads_a_pack_about_once()
+    {
+        FaultyStorage? storage = null;
+        await using var fixture = await RepositoryFixture.CreateAsync(inner => storage = new FaultyStorage(inner), RepositoryKey.Create());
+        var files = Enumerable.Range(0, 1500).ToDictionary(index => $"{index:D4}.txt", index => RepositoryFixture.Random(3000, index));
+        var first = await fixture.SaveAsync(files, "task/a");
+        var kept = files.Where((_, index) => index % 2 == 0).ToDictionary();
+        var second = await fixture.SaveAsync(kept, "task/b");
+        await DeleteAsync(fixture, first.Id);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        var before = fixture.PackFiles().Sum(path => new FileInfo(path).Length);
+        storage!.ReadBytes = 0;
+
+        Assert.Empty((await fixture.MaintainAsync(FreeNow)).Messages);
+        Assert.True(fixture.PackFiles().Sum(path => new FileInfo(path).Length) < before * 2 / 3);
+        Assert.InRange(storage.ReadBytes, 1, before * 2);
+        Assert.Equal(kept.OrderBy(file => file.Key), (await fixture.ReadAsync(second.Id)).OrderBy(file => file.Key));
+    }
+
     [Fact]
     public async Task A_new_MatBu_with_the_key_takes_over_everything()
     {
@@ -151,6 +172,73 @@ public sealed class EncryptedRepositoryTests
         Assert.Equal("", error.KeyId);
         Assert.Contains("ohne Verschlüsselung", error.Message);
         Assert.Equal(before, Secrets.StateOf(fixture.Target));
+    }
+
+    /// <summary>"repository.json" alone is gone. A new one would forget the key, and then every encrypted pack would look damaged and be put away.</summary>
+    [Theory, MemberData(nameof(WrongKeys))]
+    public async Task No_new_repository_is_begun_over_encrypted_files_without_their_key(string which)
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync(key: RepositoryKey.Create());
+        var files = new Dictionary<string, byte[]> { ["a.bin"] = RepositoryFixture.Random(3_000_000, 1) };
+        var version = await fixture.SaveAsync(files);
+        await fixture.Engine.DisposeAsync();
+        var file = Path.Combine(fixture.Folder, "repository.json");
+        var description = await File.ReadAllBytesAsync(file);
+        File.Delete(file);
+        var before = Secrets.StateOf(fixture.Target);
+
+        Task<RepositoryDescription> BeginAsync(RepositoryKey? key) => RepositoryEngine.CreateAsync(new LocalRepositoryStorage(fixture.Target), "Neu", fixture.Clock.GetUtcNow(), default, key);
+        var error = await Assert.ThrowsAsync<RepositoryException>(() => BeginAsync(which == "none" ? null : RepositoryKey.Create()));
+        Assert.Contains("„repository.json“ fehlt", error.Message);
+        Assert.Equal(before, Secrets.StateOf(fixture.Target));
+
+        await File.WriteAllBytesAsync(file, description);
+        await fixture.OpenAsync();
+        Assert.Equal(files, await fixture.ReadAsync(version.Id));
+        await fixture.Engine.DisposeAsync();
+        // With the key they are taken in, like readable ones.
+        File.Delete(file);
+        await BeginAsync(fixture.Key);
+        await fixture.OpenAsync(takeOver: true, dataFolder: Path.Combine(fixture.Root, "neu"));
+        Assert.Equal(files, await fixture.ReadAsync(version.Id));
+    }
+
+    [Fact]
+    public async Task No_encrypted_repository_is_begun_over_readable_files()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        if (fixture.Key is not null) return;
+        await fixture.SaveAsync(new Dictionary<string, byte[]> { ["a.bin"] = RepositoryFixture.Random(100_000, 1) });
+        await fixture.Engine.DisposeAsync();
+        File.Delete(Path.Combine(fixture.Folder, "repository.json"));
+        var before = Secrets.StateOf(fixture.Target);
+        var error = await Assert.ThrowsAsync<RepositoryKeyException>(() => RepositoryEngine.CreateAsync(new LocalRepositoryStorage(fixture.Target), "Neu", fixture.Clock.GetUtcNow(), default, RepositoryKey.Create()));
+        Assert.Contains("ohne Verschlüsselung", error.Message);
+        Assert.Equal(before, Secrets.StateOf(fixture.Target));
+    }
+
+    /// <summary>An older MatBu, or somebody by hand, has begun a readable repository over an encrypted one.</summary>
+    [Fact]
+    public async Task Encrypted_packs_in_a_readable_repository_stay_where_they_are()
+    {
+        await using var fixture = await RepositoryFixture.CreateAsync(key: RepositoryKey.Create());
+        await fixture.SaveAsync(new Dictionary<string, byte[]> { ["a.bin"] = RepositoryFixture.Random(3_000_000, 1) });
+        await fixture.Engine.DisposeAsync();
+        var plain = Path.Combine(fixture.Root, "lesbar");
+        await RepositoryEngine.CreateAsync(new LocalRepositoryStorage(Directory.CreateDirectory(plain).FullName), "Neu", fixture.Clock.GetUtcNow(), default);
+        File.Copy(Path.Combine(plain, "MatBu", "repository", "repository.json"), Path.Combine(fixture.Folder, "repository.json"), overwrite: true);
+        var packs = Secrets.StateOf(Path.Combine(fixture.Folder, "packs"));
+
+        fixture.Key = null;
+        await fixture.OpenAsync(takeOver: true, dataFolder: Path.Combine(fixture.Root, "neu"));
+        var files = new Dictionary<string, byte[]> { ["b.bin"] = RepositoryFixture.Random(100_000, 2) };
+        var version = await fixture.SaveAsync(files);
+        await fixture.MaintainAsync(new MaintenanceRequest { CheckPart = 1, Cleanup = true, FreeNow = true });
+        fixture.Clock.Advance(TimeSpan.FromDays(100));
+        await fixture.MaintainAsync(new MaintenanceRequest { Cleanup = true });
+        var after = Secrets.StateOf(Path.Combine(fixture.Folder, "packs"));
+        Assert.All(packs, pack => Assert.Equal(pack.Value, after[pack.Key]));
+        Assert.Equal(files, await fixture.ReadAsync(version.Id));
     }
 
     [Fact]

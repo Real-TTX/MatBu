@@ -101,8 +101,8 @@ public sealed partial class RepositoryEngine
                 lock (_gate) _index.SetPackState(_index.AddPack(id, rest.Kind, length, rest.Entries, Now).No, PackState.Damaged);
                 return;
             }
-            // The same with one that cannot be decrypted: somebody has changed it, and nobody knows what it held.
-            if (IsEncrypted && ex is not FileNotFoundException || ex is InvalidDataException { InnerException: not null }) _unreadablePacks.Add(id);
+            // The same with one that cannot be decrypted: somebody has changed it, or it was encrypted with a key this repository knows nothing of, and nobody knows what it held.
+            if (IsEncrypted && ex is not FileNotFoundException || ex is InvalidDataException { InnerException: not null } || await EncryptedFile.IsOneAsync(_storage, PackInfo.PathOf(id), cancellationToken)) _unreadablePacks.Add(id);
             else if (mayWrite) await _storage.MoveAsync(PackInfo.PathOf(id), TrashPath($"{id}.damaged"), cancellationToken);
         }
     }

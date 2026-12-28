@@ -98,5 +98,11 @@ public sealed class MetadataCaches(string folder)
 
     public MetadataCache For(LocalSeal? seal) => seal is null
         ? _caches.GetOrAdd("", _ => new MetadataCache(folder))
-        : _caches.GetOrAdd(seal.KeyId, id => new MetadataCache($"{folder}-{id[..16]}", seal: seal));
+        : _caches.GetOrAdd(seal.KeyId, id =>
+        {
+            // What was kept here before there was an encrypted target may name the same files. The next run that may use it reads it again.
+            try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* in use; at the next start */ }
+            return new MetadataCache($"{folder}-{id[..16]}", seal: seal);
+        });
 }
