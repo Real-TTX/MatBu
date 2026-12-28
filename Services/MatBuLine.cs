@@ -55,8 +55,8 @@ internal static class MatBuLine
 }
 
 /// <summary>
-/// Tells about every piece that is read from it. The next piece of a body is read only when the connection has taken the one before, so this is also how far a body
-/// that is being sent has got.
+/// Tells about every piece that is read from it or written to it. The next piece of a body is read only when the connection has taken the one before, so this is also how
+/// far a body that is being sent has got.
 /// </summary>
 internal sealed class WatchedStream(Stream inner, Action<int> moved) : Stream
 {
@@ -70,9 +70,18 @@ internal sealed class WatchedStream(Stream inner, Action<int> moved) : Stream
         return read;
     }
 
-    public override bool CanRead => true;
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        await inner.WriteAsync(buffer, cancellationToken);
+        moved(buffer.Length);
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+    public override bool CanRead => inner.CanRead;
     public override bool CanSeek => inner.CanSeek;
-    public override bool CanWrite => false;
+    public override bool CanWrite => inner.CanWrite;
     public override long Length => inner.Length;
     public override long Position { get => inner.Position; set => inner.Position = value; }
     public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);

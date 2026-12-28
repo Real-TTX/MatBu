@@ -86,7 +86,7 @@ builder.Services.AddSingleton<ProxmoxBackupServerService>();
 builder.Services.AddSingleton<ProxmoxNativeBackupService>();
 builder.Services.AddSingleton<ObjectConnectivityTester>();
 // Short reports; SecondaryConnectionWorker, which also sends blocks, sets the limits of its requests itself.
-builder.Services.AddHttpClient("PrimaryConnection", client => client.Timeout = MatBuLine.SmallRequest).ConfigurePrimaryHttpMessageHandler(MatBuLine.CreateHandler);
+builder.Services.AddHttpClient("PrimaryConnection", client => client.Timeout = MatBuLine.SmallRequest).ConfigurePrimaryHttpMessageHandler(MatBuLine.CreateHandler).AddHttpMessageHandler<SendLimitHandler>();
 builder.Services.AddHttpClient("Notifications", client => client.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddSingleton<SecondaryGatewayClient>();
 builder.Services.AddSingleton<SecondaryCommandService>();
@@ -194,10 +194,10 @@ app.Use(async (context, next) =>
         var store = context.RequestServices.GetRequiredService<PersistentStore>();
         var monitoringAccess = context.Request.Path.StartsWithSegments("/api/monitoring/health") && store.IsMonitoringTokenValid(context.Request.Headers["X-MatBu-Token"].FirstOrDefault());
         var gatewayAccess = context.Request.Path.StartsWithSegments("/api/gateway") && store.IsInstanceTokenValid(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault());
-        var secondaryConnectionAccess = context.Request.Path.StartsWithSegments("/api/secondary") && store.IsRegisteredSecondaryTokenValid(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault());
+        var secondary = context.Request.Path.StartsWithSegments("/api/secondary") ? store.FindSecondary(context.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault()) : null;
         // The outer gate; the business layer checks the permission of each operation again.
         var user = store.FindSessionUser(context.Request.Cookies[UserAccountService.SessionCookie]);
-        if (!monitoringAccess && !gatewayAccess && !secondaryConnectionAccess && user is null)
+        if (!monitoringAccess && !gatewayAccess && secondary is null && user is null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
@@ -209,6 +209,7 @@ app.Use(async (context, next) =>
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
+        if (secondary is not null) context.RequestServices.GetRequiredService<LineLimits>().Announce(context.Response, secondary.Id);
     }
     await next();
 });

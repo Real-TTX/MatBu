@@ -280,10 +280,12 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
 
 public static class RepositoryConnectionServices
 {
-    /// <summary>What a repository in another MatBu needs, on both sides: the registry and the relay of a Primary with the limits of its lines, the HTTP client of a Secondary.</summary>
+    /// <summary>What a repository in another MatBu needs, on both sides: the registry and the relay of a Primary with the limits of its lines, the HTTP client of a Secondary with its own.</summary>
     public static IServiceCollection AddRepositoryConnection(this IServiceCollection services)
     {
         services.AddSingleton<LineLimits>();
+        services.AddSingleton<SendLimit>();
+        services.AddTransient<SendLimitHandler>();
         services.AddSingleton<RepositorySessionRegistry>();
         services.AddSingleton<RepositoryRelay>();
         // No limit for the total time: a slow line takes as long as it takes. No log of single requests: a backup makes thousands of them, and their headers carry
@@ -295,6 +297,7 @@ public static class RepositoryConnectionServices
                 handler.AllowAutoRedirect = false;
                 return handler;
             })
+            .AddHttpMessageHandler<SendLimitHandler>()
             .RemoveAllLoggers();
         return services;
     }

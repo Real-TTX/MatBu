@@ -57,6 +57,8 @@ public sealed partial class SecondaryConnectionWorker(
     internal TimeSpan RequestLimit { get; set; } = MatBuLine.SmallRequest;
     /// <summary>How long a block may stand still on its way, and how long the Primary may take to store it; tests shorten it.</summary>
     internal TimeSpan BlockSilence { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>The same for the list of all files, which the Primary compares with the last one before it answers.</summary>
+    internal TimeSpan CatalogueSilence { get; set; } = TimeSpan.FromMinutes(10);
     // The Primary reads what it already has before it answers.
     private static readonly TimeSpan CheckLimit = TimeSpan.FromMinutes(2);
     // How long a request is repeated while the Primary is not reachable (a restart, a broken line).
@@ -818,12 +820,12 @@ public sealed partial class SecondaryConnectionWorker(
         IncrementalBackupManifest manifest,
         CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(client, _ =>
+        using var response = await SendAsync(client, guard =>
         {
             var request = CreateRequest(HttpMethod.Post, $"/api/secondary/transfers/{transferId}/incremental-manifest");
-            request.Content = JsonContent.Create(manifest, options: JsonOptions);
+            request.Content = new ThroughContent(JsonContent.Create(manifest, options: JsonOptions), line => new WatchedStream(line, _ => guard.Moved()));
             return request;
-        }, cancellationToken, TimeSpan.FromMinutes(10));
+        }, cancellationToken, CatalogueSilence);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<IncrementalManifestUploadResult>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Die Primary lieferte keinen Incremental-Transferplan.");

@@ -476,8 +476,6 @@ public sealed class PersistentStore
         return !string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(expected) && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(token), System.Text.Encoding.UTF8.GetBytes(expected));
     }
 
-    public bool IsRegisteredSecondaryTokenValid(string? token) => FindSecondary(token) is not null;
-
     /// <summary>The enabled Secondary that signs in with this token, or null.</summary>
     public MatBuInstance? FindSecondary(string? token)
     {

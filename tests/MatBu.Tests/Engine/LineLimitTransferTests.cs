@@ -19,16 +19,18 @@ namespace MatBu.Tests.Engine;
 
 /// <summary>
 /// The limit of the line of a site at the real endpoints of a Primary: how fast it really is, and that a very low one never looks like a dead line. What a line
-/// with 1 Mbit/s would need minutes for runs here in fast motion: the rate and all times that matter by the same factor.
+/// with 1 Mbit/s would need minutes for runs here in fast motion: the rate and all times that matter by the same factor. Whoever sends without a <see cref="NewSite"/>
+/// is a Secondary that does not know the limit of its line, as up to 0.7.48; the others are in LineLimitTransferTests.NewSite.cs.
 /// </summary>
-public sealed class LineLimitTransferTests : IAsyncLifetime
+public sealed partial class LineLimitTransferTests : IAsyncLifetime
 {
     private const int MiB = 1024 * 1024;
     private const long Site = 2;
     private const string Token = "secondary-test-token";
     private const long OtherSite = 3;
     private const string OtherToken = "token-of-another-site";
-    private const string ProxiedLine = "proxied", DirectLine = "direct";
+    /// <summary>A proxy that takes a whole request before it passes it on, and one that ends every request after 60 seconds.</summary>
+    private const string ProxiedLine = "proxied", DirectLine = "direct", ImpatientLine = "impatient";
 
     private readonly string _transferId = Guid.NewGuid().ToString("N");
     private RepositoryFixture _fixture = null!;
@@ -113,12 +115,14 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         async Task SendAsync(HttpRequestMessage request) => (await client.SendAsync(request)).EnsureSuccessStatusCode();
     }
 
-    [Fact]
-    public async Task A_change_takes_effect_within_seconds_while_a_block_is_on_its_way()
+    [Theory]
+    [InlineData(true), InlineData(false)]
+    public async Task A_change_takes_effect_within_seconds_while_a_block_is_on_its_way(bool isOld)
     {
         // More than a minute.
         Start(fromSite: 4, toSite: null);
-        using var client = Client();
+        await using var site = isOld ? null : await NewSite.StartAsync(Address);
+        using var client = site?.Client() ?? Client();
         var block = RepositoryFixture.Random(32 * MiB, 1);
         var sending = client.PutAsync($"/api/secondary/transfers/{_transferId}/incremental-chunks/{Convert.ToHexStringLower(SHA256.HashData(block))}", new ByteArrayContent(block));
         await Task.Delay(500);
@@ -131,19 +135,22 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
 
     /// <summary>Also behind a proxy that takes a whole request before it passes it on: the Secondary then hears nothing until the answer.</summary>
     [Theory]
-    [InlineData(DirectLine, 20, 16), InlineData(ProxiedLine, 10, 8)]
-    public async Task A_large_request_gets_through_at_1_Mbit_without_being_repeated(string kind, int faster, int size)
+    [InlineData(DirectLine, 20, 16, true), InlineData(ProxiedLine, 10, 8, true)]
+    [InlineData(DirectLine, 20, 16, false), InlineData(ProxiedLine, 20, 16, false)]
+    public async Task A_large_request_gets_through_at_1_Mbit_without_being_repeated(string kind, int faster, int size, bool isOld)
     {
         var options = Faster(faster);
         Start(fromSite: faster, toSite: faster, options);
-        var line = new SiteLine(kind == ProxiedLine);
-        await using var session = await ConnectAsync(Register(await OpenAsync("task/a")), line, options);
+        var line = new SiteLine(kind);
+        await using var site = isOld ? null : await NewSite.StartAsync(Address, line);
+        await using var session = await ConnectAsync(Register(await OpenAsync("task/a")), line, options, site: site);
         var chunks = Chunks(size / 4, 4 * MiB);
         var transport = ((RemoteRepositorySession)session).Transport;
         AssertSpeed(size * MiB, faster, await MeasureAsync(() => transport.InvokeAsync(RepositoryWire.Put, RepositoryWire.EncodeRecords(chunks), default)));
         Assert.Equal((1, 0), (line.Sent, line.Repeated));
-        // It was not one request that lasted the whole time.
-        Assert.True(line.Requests > 2, $"{line.Requests} requests");
+        // An old one hears again and again that it is still running. A new one has only then sent everything, and it was never quiet for long.
+        if (isOld) Assert.True(line.Requests > 2, $"{line.Requests} requests");
+        else Assert.InRange(line.LongestPause, TimeSpan.Zero, options.StallTimeout / 3);
 
         IReadOnlyList<StoredChunk> read = [];
         await MeasureAsync(async () => read = await session.ReadAsync([chunks[0].Id], default));
@@ -151,14 +158,16 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         Assert.Equal(0, line.Repeated);
     }
 
-    [Fact]
-    public async Task A_low_limit_does_not_make_the_sender_open_more_requests()
+    [Theory]
+    [InlineData(true), InlineData(false)]
+    public async Task A_low_limit_does_not_make_the_sender_open_more_requests(bool isOld)
     {
         const int faster = 20;
         var options = Faster(faster);
         Start(fromSite: faster, toSite: null, options);
         var line = new SiteLine();
-        await using var session = await ConnectAsync(Register(await OpenAsync("task/a")), line, options);
+        await using var site = isOld ? null : await NewSite.StartAsync(Address, line);
+        await using var session = await ConnectAsync(Register(await OpenAsync("task/a")), line, options, site: site);
         await using (var pipeline = new ChunkPipeline(session, 64 * MiB, senders: 4, default) { Line = new LineLoad(isRemote: true, TimeSpan.FromMinutes(1) / faster) })
         {
             // Four batches of 6 MiB: one is almost a minute of this line.
@@ -168,15 +177,21 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         // On a line without a limit three and more are on their way at once.
         Assert.InRange(line.MostAtOnce, 1, 2);
         Assert.Equal(0, line.Repeated);
+        // At most what the line takes in the time of a put (15 seconds), and no crumbs either.
+        Assert.InRange(session.PreferredPutLength, 0.2 * 15 * 125_000, 1.4 * 15 * 125_000);
     }
 
-    /// <summary>An incremental job with blocks of 16 MiB. Behind the proxy the first attempts fail, for the Secondary hears nothing for too long; then the Primary takes the block faster.</summary>
+    /// <summary>
+    /// An incremental job with blocks of 16 MiB. Behind a proxy the first attempts of an old Secondary fail, for it hears nothing for too long; then the Primary takes the
+    /// block faster. A new one is through at once, except when long requests are cut off: then it sends the block faster itself.
+    /// </summary>
     [Theory]
-    [InlineData(DirectLine), InlineData(ProxiedLine)]
-    public async Task A_block_of_16_MiB_of_the_older_transfers_gets_through_at_1_Mbit(string kind)
+    [InlineData(DirectLine, true), InlineData(ProxiedLine, true)]
+    [InlineData(DirectLine, false), InlineData(ProxiedLine, false), InlineData(ImpatientLine, false)]
+    public async Task A_block_of_16_MiB_of_the_older_transfers_gets_through_at_1_Mbit(string kind, bool isOld)
     {
         const int faster = 20;
-        var line = new SiteLine(kind == ProxiedLine);
+        var line = new SiteLine(kind, isOld) { CutOffAfter = TimeSpan.FromMinutes(1) / faster };
         using var rig = new SecondaryRig(BackupMethod.ReverseIncremental, targetInstance: 1, network: line);
         rig.Task.ChunkSizeMiB = 16;
         rig.Store.UpdateInstance(Site, site => site.LimitFromSiteMbit = faster);
@@ -185,15 +200,19 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         var limits = rig.OnPrimary<LineLimits>();
         (limits.LongestWait, limits.BlockPatience, limits.CataloguePatience) = (limits.LongestWait / faster, limits.BlockPatience / faster, limits.CataloguePatience / faster);
         await File.WriteAllBytesAsync(Path.Combine(rig.Source, "groß.bin"), RepositoryFixture.Random(16 * MiB, 1));
+        var own = rig.OnSecondary<SendLimit>();
+        own.BlockPatience /= faster;
+        if (!isOld) await LoneSecondary.UntilAsync(() => own.Line.IsLimited, "The site does not know its limit.");
 
         var taken = await MeasureAsync(() => rig.RunSuccessfullyAsync());
 
-        if (kind == DirectLine)
+        if (kind == DirectLine || kind == ProxiedLine && !isOld)
         {
             Assert.Equal(1, line.Sent);
             Assert.True(taken > TimeSpan.FromSeconds(16 * MiB / (faster * 125_000.0) - 0.5), $"{taken}");
         }
         else Assert.InRange(line.Sent, 3, 4);
+        Assert.Equal(!isOld, own.Line.IsLimited);
     }
 
     /// <summary>A Secondary of an older version says nothing while it fetches a block or a list of files. That it takes them is a sign of life as well.</summary>
@@ -441,8 +460,8 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
     private Task<IRepositorySession> OpenAsync(string group) => _fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "run-1" }, default);
     private string Register(IRepositorySession session, long site = Site) => _primary!.Services.GetRequiredService<RepositorySessionRegistry>().Register(session, site);
 
-    private Task<IRepositorySession> ConnectAsync(string id, SiteLine line, RepositoryConnectionOptions? options = null, string token = Token) =>
-        PrimaryRepositoryTransport.OpenAsync(new HttpClient(line, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }, Address, token, id, NullLogger.Instance, default, options);
+    private Task<IRepositorySession> ConnectAsync(string id, SiteLine line, RepositoryConnectionOptions? options = null, string token = Token, NewSite? site = null) =>
+        PrimaryRepositoryTransport.OpenAsync(site?.Client() ?? new HttpClient(line, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }, Address, token, id, NullLogger.Instance, default, options);
 
     private static RepositoryConnectionOptions Faster(int factor)
     {
@@ -485,10 +504,49 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         }
     }
 
-    /// <summary>What a site sends: counts the requests with blocks. A proxy in between takes all of one before it passes it on.</summary>
-    private sealed class SiteLine(bool isProxied = false) : DelegatingHandler(new SocketsHttpHandler())
+    /// <summary>What a site sends: counts the requests with blocks, and measures how evenly the data leave it.</summary>
+    /// <param name="isOld">The Secondary behind it neither says that it sends evenly nor understands the limit.</param>
+    private sealed class SiteLine(string kind = DirectLine, bool isOld = false) : DelegatingHandler(new SocketsHttpHandler())
     {
         private readonly Lock _gate = new();
+        private readonly List<(TimeSpan At, int Bytes)> _pieces = [];
+        private readonly long _started = Stopwatch.GetTimestamp();
+        public TimeSpan CutOffAfter { get; init; }
+        public long Bytes { get { lock (_gate) return _pieces.Sum(piece => (long)piece.Bytes); } }
+        public double BytesPerSecond { get { lock (_gate) return _pieces.Skip(1).Sum(piece => (long)piece.Bytes) / (_pieces[^1].At - _pieces[0].At).TotalSeconds; } }
+        public TimeSpan LongestPause { get { lock (_gate) return _pieces.Zip(_pieces.Skip(1), (one, next) => next.At - one.At).Max(); } }
+
+        /// <summary>As much left the site in the time in which it was most.</summary>
+        public long MostWithin(TimeSpan time)
+        {
+            lock (_gate)
+            {
+                long most = 0, sum = 0;
+                for (int first = 0, last = 0; last < _pieces.Count; last++)
+                {
+                    sum += _pieces[last].Bytes;
+                    while (_pieces[last].At - _pieces[first].At > time) sum -= _pieces[first++].Bytes;
+                    most = Math.Max(most, sum);
+                }
+                return most;
+            }
+        }
+
+        private void Left(int bytes)
+        {
+            lock (_gate) _pieces.Add((Stopwatch.GetElapsedTime(_started), bytes));
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (isOld && request.Headers.Remove(MatBuCapabilities.CapabilitiesHeader)) request.Headers.Add(MatBuCapabilities.CapabilitiesHeader, MatBuCapabilities.All.Replace(" " + MatBuCapabilities.EvenSending, ""));
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Content is { } content && (path.Contains("/transfers/") || path.Contains("/repository/"))) request.Content = new ThroughContent(content, connection => new WatchedStream(connection, Left));
+            var answer = await CountAsync(request, cancellationToken);
+            if (isOld) answer.Headers.Remove(SendLimit.Header);
+            return answer;
+        }
+
         private readonly HashSet<string> _known = [];
         private int _atOnce;
 
@@ -505,15 +563,18 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
         /// <summary>The bytes of the answers that were on their way at once.</summary>
         public long MostAnswered { get; private set; }
         private long _answering;
+        /// <summary>How often the list of all files left the site.</summary>
+        public int Lists { get; private set; }
         /// <summary>What the Secondary says about a command while it fetches the list of all files.</summary>
         public int ReportsDuringList { get; private set; }
         private bool _isFetchingList;
 
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        private async Task<HttpResponseMessage> CountAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             lock (_gate)
             {
+                if (request.Method == HttpMethod.Post && path.EndsWith("/incremental-manifest", StringComparison.Ordinal)) Lists++;
                 if (request.Method == HttpMethod.Get && path.Contains("/incremental-")) _isFetchingList = path.EndsWith("/incremental-manifest", StringComparison.Ordinal);
                 if (_isFetchingList && path.EndsWith("/progress", StringComparison.Ordinal)) ReportsDuringList++;
             }
@@ -547,13 +608,16 @@ public sealed class LineLimitTransferTests : IAsyncLifetime
             }
             try
             {
-                if (isProxied && hasBlocks)
+                if (kind == ProxiedLine && hasBlocks)
                 {
                     var taken = new ByteArrayContent(await request.Content!.ReadAsByteArrayAsync(cancellationToken));
                     foreach (var (name, values) in request.Content.Headers) taken.Headers.TryAddWithoutValidation(name, values);
                     request.Content = taken;
                 }
-                return await base.SendAsync(request, cancellationToken);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                if (kind == ImpatientLine) limit.CancelAfter(CutOffAfter);
+                try { return await base.SendAsync(request, limit.Token); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new HttpRequestException("The proxy has ended the request."); }
             }
             finally { lock (_gate) _atOnce--; }
         }
