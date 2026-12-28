@@ -248,6 +248,89 @@ public sealed class EncryptedRepositoryStorageTests : IDisposable
         Assert.Empty(await storage.ListAsync("packs/ab", default));
     }
 
+    /// <summary>The pack lies in memory once; what a write needs beside it is a piece, not a second pack.</summary>
+    [Fact]
+    public async Task Only_what_the_target_takes_next_is_encrypted()
+    {
+        (await CreateAsync()).Dispose();
+        var content = new WatchedContent(RepositoryFixture.Random(8 * 1024 * KiB, 3));
+        long most = 0;
+        using var target = new CountingStorage(Plain())
+        {
+            OnWrite = stored =>
+            {
+                content.BytesRead = 0;
+                var piece = new byte[KiB];
+                for (long offset = 0; offset < stored.Length; offset += piece.Length)
+                {
+                    stored.Read(offset, piece.AsSpan(0, (int)Math.Min(piece.Length, stored.Length - offset)));
+                    most = Math.Max(most, content.BytesRead - offset);
+                }
+            }
+        };
+        using var storage = new EncryptedRepositoryStorage(target, _key);
+        await storage.WriteAsync(Pack, content, "trash/x", default);
+        Assert.InRange(most, 1, 2 * Segment);
+    }
+
+    /// <summary>After a lost connection a target begins again, at the start or somewhere in the middle, and it may want pieces of any length.</summary>
+    [Fact]
+    public async Task The_same_place_always_gives_the_same_bytes()
+    {
+        var content = RepositoryFixture.Random(5 * Segment + 123, 4);
+        using (var plain = await CreateAsync()) await WriteAsync(plain, Pack, content);
+        var expected = await File.ReadAllBytesAsync(PathOf(Pack));
+        using var target = new CountingStorage(Plain())
+        {
+            OnWrite = stored =>
+            {
+                void Check(int offset, int length)
+                {
+                    var piece = new byte[length];
+                    stored.Read(offset, piece);
+                    Assert.True(expected.AsSpan(offset, length).SequenceEqual(piece), $"{offset}+{length}");
+                }
+                Assert.Equal(expected.Length, stored.Length);
+                Check(0, 100_000);
+                Check(100_000, 5);
+                // The connection is lost here.
+                Check(0, 48);
+                Check(48, 1);
+                Check(200_000, 80_000);
+                Check(70_000, 200_000);
+                Check(expected.Length - 1, 1);
+                Assert.Equal(ChunkId.Of(expected), stored.Hash);
+                Check(3, expected.Length - 3);
+                Check(0, expected.Length);
+                Assert.Equal(ChunkId.Of(expected), stored.Hash);
+            }
+        };
+        using var storage = new EncryptedRepositoryStorage(target, _key);
+        await WriteAsync(storage, Pack, content);
+    }
+
+    /// <summary>The storage behind it only sees the encrypted bytes, which would be whole and wrong.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(200_000)]
+    [InlineData(299_999)]
+    public async Task Content_that_changes_while_it_is_written_never_gets_its_name(int place)
+    {
+        using var storage = await CreateAsync();
+        var content = new WatchedContent(RepositoryFixture.Random(300_000, 5));
+        // Once it was read as it should be; then the memory changes it.
+        content.OnRead = () =>
+        {
+            if (content.BytesRead <= content.Length) return;
+            content.Bytes[place] ^= 1;
+            content.OnRead = null;
+        };
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => storage.WriteAsync(Pack, content, "trash/x", default));
+        Assert.Contains("im Arbeitsspeicher", error.Message);
+        Assert.Empty(await storage.ListAsync("packs/ab", default));
+        Assert.Empty(await storage.ListAsync("incoming", default));
+    }
+
     // ---- The rules every storage keeps ----------------------------------------------------------------------------------------------
 
     [Theory]
@@ -358,8 +441,24 @@ public sealed class EncryptedRepositoryStorageTests : IDisposable
         public void Add(ReadOnlySpan<byte> piece) => Content.Write(piece);
     }
 
+    private sealed class WatchedContent(byte[] bytes) : FileContent
+    {
+        public byte[] Bytes => bytes;
+        public long BytesRead { get; set; }
+        public Action? OnRead { get; set; }
+        public override long Length => bytes.Length;
+        public override ChunkId Hash { get; } = ChunkId.Of(bytes);
+        public override void Read(long offset, Span<byte> target)
+        {
+            BytesRead += target.Length;
+            OnRead?.Invoke();
+            bytes.AsSpan((int)offset, target.Length).CopyTo(target);
+        }
+    }
+
     private sealed class CountingStorage(IRepositoryStorage inner) : IRepositoryStorage
     {
+        public Action<FileContent>? OnWrite { get; init; }
         public long BytesRead { get; private set; }
         public string Location => inner.Location;
         public long ConnectionLosses => inner.ConnectionLosses;
@@ -373,7 +472,11 @@ public sealed class EncryptedRepositoryStorageTests : IDisposable
         }
         public Task<(long Length, ChunkId Hash)?> HashAsync(string path, CancellationToken cancellationToken) => inner.HashAsync(path, cancellationToken);
         public Task<bool> ReadThroughAsync(string path, IFileReader reader, CancellationToken cancellationToken) => inner.ReadThroughAsync(path, reader, cancellationToken);
-        public Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken) => inner.WriteAsync(path, content, hash, replacedTo, cancellationToken);
+        public Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken)
+        {
+            OnWrite?.Invoke(content);
+            return inner.WriteAsync(path, content, replacedTo, cancellationToken);
+        }
         public Task<bool> MoveAsync(string from, string to, CancellationToken cancellationToken) => inner.MoveAsync(from, to, cancellationToken);
         public Task DeleteFileAsync(string path, CancellationToken cancellationToken) => inner.DeleteFileAsync(path, cancellationToken);
         public Task DeleteFolderAsync(string folder, CancellationToken cancellationToken) => inner.DeleteFolderAsync(folder, cancellationToken);

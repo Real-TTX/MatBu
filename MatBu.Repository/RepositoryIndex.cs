@@ -108,7 +108,7 @@ internal sealed partial class RepositoryIndex : IDisposable
         try
         {
             _connection.Open();
-            Execute("PRAGMA journal_mode=WAL; PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;");
+            Execute($"PRAGMA journal_mode=WAL; PRAGMA cache_size=-{MemoryShare.Of(32L * 1024 * 1024) / 1024}; PRAGMA temp_store=FILE;");
             IsReadingIn = false;
             var version = (long)Scalar("PRAGMA user_version;")!;
             if (version > SchemaVersion) throw new RepositoryException("Der Index des Repositorys stammt von einer neueren MatBu-Version.");

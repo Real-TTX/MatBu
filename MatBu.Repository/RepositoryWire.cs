@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -67,8 +68,7 @@ public static class RepositoryWire
             case Missing:
                 return EncodeBits(await session.MissingAsync(DecodeIds(body.Span, MaximumMissing), cancellationToken));
             case Put:
-                // Copies: the store keeps the blocks until their pack is written, and a single new one must not keep a whole request in memory.
-                return RepositoryJson.ToBytes(new PutAnswer(await session.PutAsync(DecodeRecords(body, copy: true), cancellationToken)));
+                return RepositoryJson.ToBytes(new PutAnswer(await session.PutAsync(DecodeRecords(body), cancellationToken)));
             case Flush:
                 await session.FlushAsync(cancellationToken);
                 return [];
@@ -187,8 +187,8 @@ public static class RepositoryWire
         return body;
     }
 
-    /// <summary>The blocks of a body; their content is not checked here. Without <paramref name="copy"/> they point into the body.</summary>
-    public static List<StoredChunk> DecodeRecords(ReadOnlyMemory<byte> body, bool copy)
+    /// <summary>The blocks of a body, which they point into; their content is not checked here.</summary>
+    public static List<StoredChunk> DecodeRecords(ReadOnlyMemory<byte> body)
     {
         var chunks = new List<StoredChunk>();
         while (body.Length > 0)
@@ -197,8 +197,7 @@ public static class RepositoryWire
             var (id, kind, encoding, rawLength, storedLength) = PackFormat.ReadRecordHeader(body.Span);
             body = body[PackFormat.RecordHeaderLength..];
             if (storedLength > body.Length) throw new InvalidDataException("Ein Block ist unvollständig angekommen.");
-            var data = body[..storedLength];
-            chunks.Add(new StoredChunk(id, kind, encoding, rawLength, copy ? data.ToArray() : data));
+            chunks.Add(new StoredChunk(id, kind, encoding, rawLength, body[..storedLength]));
             body = body[storedLength..];
         }
         return chunks;
@@ -374,7 +373,14 @@ public sealed record RepositoryConnectionOptions
 /// <summary>Buffers are smaller where there is little memory: in a container with a limit, or on a small NAS.</summary>
 internal static class MemoryShare
 {
-    private const long Least = 16L * 1024 * 1024;
+    public const long Least = 16L * 1024 * 1024;
 
-    public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 8));
+    /// <summary>What the runtime takes at most; MatBu.csproj says how much of a container that is.</summary>
+    public static long Available => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+    /// <summary>
+    /// Beside a collection in the background the heap grows on, and in a small container over its limit. Where there is more memory MatBu does not stand still for it: that
+    /// would cost up to a quarter of the speed.
+    /// </summary>
+    public static GCLatencyMode CollectionFor(long available) => available < 256L * 1024 * 1024 ? GCLatencyMode.Batch : GCLatencyMode.Interactive;
+    public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, Available / 8));
 }

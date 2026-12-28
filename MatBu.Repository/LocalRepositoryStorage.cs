@@ -9,6 +9,10 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
     public const string RepositoryFolder = "MatBu/repository";
     private const string Incoming = "incoming";
     private const int ReadLength = 1024 * 1024;
+    /// <summary>
+    /// What the disk has not got yet lies in memory that counts for the container and cannot be taken back. With little memory a pack is flushed in parts, with 1 GB and more in one.
+    /// </summary>
+    private static readonly long MostUnwritten = Math.Max(4 * 1024 * 1024, MemoryShare.Available / 16);
     private readonly string _target = Path.GetFullPath(target);
     private readonly string _root = Path.GetFullPath(Path.Combine(target, folder.Replace('/', Path.DirectorySeparatorChar)));
 
@@ -86,13 +90,13 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
         }
     }
 
-    public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
+    public async Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken)
     {
         var final = Resolve(path);
         // Only what lies directly in the repository may create its folder. A share that is no longer mounted leaves the empty folder below it, and what were
         // written there would count as saved although the target does not have it.
         if (path.Contains('/') && !File.Exists(Path.Combine(_root, "repository.json"))) throw new IOException($"Das Repository in '{_root}' ist nicht da. Ist der Datenträger oder die Freigabe eingehängt?");
-        if (await HasContentAsync(path, hash, cancellationToken)) return;
+        if (await HasContentAsync(path, content, cancellationToken)) return;
 
         var partialPath = $"{Incoming}/{Guid.NewGuid():N}.partial";
         var partial = Resolve(partialPath);
@@ -108,19 +112,33 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
                 Options = FileOptions.Asynchronous
             }))
             {
-                foreach (var part in Coalesce(content)) await output.WriteAsync(part, cancellationToken);
+                var buffer = ArrayPool<byte>.Shared.Rent(FileContent.PieceLength);
+                long flushed = 0;
+                try
+                {
+                    for (long position = 0; position < content.Length; position += FileContent.PieceLength)
+                    {
+                        var piece = buffer.AsMemory(0, (int)Math.Min(FileContent.PieceLength, content.Length - position));
+                        content.Read(position, piece.Span);
+                        await output.WriteAsync(piece, cancellationToken);
+                        if (output.Position - flushed < MostUnwritten) continue;
+                        output.Flush(flushToDisk: true);
+                        flushed = output.Position;
+                    }
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
                 output.Flush(flushToDisk: true);
             }
 
             var written = await HashAsync(partialPath, cancellationToken);
-            if (written is null || written.Value.Hash != hash)
+            if (written is null || written.Value.Hash != content.Hash)
                 throw new IOException($"Die Datei '{path}' kam nicht so am Ziel an, wie sie geschrieben wurde.");
             var folder = Path.GetDirectoryName(final)!;
             Directory.CreateDirectory(folder);
             // Something else has this name: damaged, or just written by someone else. It goes only now that its replacement is complete.
             if (File.Exists(final))
             {
-                if (await HasContentAsync(path, hash, cancellationToken))
+                if (await HasContentAsync(path, content, cancellationToken))
                 {
                     File.Delete(partial);
                     return;
@@ -138,10 +156,10 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
     }
 
     /// <summary>A file that cannot be read does not have it: it is replaced like a damaged one.</summary>
-    private async Task<bool> HasContentAsync(string path, ChunkId hash, CancellationToken cancellationToken)
+    private async Task<bool> HasContentAsync(string path, FileContent content, CancellationToken cancellationToken)
     {
         if (!File.Exists(Resolve(path))) return false;
-        try { return await HashAsync(path, cancellationToken) is { } present && present.Hash == hash; }
+        try { return await HashAsync(path, cancellationToken) is { } present && present.Length == content.Length && present.Hash == content.Hash; }
         catch (IOException) { return false; }
     }
 
@@ -194,34 +212,6 @@ public sealed class LocalRepositoryStorage(string target, string folder = LocalR
         BufferSize = bufferSize,
         Options = FileOptions.Asynchronous | FileOptions.SequentialScan
     });
-
-    /// <summary>Joins the many small pieces of a pack (48-byte heads) to writes of about 1 MiB.</summary>
-    internal static IEnumerable<ReadOnlyMemory<byte>> Coalesce(IReadOnlyList<ReadOnlyMemory<byte>> content, int size = 1024 * 1024)
-    {
-        var buffer = new byte[size];
-        var used = 0;
-        foreach (var part in content)
-        {
-            var rest = part;
-            while (rest.Length > 0)
-            {
-                if (used == 0 && rest.Length >= size)
-                {
-                    yield return rest[..size];
-                    rest = rest[size..];
-                    continue;
-                }
-                var count = Math.Min(size - used, rest.Length);
-                rest[..count].CopyTo(buffer.AsMemory(used));
-                used += count;
-                rest = rest[count..];
-                if (used < size) continue;
-                yield return buffer;
-                used = 0;
-            }
-        }
-        if (used > 0) yield return buffer.AsMemory(0, used);
-    }
 
     private string Resolve(string path, bool allowRoot = false)
     {

@@ -24,6 +24,7 @@ public sealed record RepositoryOptions
     public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(10);
     public TimeSpan FirstRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
     public TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal PackMemory PackMemory { get; init; } = PackMemory.Shared;
 }
 
 /// <summary>
@@ -36,7 +37,7 @@ public sealed record RepositoryOptions
 /// </summary>
 public sealed partial class RepositoryEngine : IAsyncDisposable
 {
-    private const int PacksInWork = 2;
+    private const int PacksInWriting = 2;
     private const int ReadAnswerLimit = 8 * 1024 * 1024;
     private const int MaximumSnapshotFile = 256 * 1024 * 1024;
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromHours(1);
@@ -49,7 +50,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     private readonly FileStream _dataLock;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _exclusive = new(1, 1);
-    private readonly SemaphoreSlim _writerSlots = new(PacksInWork, PacksInWork);
+    private readonly SemaphoreSlim _writerSlots = new(PacksInWriting, PacksInWriting);
     private readonly Dictionary<ChunkKind, PackBuilder> _open = [];
     private readonly Dictionary<PackBuilder, Task> _writing = [];
     private readonly HashSet<Session> _sessions = [];
@@ -340,7 +341,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         if (FindPending(id) is { } pending)
         {
-            pending.Pack.Contributors.Add(session);
+            pending.Contributors.Add(session);
             // Just finished: it stands in the index since an earlier moment already.
             if (_index.Find(id) is { } finished) _index.Touch(finished.Pack.No, today);
             return true;
@@ -350,14 +351,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         return true;
     }
 
-    private (PackBuilder Pack, StoredChunk Chunk)? FindPending(ChunkId id)
-    {
-        foreach (var pack in _open.Values)
-            if (pack.Find(id) is { } chunk) return (pack, chunk);
-        foreach (var pack in _writing.Keys)
-            if (pack.Find(id) is { } chunk) return (pack, chunk);
-        return null;
-    }
+    private PackBuilder? FindPending(ChunkId id) => _open.Values.FirstOrDefault(pack => pack.Contains(id)) ?? _writing.Keys.FirstOrDefault(pack => pack.Contains(id));
 
     private async Task<long> PutAsync(Session session, IReadOnlyList<StoredChunk> chunks, bool verify, CancellationToken cancellationToken)
     {
@@ -368,26 +362,37 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         foreach (var chunk in chunks)
         {
             if (verify) ChunkCodec.Verify(chunk);
-            await WaitForRoomAsync(cancellationToken);
-            lock (_gate)
-            {
-                session.ThrowIfUnusable();
-                session.RememberRun();
-                if (Store(session, chunk, today)) added += chunk.Data.Length;
-            }
+            if (await StoreAsync(session, chunk, today, cancellationToken)) added += chunk.Data.Length;
         }
         return added;
     }
 
-    /// <summary>Under <c>_gate</c>. False when the block is there already.</summary>
-    private bool Store(Session session, StoredChunk chunk, int today)
+    /// <summary>
+    /// False when the block is there already. As long as packs are being written, a block waits until there is memory for it, so a slow target never fills it. When none is, it is
+    /// taken in any case: only a full pack gives memory back.
+    /// </summary>
+    private async Task<bool> StoreAsync(Session session, StoredChunk chunk, int today, CancellationToken cancellationToken)
     {
-        if (IsPresent(session, chunk.Id, today)) return false;
-        if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind));
-        pack.Add(chunk);
-        pack.Contributors.Add(session);
-        if (pack.IsFull) Seal(pack);
-        return true;
+        while (true)
+        {
+            Task[] writing;
+            lock (_gate)
+            {
+                session.ThrowIfUnusable();
+                session.RememberRun();
+                if (IsPresent(session, chunk.Id, today)) return false;
+                if (_writing.Count == 0 || _options.PackMemory.HasRoomFor(chunk.Data.Length))
+                {
+                    if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind, _options.PackMemory));
+                    pack.Add(chunk);
+                    pack.Contributors.Add(session);
+                    if (pack.IsFull) Seal(pack);
+                    return true;
+                }
+                writing = [.. _writing.Values];
+            }
+            await Task.WhenAny(writing).WaitAsync(cancellationToken);
+        }
     }
 
     /// <summary>Under <c>_gate</c>: nothing more goes into the pack, and it is written in the background.</summary>
@@ -397,19 +402,11 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         _writing.Add(pack, Task.Run(() => WritePackAsync(pack)));
     }
 
-    /// <summary>The brake: at most two full packs wait for the target, so a slow one never fills the memory.</summary>
-    private async Task WaitForRoomAsync(CancellationToken cancellationToken)
+    /// <summary>Under <c>_gate</c>: nobody looks for a block in this pack any more.</summary>
+    private void Release(PackBuilder pack)
     {
-        while (true)
-        {
-            Task[] writing;
-            lock (_gate)
-            {
-                if (_writing.Count <= PacksInWork) return;
-                writing = [.. _writing.Values];
-            }
-            await Task.WhenAny(writing).WaitAsync(cancellationToken);
-        }
+        _writing.Remove(pack);
+        pack.Dispose();
     }
 
     private async Task WritePackAsync(PackBuilder pack)
@@ -419,17 +416,17 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             await _writerSlots.WaitAsync(_closing.Token);
             try
             {
-                var (content, id, length) = pack.Finish();
-                await BeginStoringAsync(id, _closing.Token);
+                var content = pack.Finish();
+                await BeginStoringAsync(content.Hash, _closing.Token);
                 try
                 {
-                    await StorePackAsync(content, id, length, _closing.Token);
-                    _index.AddPack(id, pack.Kind, length, pack.Entries, Now);
+                    await StorePackAsync(content, _closing.Token);
+                    _index.AddPack(content.Hash, pack.Kind, content.Length, pack.Entries, Now);
                 }
-                finally { EndStoring(id); }
+                finally { EndStoring(content.Hash); }
             }
             finally { _writerSlots.Release(); }
-            lock (_gate) _writing.Remove(pack);
+            lock (_gate) Release(pack);
         }
         catch (Exception exception)
         {
@@ -437,7 +434,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (RepositoryIndex.IsDamage(exception)) LoseIndex(exception);
             lock (_gate)
             {
-                _writing.Remove(pack);
+                Release(pack);
                 foreach (var session in pack.Contributors.OfType<Session>()) session.Fail(exception);
             }
         }
@@ -471,10 +468,10 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             if (--_storing[id] == 0) _storing.Remove(id);
     }
 
-    private async Task StorePackAsync(IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId id, long length, CancellationToken cancellationToken, bool mayUseReserve = false)
+    private async Task StorePackAsync(FileContent content, CancellationToken cancellationToken, bool mayUseReserve = false)
     {
-        await EnsureSpaceAsync(length, mayUseReserve, cancellationToken);
-        await RetryAsync(() => _storage.WriteAsync(PackInfo.PathOf(id), content, id, TrashPath($"{id}.damaged"), cancellationToken), cancellationToken);
+        await EnsureSpaceAsync(content.Length, mayUseReserve, cancellationToken);
+        await RetryAsync(() => _storage.WriteAsync(PackInfo.PathOf(content.Hash), content, TrashPath($"{content.Hash}.damaged"), cancellationToken), cancellationToken);
     }
 
     /// <summary>The session's blocks are at the target, or the session has failed.</summary>
@@ -516,7 +513,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
             (ChunkLocation Location, PackInfo Pack)? found = null;
             lock (_gate)
             {
-                chunk = FindPending(id)?.Chunk;
+                chunk = FindPending(id)?.Read(id);
                 if (chunk is null) found = _index.Find(id);
             }
             chunk ??= found is { Pack.Kind: ChunkKind.Metadata } ? _cache.TryGet(id) : null;
@@ -1029,6 +1026,11 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
         }
         await _closing.CancelAsync();
         try { await Task.WhenAll(writing); } catch { /* reported by WritePackAsync */ }
+        lock (_gate)
+        {
+            foreach (var pack in _open.Values) pack.Dispose();
+            _open.Clear();
+        }
         await _exclusive.WaitAsync();
         try { _index.SaveTouches(); } catch (Microsoft.Data.Sqlite.SqliteException) { }
         _index.Dispose();

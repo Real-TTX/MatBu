@@ -43,6 +43,10 @@ COPY --from=build /app/publish .
 
 ENV ASPNETCORE_URLS=http://+:9293 \
     MATBU_DATA_PATH=/data
+# SQLite and the compression take their memory from the C library. It would keep a store for every thread and give little of it back.
+ENV MALLOC_ARENA_MAX=2 \
+    MALLOC_TRIM_THRESHOLD_=131072 \
+    MALLOC_MMAP_THRESHOLD_=131072
 # 8007: the receiver for Proxmox VE, 445: the server for Time Machine; each is open only while there is an access for it.
 EXPOSE 9293 8007 445
 

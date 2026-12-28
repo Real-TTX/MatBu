@@ -105,10 +105,10 @@ public sealed partial class SmbClientService
     /// Writes "incoming/&lt;guid&gt;.partial", flushes, reads it back, compares it and gives it its name, by the rule of <see cref="IRepositoryStorage.WriteAsync"/>.
     /// Afterwards <paramref name="unfinished"/> names the partial files that may still be there, whether it succeeded or not; the caller removes them.
     /// </summary>
-    internal Task PublishAsync(string location, string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, List<string> unfinished,
+    internal Task PublishAsync(string location, string path, FileContent content, string replacedTo, List<string> unfinished,
         SmbFolderCache folders, (string Username, string Password)? credential, CancellationToken cancellationToken)
     {
-        var publication = new Publication(path, content, hash, replacedTo, unfinished, folders);
+        var publication = new Publication(path, content, replacedTo, unfinished, folders);
         return RunAsync(location, credential, share =>
         {
             publication.Run(share, cancellationToken);
@@ -146,16 +146,12 @@ public sealed partial class SmbClientService
     /// takes a new file), so a request of the lost connection that the server carries out late does no harm; and the complete file is read back on the same
     /// connection that then renames it.
     /// </summary>
-    private sealed class Publication(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, List<string> unfinished, SmbFolderCache folders)
+    private sealed class Publication(string path, FileContent content, string replacedTo, List<string> unfinished, SmbFolderCache folders)
     {
         private const int MaximumRenames = 4;
-        private readonly long _length = content.Sum(part => (long)part.Length);
         private readonly bool _isInRoot = !path.Contains('/');
         private string? _partial;
         private long _written;
-        // Where the piece "_part" starts: the content is read from the start to the end, so nothing has to be searched.
-        private int _part;
-        private long _partStart;
 
         /// <summary>The most that was ever confirmed: a file that has to be written again does not count as progress.</summary>
         public long Reached { get; private set; }
@@ -224,45 +220,23 @@ public sealed partial class SmbClientService
 
         private void Write(SmbShare share, SmbFile partial, CancellationToken cancellationToken)
         {
-            var buffer = new byte[Math.Min(share.WriteSlice, _length)];
-            while (_written < _length)
+            var buffer = new byte[Math.Min(share.WriteSlice, content.Length)];
+            while (_written < content.Length)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var count = (int)Math.Min(buffer.Length, _length - _written);
+                var count = (int)Math.Min(buffer.Length, content.Length - _written);
                 var slice = count == buffer.Length ? buffer : new byte[count];
-                CopyContent(_written, slice);
+                content.Read(_written, slice);
                 partial.Write(_written, slice);
                 _written += count;
                 Reached = Math.Max(Reached, _written);
             }
         }
 
-        private void CopyContent(long offset, Span<byte> target)
-        {
-            if (offset < _partStart) (_part, _partStart) = (0, 0);
-            while (target.Length > 0)
-            {
-                var part = content[_part].Span;
-                var from = offset - _partStart;
-                if (from >= part.Length)
-                {
-                    _partStart += part.Length;
-                    _part++;
-                    continue;
-                }
-                var count = Math.Min(target.Length, part.Length - (int)from);
-                part.Slice((int)from, count).CopyTo(target);
-                target = target[count..];
-                offset += count;
-            }
-        }
-
         private void Verify(SmbFile partial, CancellationToken cancellationToken)
         {
             if (HasContent(partial, cancellationToken)) return;
-            using var own = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            foreach (var part in content) own.AppendData(part.Span);
-            if (new ChunkId(own.GetHashAndReset()) != hash) throw new InvalidDataException($"Der Inhalt von '{path}' hat sich im Arbeitsspeicher dieses Computers verändert.");
+            content.EnsureUnchanged(path);
             throw StartAgain($"Die Datei '{path}' kam nicht so auf der Freigabe an, wie sie geschrieben wurde.");
         }
 
@@ -277,10 +251,10 @@ public sealed partial class SmbClientService
 
         private bool HasContent(SmbFile file, CancellationToken cancellationToken)
         {
-            if (file.Length != _length) return false;
+            if (file.Length != content.Length) return false;
             using var read = new RemoteHash();
-            read.Continue(file, _length, cancellationToken);
-            return read.Finish() == hash.ToString();
+            read.Continue(file, content.Length, cancellationToken);
+            return read.Finish() == content.Hash.ToString();
         }
     }
 

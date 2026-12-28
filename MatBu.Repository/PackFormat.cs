@@ -120,22 +120,62 @@ public static class PackFormat
 }
 
 /// <summary>
-/// A pack that is being filled, in memory: a write that fails half way (a NAS that restarts) is simply repeated from the start, and no unfinished
-/// file has to be continued. Not thread-safe; the engine guards it.
+/// The memory packs take while they are filled and written, those of all repositories in this process together. It follows what the container gets: with little of it one pack
+/// is written while the next one is being filled. The next pack gets the pieces of the last one, but only as long as packs are in work: afterwards others need the memory.
 /// </summary>
-internal sealed class PackBuilder
+internal sealed class PackMemory(long limit)
 {
-    private readonly List<ReadOnlyMemory<byte>> _parts = [];
+    public static PackMemory Shared { get; } = new(LimitFor(MemoryShare.Available));
+    private const int PieceLength = FileContent.PieceLength;
+    private readonly Lock _gate = new();
+    private readonly Stack<byte[]> _free = [];
+    private long _used;
+
+    /// <summary>Half of what the runtime takes at most, less what a request needs beside it. Four packs are enough for any target.</summary>
+    public static long LimitFor(long available) => Math.Clamp(available / 2 - 2 * MemoryShare.Least, MemoryShare.Least, 4L * PackFormat.TargetLength);
+
+    public long Used { get { lock (_gate) return _used; } }
+    public bool HasRoomFor(long bytes) => Used + bytes <= limit;
+
+    public byte[] Take()
+    {
+        lock (_gate)
+        {
+            var piece = _free.TryPop(out var free) ? free : GC.AllocateUninitializedArray<byte>(PieceLength);
+            _used += PieceLength;
+            return piece;
+        }
+    }
+
+    public void Give(List<byte[]> pieces)
+    {
+        lock (_gate)
+        {
+            _used -= pieces.Count * (long)PieceLength;
+            foreach (var piece in pieces) _free.Push(piece);
+            if (_used == 0) _free.Clear();
+        }
+    }
+}
+
+/// <summary>
+/// A pack that is being filled, in memory: a write that fails half way (a NAS that restarts) is simply repeated from the start, and no unfinished
+/// file has to be continued. It lies in pieces that are used again for the next pack. Not thread-safe; the engine guards it.
+/// </summary>
+internal sealed class PackBuilder : IDisposable
+{
+    private const int PieceLength = FileContent.PieceLength;
+    private readonly PackMemory _memory;
+    private readonly List<byte[]> _pieces = [];
     private readonly List<PackEntry> _entries = [];
     private readonly Dictionary<ChunkId, int> _positions = [];
-    private readonly List<StoredChunk> _chunks = [];
 
-    public PackBuilder(ChunkKind kind)
+    public PackBuilder(ChunkKind kind, PackMemory memory)
     {
+        _memory = memory;
         Kind = kind;
-        var header = PackFormat.CreateHeader(kind);
-        _parts.Add(header);
-        Length = header.Length;
+        MakeRoom(PackFormat.HeaderLength);
+        Append(PackFormat.CreateHeader(kind));
     }
 
     public ChunkKind Kind { get; }
@@ -146,32 +186,69 @@ internal sealed class PackBuilder
     /// <summary>The sessions whose blocks are in this pack: if it cannot be written, they are the ones that lost something.</summary>
     public HashSet<object> Contributors { get; } = [];
 
-    /// <summary>The block's data must not change after this call; it is not copied.</summary>
+    /// <summary>Takes a copy of the block.</summary>
     public void Add(StoredChunk chunk)
     {
-        var header = new byte[PackFormat.RecordHeaderLength];
-        PackFormat.WriteRecordHeader(header, chunk);
+        // Whatever may fail for lack of memory comes first: half a block would make the whole pack useless.
+        MakeRoom(PackFormat.RecordHeaderLength + chunk.Data.Length);
         _positions.Add(chunk.Id, _entries.Count);
         _entries.Add(new PackEntry(chunk.Id, Length, chunk.RawLength, chunk.Data.Length, chunk.Encoding));
-        _chunks.Add(chunk);
-        _parts.Add(header);
-        _parts.Add(chunk.Data);
-        Length += header.Length + chunk.Data.Length;
+        Span<byte> header = stackalloc byte[PackFormat.RecordHeaderLength];
+        PackFormat.WriteRecordHeader(header, chunk);
+        Append(header);
+        Append(chunk.Data.Span);
     }
 
-    public StoredChunk? Find(ChunkId id) => _positions.TryGetValue(id, out var index) ? _chunks[index] : null;
+    public bool Contains(ChunkId id) => _positions.ContainsKey(id);
 
-    /// <summary>The complete file in pieces, and its name: the SHA-256 of all of it.</summary>
-    public (IReadOnlyList<ReadOnlyMemory<byte>> Content, ChunkId Id, long Length) Finish()
+    /// <summary>A copy of a block in it.</summary>
+    public StoredChunk Read(ChunkId id)
     {
-        var content = new List<ReadOnlyMemory<byte>>(_parts) { PackFormat.CreateTable(_entries, Length) };
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        long length = 0;
-        foreach (var part in content)
+        var entry = _entries[_positions[id]];
+        var data = new byte[entry.StoredLength];
+        var offset = entry.Offset + PackFormat.RecordHeaderLength;
+        for (var done = 0; done < data.Length;)
         {
-            hash.AppendData(part.Span);
-            length += part.Length;
+            var (piece, from) = Math.DivRem(offset + done, PieceLength);
+            var count = Math.Min(data.Length - done, PieceLength - (int)from);
+            _pieces[(int)piece].AsSpan((int)from, count).CopyTo(data.AsSpan(done));
+            done += count;
         }
-        return (content, new ChunkId(hash.GetHashAndReset()), length);
+        return new StoredChunk(id, Kind, entry.Encoding, entry.RawLength, data);
+    }
+
+    /// <summary>The complete file, whose hash is its name. Only until this pack is disposed.</summary>
+    public FileContent Finish()
+    {
+        var parts = new List<ReadOnlyMemory<byte>>();
+        for (var index = 0; index * (long)PieceLength < Length; index++) parts.Add(_pieces[index].AsMemory(0, (int)Math.Min(PieceLength, Length - index * (long)PieceLength)));
+        parts.Add(PackFormat.CreateTable(_entries, Length));
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var part in parts) hash.AppendData(part.Span);
+        return new MemoryContent(parts, new ChunkId(hash.GetHashAndReset()));
+    }
+
+    private void MakeRoom(int length)
+    {
+        while (_pieces.Count * (long)PieceLength < Length + length) _pieces.Add(_memory.Take());
+    }
+
+    private void Append(ReadOnlySpan<byte> data)
+    {
+        while (data.Length > 0)
+        {
+            var (piece, from) = Math.DivRem(Length, PieceLength);
+            var target = _pieces[(int)piece].AsSpan((int)from, Math.Min(data.Length, PieceLength - (int)from));
+            data[..target.Length].CopyTo(target);
+            data = data[target.Length..];
+            Length += target.Length;
+        }
+    }
+
+    /// <summary>Gives the memory back.</summary>
+    public void Dispose()
+    {
+        _memory.Give(_pieces);
+        _pieces.Clear();
     }
 }

@@ -74,7 +74,7 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
         return await inner.ReadThroughAsync(path, reader, cancellationToken);
     }
 
-    public async Task WriteAsync(string path, IReadOnlyList<ReadOnlyMemory<byte>> content, ChunkId hash, string replacedTo, CancellationToken cancellationToken)
+    public async Task WriteAsync(string path, FileContent content, string replacedTo, CancellationToken cancellationToken)
     {
         if (BeforeWrite is not null) await BeforeWrite(path);
         try { Change(); }
@@ -83,10 +83,12 @@ internal sealed class FaultyStorage(IRepositoryStorage inner) : IRepositoryStora
             // What a crash leaves behind: an unfinished file.
             var folder = Path.Combine(inner.Location, "incoming");
             Directory.CreateDirectory(folder);
-            await File.WriteAllBytesAsync(Path.Combine(folder, Guid.NewGuid().ToString("N") + ".partial"), content[0].ToArray(), cancellationToken);
+            var part = new byte[Math.Min(16, content.Length)];
+            content.Read(0, part);
+            await File.WriteAllBytesAsync(Path.Combine(folder, Guid.NewGuid().ToString("N") + ".partial"), part, cancellationToken);
             throw;
         }
-        await inner.WriteAsync(path, content, hash, replacedTo, cancellationToken);
+        await inner.WriteAsync(path, content, replacedTo, cancellationToken);
         AfterWrite?.Invoke(path);
     }
 

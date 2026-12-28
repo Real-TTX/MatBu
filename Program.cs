@@ -1,3 +1,4 @@
+using System.Runtime;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBu.Api;
@@ -16,6 +17,8 @@ using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
+
+GCSettings.LatencyMode = MemoryShare.CollectionFor(MemoryShare.Available);
 
 // "repository …": reads a repository without starting MatBu (docs/REPOSITORY-FORMAT.md).
 if (args is [RepositoryCommandLine.Command, .. var command])

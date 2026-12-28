@@ -67,7 +67,7 @@ public sealed class RemoteRepositorySession(IRepositoryTransport transport, Sess
     {
         if (ids.Count == 0) return [];
         var count = Math.Min(RepositoryWire.MaximumRead, ids.Count);
-        var chunks = RepositoryWire.DecodeRecords(await transport.InvokeAsync(RepositoryWire.Read, RepositoryWire.EncodeIds(ids, 0, count), cancellationToken), copy: false);
+        var chunks = RepositoryWire.DecodeRecords(await transport.InvokeAsync(RepositoryWire.Read, RepositoryWire.EncodeIds(ids, 0, count), cancellationToken));
         if (chunks.Count == 0 || chunks.Count > count) throw new RepositoryException("Das Repository hat nicht die verlangten Blöcke geliefert.");
         for (var index = 0; index < chunks.Count; index++)
             if (chunks[index].Id != ids[index]) throw new RepositoryException("Das Repository hat einen anderen Block geliefert als verlangt.");
