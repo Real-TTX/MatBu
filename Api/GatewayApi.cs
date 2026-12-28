@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MatBu.Data;
 using MatBu.Models;
 using MatBu.Services;
@@ -103,10 +104,23 @@ public static class GatewayApi
                 .IsOwnTransfer(request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "", request.RouteValues["transferId"] as string ?? "");
             return isOwn ? await next(context) : Results.NotFound();
         });
+        // The data themselves share the line of the site with everything else; questions about them do not wait.
+        var ofData = ofTransfer.MapGroup("").AddEndpointFilter((context, next) =>
+        {
+            var http = context.HttpContext;
+            var services = http.RequestServices;
+            if (services.GetRequiredService<SecondaryCommandService>().FindInstance(http.Request.Headers["X-MatBu-Instance-Token"].FirstOrDefault() ?? "") is { } instance)
+            {
+                var limits = services.GetRequiredService<LineLimits>();
+                if (HttpMethods.IsGet(http.Request.Method)) http.Response.Body = limits.Send(instance.Id, http.Response.Body);
+                else http.Request.Body = limits.ReceiveBlock(instance.Id, http.Request.Body, http.Request.ContentLength, isCatalogue: HttpMethods.IsPost(http.Request.Method));
+            }
+            return next(context);
+        });
         ofTransfer.MapGet("/source-status", async (string transferId, string? sha256, GatewayTransferService transfers, CancellationToken cancellationToken) => Results.Ok(new { offset = await transfers.GetSourceOffsetAsync(transferId, sha256 ?? "", cancellationToken) }));
         ofTransfer.MapGet("/stream-status", (string transferId, GatewayTransferService transfers) =>
             Results.Ok(transfers.GetIncomingSourceStatus(transferId)));
-        ofTransfer.MapGet("/stream", (string transferId, long offset, long? maxBytes, GatewayTransferService transfers, HttpContext context) =>
+        ofData.MapGet("/stream", (string transferId, long offset, long? maxBytes, GatewayTransferService transfers, HttpContext context) =>
         {
             var status = transfers.GetIncomingSourceStatus(transferId);
             if (offset < 0 || offset > status.AvailableBytes)
@@ -119,7 +133,7 @@ public static class GatewayApi
             context.Response.ContentLength = length;
             return Results.Stream(transfers.OpenIncomingSourceRange(transferId, offset, length), "application/octet-stream");
         });
-        ofTransfer.MapPut("/source", async (string transferId, HttpContext context, PersistentStore store, GatewayTransferService transfers, CancellationToken cancellationToken) =>
+        ofData.MapPut("/source", async (string transferId, HttpContext context, PersistentStore store, GatewayTransferService transfers, CancellationToken cancellationToken) =>
         {
             if (!long.TryParse(context.Request.Headers["X-MatBu-Transfer-Offset"], out var offset) || !long.TryParse(context.Request.Headers["X-MatBu-Transfer-Job-Id"], out var jobId) || !long.TryParse(context.Request.Headers["X-MatBu-Transfer-Total"], out var total)) return Results.BadRequest(new { message = "Transfer-Metadaten fehlen." });
             // The run decides which file at the target is written.
@@ -135,14 +149,19 @@ public static class GatewayApi
             try { return Results.Ok(await transfers.CheckResumeAsync(transferId, request, cancellationToken)); }
             catch (IOException ex) { return Results.Ok(new GatewayUploadResult(false, request.Offset, false, ex.Message)); }
         });
-        ofTransfer.MapPost("/incremental-manifest", async (
+        ofData.MapPost("/incremental-manifest", async (
             string transferId,
-            IncrementalBackupManifest manifest,
+            HttpContext context,
             PersistentStore store,
             IncrementalSourceService incrementalSources,
             ReverseIncrementalRepositoryService repository,
             CancellationToken cancellationToken) =>
         {
+            // Read here and not as a parameter, which would be before the limit of the line is there.
+            IncrementalBackupManifest? manifest;
+            try { manifest = await JsonSerializer.DeserializeAsync<IncrementalBackupManifest>(context.Request.Body, IncrementalManifestJson.Options, cancellationToken); }
+            catch (JsonException) { manifest = null; }
+            if (manifest is null) return Results.BadRequest(new { message = "Das Incremental-Manifest ist unverständlich." });
             if (!string.Equals(transferId, manifest.TransferId, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest(new { message = "Transfer-ID des Incremental-Manifests stimmt nicht überein." });
             var job = store.FindJobByTransferId(transferId);
@@ -177,7 +196,7 @@ public static class GatewayApi
                 manifest.ReusedBytes,
                 $"Manifest angenommen; {missing.Count:N0} geänderte Chunks fehlen."));
         }).WithMetadata(CatalogueLimit);
-        ofTransfer.MapGet("/incremental-manifest", async (
+        ofData.MapGet("/incremental-manifest", async (
             string transferId,
             IncrementalSourceService incrementalSources,
             CancellationToken cancellationToken) =>
@@ -186,7 +205,7 @@ public static class GatewayApi
             if (!File.Exists(path)) return Results.NotFound();
             return Results.Ok(await IncrementalManifestJson.ReadAsync(path, cancellationToken));
         });
-        ofTransfer.MapPut("/incremental-chunks/{hash}", async (
+        ofData.MapPut("/incremental-chunks/{hash}", async (
             string transferId,
             string hash,
             HttpContext context,
@@ -196,7 +215,7 @@ public static class GatewayApi
             var length = await incrementalSources.ReceiveChunkAsync(transferId, hash, context.Request.Body, cancellationToken);
             return Results.Ok(new { hash, length });
         }).WithMetadata(BlockLimit);
-        ofTransfer.MapGet("/incremental-chunks/{hash}", (
+        ofData.MapGet("/incremental-chunks/{hash}", (
             string transferId,
             string hash,
             IncrementalSourceService incrementalSources) =>
@@ -206,7 +225,7 @@ public static class GatewayApi
                 ? Results.Stream(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read), "application/octet-stream", enableRangeProcessing: true)
                 : Results.NotFound();
         });
-        ofTransfer.MapGet("/target", (string transferId, long taskId, long offset, GatewayTransferService transfers, HttpContext context) =>
+        ofData.MapGet("/target", (string transferId, long taskId, long offset, GatewayTransferService transfers, HttpContext context) =>
         {
             var archivePath = transfers.ResolveOutgoingTargetArchive(transferId, taskId);
             if (!File.Exists(archivePath)) return Results.NotFound();

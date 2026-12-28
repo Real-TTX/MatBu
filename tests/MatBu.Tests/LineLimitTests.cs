@@ -1,0 +1,458 @@
+using MatBu.Data;
+using MatBu.Logic;
+using MatBu.Models;
+using MatBu.Services;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MatBu.Tests;
+
+/// <summary>The limit of the line of a site with a clock that only the test moves: how much passes, who is next, and when the limit holds.</summary>
+public sealed class LineLimitTests : IDisposable
+{
+    private const int Piece = LineBucket.Piece;
+    private static readonly TimeSpan Forever = Timeout.InfiniteTimeSpan;
+
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "matbu-line-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly SteppedClock _clock = new();
+    private long _rate = 1_000_000;
+
+    private LineBucket Bucket() => new(() => _rate, _clock);
+
+    public void Dispose()
+    {
+        AppTime.Use(() => TimeZoneInfo.Local);
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
+    }
+
+    // ---- The bucket ----------------------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(1, 64 * 1024), InlineData(8, 250_000), InlineData(10_000, 312_500_000)]
+    public async Task What_passes_is_the_limit_and_at_the_beginning_a_quarter_of_a_second_of_it(int megabits, int burst)
+    {
+        _rate = megabits * 125_000L;
+        var bucket = Bucket();
+        // Large pieces for a fast line, so that a few hundred of them are enough.
+        var piece = Math.Max(Piece, (int)(_rate / 110));
+        var pieces = Queue(bucket, 400, piece);
+        await PassedAsync(pieces, burst, piece);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await PassedAsync(pieces, burst + _rate, piece);
+        _clock.Advance(TimeSpan.FromSeconds(1.5));
+        await PassedAsync(pieces, burst + (long)(2.5 * _rate), piece);
+    }
+
+    [Fact]
+    public async Task A_line_that_was_quiet_for_long_has_saved_no_more_than_the_quarter_of_a_second()
+    {
+        var bucket = Bucket();
+        await PassedAsync(Queue(bucket, 10, Piece), 10 * Piece, Piece);
+        _clock.Advance(TimeSpan.FromHours(3));
+        await PassedAsync(Queue(bucket, 100, Piece), 250_000, Piece);
+    }
+
+    [Fact]
+    public async Task Everyone_who_waits_gets_its_turn_and_who_is_in_a_hurry_goes_first()
+    {
+        var bucket = Bucket();
+        await bucket.TakeAsync(250_000 + Piece / 2, Forever);
+        var (first, second) = (bucket.TakeAsync(Piece, Forever).AsTask(), bucket.TakeAsync(Piece, Forever).AsTask());
+        var urgent = bucket.TakeAsync(Piece, Forever, isUrgent: true).AsTask();
+        var alsoUrgent = bucket.TakeAsync(Piece, Forever, isUrgent: true).AsTask();
+        foreach (var next in new[] { urgent, alsoUrgent, first, second })
+        {
+            Assert.False(next.IsCompleted);
+            _clock.Advance(TimeSpan.FromSeconds((double)Piece / _rate));
+            await DoneAsync(next);
+        }
+    }
+
+    [Fact]
+    public async Task A_change_of_the_limit_counts_for_those_who_wait_already()
+    {
+        _rate = 125_000;
+        var bucket = Bucket();
+        // Sixteen seconds of this line are taken.
+        await bucket.TakeAsync(2_000_000, Forever);
+        var waiting = Queue(bucket, 20, Piece);
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        await PassedAsync(waiting, 0, Piece);
+        _rate = 12_500_000;
+        _clock.Advance(TimeSpan.FromSeconds(1.2));
+        Assert.All(waiting, task => Assert.True(task.Wait(5000)));
+
+        _rate = 125_000;
+        await bucket.TakeAsync(50_000_000, Forever);
+        waiting = Queue(bucket, 20, Piece);
+        _clock.Advance(TimeSpan.FromSeconds(3));
+        await PassedAsync(waiting, 0, Piece);
+        // Taken away, for example because the window ends.
+        _rate = 0;
+        _clock.Advance(TimeSpan.FromSeconds(1.2));
+        Assert.All(waiting, task => Assert.True(task.Wait(5000)));
+
+        // And set again: from now on, not for what passed meanwhile.
+        _rate = 1_000_000;
+        await PassedAsync(Queue(bucket, 100, Piece), 250_000, Piece);
+    }
+
+    [Fact]
+    public async Task Who_cannot_wait_longer_is_told_and_what_passes_anyway_counts_but_not_for_ever()
+    {
+        var bucket = Bucket();
+        await bucket.TakeAsync(5_250_000, Forever);
+        Assert.False(await bucket.TakeAsync(Piece, TimeSpan.Zero));
+        var waiting = bucket.TakeAsync(Piece, TimeSpan.FromSeconds(2)).AsTask();
+        _clock.Advance(TimeSpan.FromSeconds(1.9));
+        Assert.False(waiting.IsCompleted);
+        _clock.Advance(TimeSpan.FromSeconds(0.2));
+        Assert.False(await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        bucket.Charge(1_000_000);
+        var after = bucket.TakeAsync(Piece, Forever).AsTask();
+        _clock.Advance(TimeSpan.FromSeconds(3.8));
+        Assert.False(after.IsCompleted);
+        _clock.Advance(TimeSpan.FromSeconds(0.2));
+        await DoneAsync(after);
+
+        // Whatever came through, nobody waits longer than ten seconds for it.
+        bucket.Charge(1_000_000_000);
+        after = bucket.TakeAsync(Piece, Forever).AsTask();
+        _clock.Advance(TimeSpan.FromSeconds(10.1));
+        await DoneAsync(after);
+    }
+
+    [Fact]
+    public async Task Who_gives_up_waiting_takes_nothing_from_the_others()
+    {
+        var bucket = Bucket();
+        await bucket.TakeAsync(1_250_000, Forever);
+        using var stop = new CancellationTokenSource();
+        var given = Enumerable.Range(0, 50).Select(_ => bucket.TakeAsync(Piece, Forever, cancellationToken: stop.Token).AsTask()).ToList();
+        var next = bucket.TakeAsync(Piece, Forever).AsTask();
+        await stop.CancelAsync();
+        foreach (var task in given) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+        _clock.Advance(TimeSpan.FromSeconds(1.01));
+        await DoneAsync(next);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bucket.TakeAsync(Piece, Forever, cancellationToken: stop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    // ---- The stream ----------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Without_a_limit_nothing_waits_nothing_is_cut_and_the_limit_allocates_nothing()
+    {
+        _rate = 0;
+        var bucket = Bucket();
+        var inner = new CountingStream(new byte[1024 * 1024]);
+        var stream = new LimitedStream(inner, bucket, TimeSpan.FromSeconds(10));
+        var buffer = new byte[1024 * 1024];
+        await stream.WriteAsync(buffer);
+        Assert.Equal(buffer.Length, await stream.ReadAsync(buffer));
+        Assert.Equal((1, 1), (inner.Reads, inner.Writes));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var passed = 0;
+        for (var i = 0; i < 100_000; i++)
+            if (bucket.TakeAsync(buffer.Length, Forever).IsCompletedSuccessfully) passed++;
+        Assert.Equal((100_000, 0), (passed, GC.GetAllocatedBytesForCurrentThread() - before));
+    }
+
+    [Fact]
+    public async Task A_limit_that_is_set_while_a_body_is_on_its_way_counts_for_the_rest_of_it()
+    {
+        _rate = 0;
+        var inner = new CountingStream(new byte[4_000_000]);
+        var stream = new LimitedStream(inner, Bucket(), TimeSpan.FromSeconds(10));
+        await stream.ReadExactlyAsync(new byte[1_000_000]);
+        _rate = 1_000_000;
+        var started = _clock.GetUtcNow();
+        await _clock.AdvanceUntilAsync(stream.CopyToAsync(Stream.Null));
+        Assert.InRange((_clock.GetUtcNow() - started).TotalSeconds, 2.5, 3.2);
+    }
+
+    [Fact]
+    public async Task A_site_that_gives_blocks_up_again_and_again_because_of_the_limit_gets_them_through_in_the_time_it_has()
+    {
+        var store = Store();
+        store.UpdateInstance(2, site => site.LimitFromSiteMbit = 1);
+        var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
+        const int length = 16 * 1024 * 1024;
+
+        async Task<double> SendAsync(TimeSpan? givenUpAfter = null)
+        {
+            using var line = new CancellationTokenSource();
+            var started = _clock.GetUtcNow();
+            var reading = limits.ReceiveBlock(2, new CountingStream(new byte[length]), length).CopyToAsync(Stream.Null, line.Token);
+            await _clock.AdvanceUntilAsync(reading, () => _clock.GetUtcNow() - started > (givenUpAfter ?? TimeSpan.FromHours(1)));
+            await line.CancelAsync();
+            if (givenUpAfter is null) await reading;
+            else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
+            return (_clock.GetUtcNow() - started).TotalSeconds;
+        }
+
+        // A line that breaks now and then is no reason, and neither is somebody who cancels.
+        await SendAsync(TimeSpan.FromSeconds(60));
+        Assert.InRange(await SendAsync(), 125, 145);
+        await SendAsync(TimeSpan.FromSeconds(60));
+        await SendAsync(TimeSpan.FromSeconds(5));
+        Assert.InRange(await SendAsync(), 125, 145);
+        // Twice in a row it is.
+        await SendAsync(TimeSpan.FromSeconds(60));
+        await SendAsync(TimeSpan.FromSeconds(60));
+        Assert.InRange(await SendAsync(), 38, 45);
+        Assert.InRange(await SendAsync(), 38, 45);
+        _clock.Advance(TimeSpan.FromHours(1));
+        Assert.InRange(await SendAsync(), 125, 145);
+    }
+
+    [Fact]
+    public async Task A_body_is_held_no_longer_than_it_may_be_and_the_rest_is_paid_afterwards()
+    {
+        _rate = 125_000;
+        var bucket = Bucket();
+        // 16 MiB are more than two minutes of this line; the sender would have given up long before.
+        var input = new LimitedStream(new CountingStream(new byte[16 * 1024 * 1024]), bucket, TimeSpan.FromSeconds(11)) { AtMost = TimeSpan.FromSeconds(20), SettlesLater = true };
+        var reading = input.CopyToAsync(Stream.Null);
+        var received = _clock.GetUtcNow();
+        await _clock.AdvanceUntilAsync(reading);
+        Assert.InRange((_clock.GetUtcNow() - received).TotalSeconds, 19, 21);
+        var settling = input.SettleAsync(default);
+        await _clock.AdvanceUntilAsync(settling);
+        Assert.InRange((_clock.GetUtcNow() - received).TotalSeconds, 130, 140);
+    }
+
+    [Fact]
+    public async Task The_end_of_a_block_that_cannot_settle_later_comes_through_before_its_sender_gives_up()
+    {
+        _rate = 125_000;
+        var bucket = Bucket();
+        var ended = new List<bool>();
+        const int length = 16 * 1024 * 1024, unseen = 4 * 1024 * 1024;
+        var inner = new CountingStream(new byte[length]);
+        var input = new LimitedStream(inner, bucket, TimeSpan.FromSeconds(10)) { BodyLength = length, Unseen = unseen, AtTheEnd = TimeSpan.FromSeconds(40), GoesFirstAfter = TimeSpan.FromSeconds(10), Ended = (isThrough, _) => ended.Add(isThrough) };
+        var started = _clock.GetUtcNow();
+        var reading = input.CopyToAsync(Stream.Null);
+        await _clock.AdvanceUntilAsync(reading, () => inner.Position >= length - unseen);
+        Assert.InRange((_clock.GetUtcNow() - started).TotalSeconds, 95, 105);
+        await _clock.AdvanceUntilAsync(reading);
+        Assert.InRange((_clock.GetUtcNow() - started).TotalSeconds, 130, 145);
+        Assert.Equal([true], ended);
+    }
+
+    // ---- When it holds -------------------------------------------------------------------------------------------------------------
+
+    /// <summary>The 28th of December 2026 is a Monday.</summary>
+    [Theory]
+    [InlineData("", "", true, "2026-12-27 03:00", true)]
+    [InlineData("", "", false, "2026-12-27 03:00", false)]
+    [InlineData("", "", false, "2026-12-28 00:00", true)]
+    [InlineData("07:00", "18:30", false, "2026-12-28 06:59", false)]
+    [InlineData("07:00", "18:30", false, "2026-12-28 07:00", true)]
+    [InlineData("07:00", "18:30", false, "2026-12-28 18:29", true)]
+    [InlineData("07:00", "18:30", false, "2026-12-28 18:30", false)]
+    [InlineData("07:00", "18:30", false, "2026-12-26 12:00", false)]
+    [InlineData("07:00", "18:30", true, "2026-12-26 12:00", true)]
+    // Over midnight: the night belongs to the day on which it begins.
+    [InlineData("22:00", "06:00", true, "2026-12-29 23:00", true)]
+    [InlineData("22:00", "06:00", true, "2026-12-30 05:59", true)]
+    [InlineData("22:00", "06:00", true, "2026-12-30 06:00", false)]
+    [InlineData("22:00", "06:00", true, "2026-12-30 21:59", false)]
+    [InlineData("22:00", "06:00", false, "2026-12-26 03:00", true)]
+    [InlineData("22:00", "06:00", false, "2026-12-26 23:00", false)]
+    [InlineData("22:00", "06:00", false, "2026-12-28 03:00", false)]
+    [InlineData("22:00", "06:00", false, "2026-12-28 22:00", true)]
+    public void The_limit_holds_only_in_its_window(string from, string until, bool onWeekends, string now, bool holds)
+    {
+        var site = new MatBuInstance { Role = InstanceRole.Secondary, LimitFromSiteMbit = 20, LimitFrom = from, LimitUntil = until, LimitOnWeekends = onWeekends };
+        var time = DateTimeOffset.Parse(now + " +01:00", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(holds ? 20 : null, LineLimitRules.At(site, LineDirection.FromSite, time));
+        Assert.Null(LineLimitRules.At(site, LineDirection.ToSite, time));
+    }
+
+    [Fact]
+    public async Task What_is_saved_takes_effect_within_seconds_for_each_site_and_direction_and_in_the_zone_of_the_schedules()
+    {
+        var store = Store();
+        // Two hours ahead of the clock of this test, which stands at 1 o'clock.
+        AppTime.Use(() => TimeZoneInfo.CreateCustomTimeZone("test", TimeSpan.FromHours(2), "test", "test"));
+        var limits = new LineLimits(store, NullLogger<LineLimits>.Instance, _clock);
+        var (from, to, other) = (limits.Line(2, LineDirection.FromSite), limits.Line(2, LineDirection.ToSite), limits.Line(3, LineDirection.FromSite));
+        Assert.Equal((false, false, false), (from.IsLimited, to.IsLimited, other.IsLimited));
+
+        store.UpdateInstance(2, site => site.LimitFromSiteMbit = 8);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal((true, false, false), (from.IsLimited, to.IsLimited, other.IsLimited));
+        await PassedAsync(Queue(from, 100, Piece), 250_000, Piece);
+        // A computer has no line of its own, and the Primary neither.
+        Assert.False(limits.Line(-2, LineDirection.FromSite).IsLimited);
+
+        // It is 3 o'clock where the schedules are.
+        store.UpdateInstance(2, site => (site.LimitFrom, site.LimitUntil, site.LimitToSiteMbit) = ("02:00", "03:30", 1));
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal((true, true, false), (from.IsLimited, to.IsLimited, other.IsLimited));
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        Assert.Equal((false, false, false), (from.IsLimited, to.IsLimited, other.IsLimited));
+    }
+
+    // ---- What is saved -------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Only_limits_and_times_that_make_sense_are_saved()
+    {
+        var store = Store();
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var biz = new Biz(store, store.Read().Users.Single(user => user.Role == UserRole.Admin), services);
+        MatBuInstance Site() => store.Read().Instances.Single(item => item.Id == 2);
+        void Save(LineLimitInput? limit) => InstanceLogic.Save(biz, 2, "Standort B", "https://backup.example.de", true, limit);
+        string? Refused(LineLimitInput limit) => Assert.Throws<BizException>(() => Save(limit)).Field;
+
+        Save(new LineLimitInput(1, 10_000, "22:00", " 06:00 ", false));
+        Assert.Equal((1, 10_000, "22:00", "06:00", false), (Site().LimitFromSiteMbit, Site().LimitToSiteMbit, Site().LimitFrom, Site().LimitUntil, Site().LimitOnWeekends));
+
+        Assert.Equal("Input.LimitFromSiteMbit", Refused(new LineLimitInput(0, null, null, null, true)));
+        Assert.Equal("Input.LimitToSiteMbit", Refused(new LineLimitInput(null, 10_001, null, null, true)));
+        Assert.Equal("Input.LimitFrom", Refused(new LineLimitInput(5, null, "25:00", "06:00", true)));
+        Assert.Equal("Input.LimitUntil", Refused(new LineLimitInput(5, null, "22:00", "6 Uhr", true)));
+        Assert.Equal("Input.LimitFrom", Refused(new LineLimitInput(5, null, null, "06:00", true)));
+        Assert.Equal("Input.LimitUntil", Refused(new LineLimitInput(5, null, "22:00", null, true)));
+        Assert.Equal("Input.LimitUntil", Refused(new LineLimitInput(5, null, "22:00", "22:00", true)));
+        // Refused is refused as a whole, and who says nothing about the limit leaves it as it is.
+        Save(null);
+        Assert.Equal((1, 10_000, "22:00", "06:00", false), (Site().LimitFromSiteMbit, Site().LimitToSiteMbit, Site().LimitFrom, Site().LimitUntil, Site().LimitOnWeekends));
+
+        Save(new LineLimitInput(null, null, null, null, true));
+        Assert.Equal((null, null, "", "", true), (Site().LimitFromSiteMbit, Site().LimitToSiteMbit, Site().LimitFrom, Site().LimitUntil, Site().LimitOnWeekends));
+        // The Primary has no line to itself.
+        InstanceLogic.Save(biz, InstanceLogic.PrimaryId, "Zentrale", null, true, new LineLimitInput(5, 5, null, null, true));
+        Assert.Null(store.Read().Instances.Single(item => item.Id == InstanceLogic.PrimaryId).LimitFromSiteMbit);
+    }
+
+    // ---- Helpers -------------------------------------------------------------------------------------------------------------------
+
+    private PersistentStore Store()
+    {
+        Directory.CreateDirectory(_directory);
+        Environment.SetEnvironmentVariable("MATBU_DATA_PATH", null);
+        var store = new PersistentStore(new TestHostEnvironment(_directory));
+        store.Update(data =>
+        {
+            foreach (var id in new[] { 2, 3 }) data.Instances.Add(new MatBuInstance { Id = id, Name = $"Standort {id}", Role = InstanceRole.Secondary, Enabled = true });
+        });
+        return store;
+    }
+
+    private static List<Task<bool>> Queue(LineBucket bucket, int count, int bytes) => [.. Enumerable.Range(0, count).Select(_ => bucket.TakeAsync(bytes, Forever).AsTask())];
+
+    /// <summary>So many bytes have passed, and not one piece more.</summary>
+    private static async Task PassedAsync(IReadOnlyList<Task<bool>> pieces, long bytes, int piece)
+    {
+        var expected = (int)Math.Ceiling((double)bytes / piece);
+        for (var waited = 0; waited < 500 && pieces.Count(task => task.IsCompleted) < expected; waited++) await Task.Delay(10);
+        await Task.Delay(20);
+        Assert.Equal(expected, pieces.Count(task => task.IsCompleted));
+    }
+
+    private static async Task DoneAsync(Task<bool> task) => Assert.True(await task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+    /// <summary>A clock with timers that stands still until the test moves it. Every timer rings at its time.</summary>
+    private sealed class SteppedClock : TimeProvider
+    {
+        private static readonly DateTimeOffset Start = new(2026, 12, 22, 1, 0, 0, TimeSpan.Zero);
+        private readonly Lock _gate = new();
+        private readonly List<Timer> _timers = [];
+        private long _now;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _now);
+        public override DateTimeOffset GetUtcNow() => Start.AddTicks(GetTimestamp());
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new Timer(this, () => callback(state));
+            timer.Change(dueTime, period);
+            lock (_gate) _timers.Add(timer);
+            return timer;
+        }
+
+        public void Advance(TimeSpan time)
+        {
+            var end = GetTimestamp() + time.Ticks;
+            while (true)
+            {
+                Timer? next;
+                lock (_gate) next = _timers.Where(timer => timer.Due <= end).MinBy(timer => timer.Due);
+                if (next is null) break;
+                Interlocked.Exchange(ref _now, Math.Max(next.Due!.Value, GetTimestamp()));
+                next.Due = null;
+                next.Ring();
+            }
+            Interlocked.Exchange(ref _now, end);
+        }
+
+        /// <summary>Goes on only while the task waits for this clock, so that its own work takes no time.</summary>
+        public async Task AdvanceUntilAsync(Task task, Func<bool>? isEnough = null)
+        {
+            var end = Environment.TickCount64 + 20_000;
+            while (!task.IsCompleted && isEnough?.Invoke() != true && Environment.TickCount64 < end)
+            {
+                bool isWaiting;
+                lock (_gate) isWaiting = _timers.Any(timer => timer.Due is not null);
+                if (isWaiting) Advance(TimeSpan.FromMilliseconds(50));
+                else await Task.Yield();
+            }
+            if (isEnough is null) await task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        private sealed class Timer(SteppedClock clock, Action ring) : ITimer
+        {
+            public long? Due { get; set; }
+            public void Ring() => ring();
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.GetTimestamp() + dueTime.Ticks;
+                return true;
+            }
+
+            public void Dispose() => Due = null;
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private sealed class CountingStream(byte[] content) : MemoryStream(content)
+    {
+        public int Reads { get; private set; }
+        public int Writes { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Writes++;
+            Position = 0;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class TestHostEnvironment(string contentRootPath) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Test";
+        public string ApplicationName { get; set; } = "MatBu.Tests";
+        public string ContentRootPath { get; set; } = contentRootPath;
+        public IFileProvider ContentRootFileProvider { get; set; } = new PhysicalFileProvider(contentRootPath);
+    }
+}

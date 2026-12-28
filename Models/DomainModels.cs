@@ -74,6 +74,13 @@ public sealed class MatBuInstance : AuditedEntity
     public string Capabilities { get; set; } = "";
     /// <summary>The port of its Time Machine server. A NAS needs 445 for itself.</summary>
     public int TimeMachinePort { get; set; } = 445;
+    /// <summary>How much of its line the backups may use in each direction (Mbit/s); null = no limit. When that holds is in <c>LineLimitRules</c>.</summary>
+    public int? LimitFromSiteMbit { get; set; }
+    public int? LimitToSiteMbit { get; set; }
+    /// <summary>The limit holds only between these times of day (HH:mm, also over midnight); both empty = all day.</summary>
+    public string LimitFrom { get; set; } = "";
+    public string LimitUntil { get; set; } = "";
+    public bool LimitOnWeekends { get; set; } = true;
 }
 
 public sealed class SmbCredential : AuditedEntity

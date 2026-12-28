@@ -9,6 +9,9 @@ public sealed record InstanceRow(MatBuInstance Instance, bool IsLocalPrimary, bo
 /// <summary>What the setup page of a Secondary shows: its ready compose, or why there is none.</summary>
 public sealed record SecondarySetup(MatBuInstance Instance, string Compose, string? Error);
 
+/// <summary>How much of the line of a Secondary the backups may use (Mbit/s, null = no limit), and when: from/until as HH:mm, both empty = all day.</summary>
+public sealed record LineLimitInput(int? FromSiteMbit, int? ToSiteMbit, string? From, string? Until, bool OnWeekends);
+
 /// <summary>
 /// The MatBu instances: the local Primary and the Secondaries that connect outward to it. Only administrators and
 /// operators create, change, set up and delete Secondaries.
@@ -51,7 +54,8 @@ public static class InstanceLogic
     /// Creates a Secondary (<paramref name="id"/> null; MatBu makes its token) or changes an instance; the Primary keeps its role and has no
     /// endpoint. Answers the id.
     /// </summary>
-    public static long Save(Biz biz, long? id, string? name, string? endpoint, bool enabled)
+    /// <param name="limit">Null leaves the limit of the line as it is. A running job follows a change within seconds.</param>
+    public static long Save(Biz biz, long? id, string? name, string? endpoint, bool enabled, LineLimitInput? limit = null)
     {
         biz.RequireEditor();
         var existing = id is null ? null : Get(biz, id.Value) ?? throw new BizException("Die Instanz gibt es nicht mehr.");
@@ -63,6 +67,9 @@ public static class InstanceLogic
         {
             throw new BizException("Eine von der Secondary erreichbare HTTP- oder HTTPS-Adresse ist erforderlich.", "Input.Endpoint");
         }
+
+        if (isPrimary) limit = null;
+        if (limit is not null) limit = Checked(limit);
 
         var token = existing is null ? SecondaryComposeGenerator.GenerateToken() : null;
         var savedId = id ?? 0;
@@ -84,9 +91,35 @@ public static class InstanceLogic
             instance.Name = trimmedName;
             instance.Endpoint = instance.Role == InstanceRole.Primary ? string.Empty : trimmedEndpoint;
             instance.Enabled = instance.Role == InstanceRole.Primary || enabled;
+            if (limit is not null)
+            {
+                (instance.LimitFromSiteMbit, instance.LimitToSiteMbit) = (limit.FromSiteMbit, limit.ToSiteMbit);
+                (instance.LimitFrom, instance.LimitUntil, instance.LimitOnWeekends) = (limit.From!, limit.Until!, limit.OnWeekends);
+            }
             savedId = instance.Id;
         });
         return savedId;
+    }
+
+    private static LineLimitInput Checked(LineLimitInput limit)
+    {
+        void CheckRate(int? value, string field)
+        {
+            if (value is < LineLimitRules.Least or > LineLimitRules.Most) throw new BizException("Bitte 1 bis 10000 Mbit/s eingeben.", field);
+        }
+
+        string CheckTime(string? value, string field)
+        {
+            var text = (value ?? "").Trim();
+            return text.Length == 0 || LineLimitRules.TryReadTime(text, out _) ? text : throw new BizException("Bitte eine Uhrzeit wie 07:00 eingeben.", field);
+        }
+
+        CheckRate(limit.FromSiteMbit, "Input.LimitFromSiteMbit");
+        CheckRate(limit.ToSiteMbit, "Input.LimitToSiteMbit");
+        var (from, until) = (CheckTime(limit.From, "Input.LimitFrom"), CheckTime(limit.Until, "Input.LimitUntil"));
+        if (from.Length == 0 != (until.Length == 0)) throw new BizException("Bitte beide Uhrzeiten eingeben oder beide leer lassen.", from.Length == 0 ? "Input.LimitFrom" : "Input.LimitUntil");
+        if (from.Length > 0 && from == until) throw new BizException("Beginn und Ende sind gleich. Für den ganzen Tag beide leer lassen.", "Input.LimitUntil");
+        return limit with { From = from, Until = until };
     }
 
     /// <summary>Deletes a Secondary that no object uses any more; the Primary stays.</summary>

@@ -184,11 +184,12 @@ public sealed class PersistentStoreConcurrencyTests
     }
 
     /// <summary>What the tables of an earlier release do not have yet, newest first: every release that changes them gets a line here.</summary>
-    private const string Before23December = "ALTER TABLE BackupObject DROP COLUMN OwnerUserId; ALTER TABLE BackupTask DROP COLUMN OwnerUserId; ALTER TABLE TransferJob DROP COLUMN OwnerUserId; DROP TABLE DesktopProfile; DROP TABLE DesktopDevice;";
+    private const string Before28December = "ALTER TABLE MatBuInstance DROP COLUMN LimitFromSiteMbit; ALTER TABLE MatBuInstance DROP COLUMN LimitToSiteMbit; ALTER TABLE MatBuInstance DROP COLUMN LimitFrom; ALTER TABLE MatBuInstance DROP COLUMN LimitUntil; ALTER TABLE MatBuInstance DROP COLUMN LimitOnWeekends;";
+    private const string Before23December = Before28December + "ALTER TABLE BackupObject DROP COLUMN OwnerUserId; ALTER TABLE BackupTask DROP COLUMN OwnerUserId; ALTER TABLE TransferJob DROP COLUMN OwnerUserId; DROP TABLE DesktopProfile; DROP TABLE DesktopDevice;";
     private const string Before22December = Before23December + "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE BackupTask DROP COLUMN CopyTargetId; ALTER TABLE BackupTask DROP COLUMN CopyRetention; ALTER TABLE TransferJob DROP COLUMN WarningCount; ALTER TABLE MatBuInstance DROP COLUMN Version; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; ALTER TABLE MatBuInstance DROP COLUMN TimeMachinePort; DROP TABLE Repository; DROP TABLE ProxmoxAccess; DROP TABLE TimeMachineAccess;";
 
     [Theory]
-    [InlineData(Before23December), InlineData(Before22December)]
+    [InlineData(Before28December), InlineData(Before23December), InlineData(Before22December)]
     public void AnOlderDatabaseIsCopiedOnceBeforeItsTablesChange(string without)
     {
         var directory = Path.Combine(Path.GetTempPath(), "matbu-tests-" + Guid.NewGuid().ToString("N"));
@@ -222,6 +223,7 @@ public sealed class PersistentStoreConcurrencyTests
                 Assert.Empty(data.DesktopDevices);
                 Assert.All(data.Objects, item => Assert.Equal(0, item.OwnerUserId));
                 Assert.All(data.Instances, item => Assert.Equal(445, item.TimeMachinePort));
+                Assert.All(data.Instances, item => Assert.Equal((null, null, "", "", true), (item.LimitFromSiteMbit, item.LimitToSiteMbit, item.LimitFrom, item.LimitUntil, item.LimitOnWeekends)));
                 Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(file)!, "db-backups"), "*.db"));
             }
         }

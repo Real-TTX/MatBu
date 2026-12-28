@@ -185,6 +185,12 @@ public sealed class PersistentStore
         db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_DesktopProfile_UserId ON DesktopProfile (UserId)");
         db.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS DesktopDevice (Id INTEGER NOT NULL CONSTRAINT PK_DesktopDevice PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL, ObjectId INTEGER NOT NULL, TaskId INTEGER NOT NULL, Name TEXT NOT NULL, Platform TEXT NOT NULL, SystemVersion TEXT NOT NULL, AppVersion TEXT NOT NULL, TokenHash TEXT NOT NULL, LastSeenDate TEXT NULL, DisconnectedDate TEXT NULL, CreateDate TEXT NOT NULL, CreateUserId INTEGER NOT NULL, UpdateDate TEXT NOT NULL, UpdateUserId INTEGER NOT NULL)");
         db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_DesktopDevice_UserId ON DesktopDevice (UserId)");
+        // How much of the line of a site the backups may use (28.12.2026).
+        AddColumn(db, "MatBuInstance", "LimitFromSiteMbit INTEGER NULL");
+        AddColumn(db, "MatBuInstance", "LimitToSiteMbit INTEGER NULL");
+        AddColumn(db, "MatBuInstance", "LimitFrom TEXT NOT NULL DEFAULT ''");
+        AddColumn(db, "MatBuInstance", "LimitUntil TEXT NOT NULL DEFAULT ''");
+        AddColumn(db, "MatBuInstance", "LimitOnWeekends INTEGER NOT NULL DEFAULT 1");
         // Only from here on all columns are there: what reads whole rows comes after every change of a table.
         var staleTestDetails = db.Objects.AsEnumerable().Where(x => x.Detail.StartsWith("SMB-Verbindung fehlgeschlagen", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var item in staleTestDetails) { item.LastTestMessage = item.Detail; item.LastTestDate ??= item.UpdateDate; item.Detail = ""; }
@@ -218,7 +224,7 @@ public sealed class PersistentStore
     /// </summary>
     private static void KeepCopyBeforeChange(MatBuDbContext db, string folder)
     {
-        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast") && HasColumn(db, "BackupObject", "OwnerUserId")) return;
+        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast") && HasColumn(db, "BackupObject", "OwnerUserId") && HasColumn(db, "MatBuInstance", "LimitOnWeekends")) return;
         Directory.CreateDirectory(folder);
         db.Database.ExecuteSqlRaw("VACUUM INTO {0}", Path.Combine(folder, $"matbu-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.db"));
         foreach (var old in Directory.EnumerateFiles(folder, "matbu-*.db").OrderDescending(StringComparer.Ordinal).Skip(3)) File.Delete(old);

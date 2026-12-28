@@ -188,8 +188,10 @@ public sealed class RepositoryRelay : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>The first answer counts; false when nobody waits for this one. <paramref name="room"/> is given back by whoever takes the answer.</summary>
-    internal bool Answer(RelayCall call, string hostId, bool isError, byte[] body, IDisposable? room)
+    /// <summary>
+    /// The first answer counts; false when nobody waits for this one. <paramref name="room"/> is given back by whoever takes the answer, after <paramref name="settle"/>.
+    /// </summary>
+    internal bool Answer(RelayCall call, string hostId, bool isError, byte[] body, IDisposable? room, Func<CancellationToken, Task> settle)
     {
         lock (_gate)
         {
@@ -201,7 +203,7 @@ public sealed class RepositoryRelay : IAsyncDisposable, IDisposable
                 _opened[call.Id] = (call.Session.InstanceId, hostId, Stopwatch.GetTimestamp());
             }
             _contacts[(call.Session.InstanceId, hostId)] = Stopwatch.GetTimestamp();
-            return call.Source.TrySetResult((isError, body, room));
+            return call.Source.TrySetResult((isError, body, room, settle));
         }
     }
 
@@ -338,7 +340,7 @@ internal sealed class RelayCall(RelaySession session, string operation, ReadOnly
     public RelaySession Session => session;
     public string Operation => operation;
     public ReadOnlyMemory<byte> Body => body;
-    public TaskCompletionSource<(bool IsError, byte[] Body, IDisposable? Room)> Source { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<(bool IsError, byte[] Body, IDisposable? Room, Func<CancellationToken, Task> Settle)> Source { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Queued { get; set; }
     public long QueuedAt { get; set; }
     /// <summary>The first time it was handed out; 0 = not yet.</summary>
@@ -385,9 +387,11 @@ internal sealed class RelaySession(RepositoryRelay relay, long instanceId) : IBu
         var call = new RelayCall(this, operation, body);
         relay.Queue(call);
         await using var registration = cancellationToken.UnsafeRegister(_ => relay.Cancel(call, cancellationToken), null);
-        var (isError, answer, room) = await call.Source.Task;
+        var (isError, answer, room, settle) = await call.Source.Task;
         using (room)
         {
+            // The Secondary is rid of it. If it was faster than its line may be, whoever asked for it waits here, and does not ask for the next one meanwhile.
+            await settle(cancellationToken);
             Interlocked.Exchange(ref _lastUse, Stopwatch.GetTimestamp());
             if (!isError)
             {
@@ -416,7 +420,7 @@ internal sealed class RelaySession(RepositoryRelay relay, long instanceId) : IBu
         try
         {
             relay.Queue(call);
-            var (_, _, room) = await call.Source.Task;
+            var (_, _, room, _) = await call.Source.Task;
             room?.Dispose();
         }
         catch (RepositorySessionLostException) { /* the other side has forgotten it, or will */ }

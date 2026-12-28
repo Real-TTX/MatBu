@@ -144,10 +144,10 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
 
     /// <summary>
     /// Carries out an operation, or waits for the one with this id when it is known already. The work goes on when the request that asked for it ends.
-    /// <paramref name="receive"/> reads the body; that happens only when there is memory for it.
+    /// <paramref name="receive"/> reads the body; that happens only when there is memory for it. The operation counts as running until <paramref name="settle"/> is through as well.
     /// </summary>
     public async Task<(OperationState State, RegisteredOperation? Operation, RepositoryAnswer Answer)> InvokeAsync(
-        Guid requestId, string name, bool isRepeat, long? length, Func<CancellationToken, Task<byte[]>> receive, CancellationToken cancellationToken)
+        Guid requestId, string name, bool isRepeat, long? length, Func<CancellationToken, Task<byte[]>> receive, CancellationToken cancellationToken, Func<CancellationToken, Task>? settle = null)
     {
         RegisteredOperation? operation;
         lock (_gate) operation = _operations.GetValueOrDefault(requestId);
@@ -161,7 +161,7 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
             try
             {
                 var body = await receive(cancellationToken);
-                operation = Start(requestId, name, body, ref room);
+                operation = Start(requestId, name, body, ref room, settle);
             }
             // Whoever sends it waits a moment and sends it again; meanwhile what is running gives its memory back.
             catch (OutOfMemoryException) { return (OperationState.Busy, null, default); }
@@ -185,7 +185,7 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
         (OperationState.Finished, null, new RepositoryAnswer(true, RepositoryWire.EncodeError(reason, logger, name)));
 
     /// <summary>Takes the room for the body over, until the operation is through; null when too much is running.</summary>
-    private RegisteredOperation? Start(Guid requestId, string name, byte[] body, ref IDisposable? room)
+    private RegisteredOperation? Start(Guid requestId, string name, byte[] body, ref IDisposable? room, Func<CancellationToken, Task>? settle)
     {
         lock (_gate)
         {
@@ -195,15 +195,16 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
             var operation = new RegisteredOperation(requestId, name);
             var taken = room!;
             room = null;
-            operation.Work = Task.Run(() => RunAsync(operation, body, taken));
+            operation.Work = Task.Run(() => RunAsync(operation, body, taken, settle));
             _operations.Add(requestId, operation);
             return operation;
         }
     }
 
-    private async Task<RepositoryAnswer> RunAsync(RegisteredOperation operation, byte[] body, IDisposable room)
+    private async Task<RepositoryAnswer> RunAsync(RegisteredOperation operation, byte[]? body, IDisposable room, Func<CancellationToken, Task>? settle)
     {
         RepositoryAnswer answer;
+        var settled = settle?.Invoke(_closing.Token) ?? Task.CompletedTask;
         try
         {
             _closing.Token.ThrowIfCancellationRequested();
@@ -213,6 +214,10 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
         }
         catch (Exception exception) { answer = new RepositoryAnswer(true, RepositoryWire.EncodeError(exception, logger, operation.Name)); }
         finally { room.Dispose(); }
+        // Its room is given back, so it must not be held any longer.
+        body = null;
+        try { await settled; }
+        catch (OperationCanceledException) { /* the session is being closed */ }
         lock (_gate)
         {
             operation.FinishedAt = Stopwatch.GetTimestamp();
@@ -273,9 +278,10 @@ internal sealed class RegisteredSession(RepositorySessionRegistry registry, stri
 
 public static class RepositoryConnectionServices
 {
-    /// <summary>What a repository in another MatBu needs, on both sides: the registry and the relay of a Primary, the HTTP client of a Secondary.</summary>
+    /// <summary>What a repository in another MatBu needs, on both sides: the registry and the relay of a Primary with the limits of its lines, the HTTP client of a Secondary.</summary>
     public static IServiceCollection AddRepositoryConnection(this IServiceCollection services)
     {
+        services.AddSingleton<LineLimits>();
         services.AddSingleton<RepositorySessionRegistry>();
         services.AddSingleton<RepositoryRelay>();
         // No limit for the total time: a slow line takes as long as it takes. No log of single requests: a backup makes thousands of them, and their headers carry
