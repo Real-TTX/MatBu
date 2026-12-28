@@ -350,6 +350,8 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
         Assert.Contains(key.ToRecoveryText(), page);
         Assert.Contains("Ich habe den Schlüssel aufbewahrt", page);
+        // The place where the browser says that the tick is missing.
+        Assert.Matches("name=\"isKept\"[^§]*?</label>\\s*<span class=\"mat-error\"></span>", page);
         Assert.Contains($"/Objects/Repository?id={id}", await ReadAsync(browser, "/"));
         Assert.Contains("aufbewahren und das bestätigen", await ReadAsync(browser, $"/Objects/Edit?id={id}"));
 

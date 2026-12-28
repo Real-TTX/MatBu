@@ -31,9 +31,9 @@
         <div class="mat-stack">
             <div class="mat-alert mat-alert--danger" role="alert" data-job-error-panel hidden="@string.IsNullOrWhiteSpace(job.Error)">
                 @Ui.Icon("x-circle")
-                <div class="mat-alert__body"><strong>Fehler.</strong> <span data-job-error>@job.Error</span></div>
+                <div class="mat-alert__body"><strong>Fehler.</strong> <span data-job-error>@job.Error</span>@if (Model.KeyHint is not null) { <text> </text><a asp-page="/Objects/Repository" asp-route-id="@job.TargetObjectId">Zum Schlüssel</a> }</div>
             </div>
-            @if (Model.KeyHint is { } keyHint)
+            @if (Model.KeyHint is { } keyHint && string.IsNullOrWhiteSpace(job.Error))
             {
                 <div class="mat-alert mat-alert--warning" role="status">
                     @Ui.Icon("key")

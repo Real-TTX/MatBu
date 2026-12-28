@@ -16,7 +16,7 @@
     const string AsTarget = "Target,Both";
 
     var tested = Model.Input.LastTestDate is not null;
-    var (tone, state) = StatusUi.Object(Model.Input);
+    var (tone, state) = Model.Id is null ? ("mat-pill--plain", "Ungetestet") : StatusUi.Object(Model.Input);
 }
 
 <form method="post" class="mat-form" novalidate>

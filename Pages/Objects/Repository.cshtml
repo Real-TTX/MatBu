@@ -29,7 +29,7 @@
 {
     <div class="mat-alert mat-alert--danger" role="status"><icon name="x-circle" /><div class="mat-alert__body"><strong>Die zweite Kopie ist nicht aktuell.</strong> @record.CopyError</div></div>
 }
-@if (!string.IsNullOrWhiteSpace(record?.Message))
+@if (!string.IsNullOrWhiteSpace(record?.Message) && view.Key != RepositoryKeyState.Wanted)
 {
     <div class="mat-alert @(record.State == "Ok" ? "mat-alert--info" : "mat-alert--danger")" role="status"><icon name="@(record.State == "Ok" ? "info" : "x-circle")" /><div class="mat-alert__body">@record.Message</div></div>
 }
@@ -45,7 +45,7 @@
 
 @if (view.Key != RepositoryKeyState.None)
 {
-    <section class="mat-card" id="key">
+    <section class="mat-card matbu-anchor matbu-keycard" id="key">
         <div class="mat-card__head"><icon name="key" /><h2 class="mat-card__title">Wiederherstellungsschlüssel</h2><span class="mat-pill @(view.Key == RepositoryKeyState.Ready ? "mat-pill--ok" : "mat-pill--warn") mat-ms-auto">@(view.Key switch { RepositoryKeyState.Ready => "Verschlüsselt", RepositoryKeyState.Wanted => "Schlüssel fehlt", _ => "Noch nicht bestätigt" })</span></div>
         <div class="mat-card__body mat-stack">
             @if (view.Key == RepositoryKeyState.Wanted)
@@ -81,6 +81,7 @@
                             <input type="hidden" name="keyId" value="@key.Id" />
                             <div class="mat-field">
                                 <label class="mat-check"><input type="checkbox" name="isKept" value="true" required data-msg-required="Bitte erst den Schlüssel aufbewahren." /><span class="mat-check__text"><strong>Ich habe den Schlüssel aufbewahrt</strong><small class="mat-muted">Vorher schreibt MatBu nichts an dieses Ziel.</small></span></label>
+                                <span class="mat-error"></span>
                             </div>
                             <div class="mat-row"><button class="mat-btn mat-btn--primary" type="submit"><icon name="check" /><span>Bestätigen</span></button></div>
                         </form>

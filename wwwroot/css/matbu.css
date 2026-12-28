@@ -61,6 +61,10 @@
 .matbu-is-off { display: none; }
 /* The command that sets up Proxmox is one long line. */
 .matbu-access .mat-code, .matbu-key { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A message can name a long path; on a phone it must not leave its box. */
+.mat-alert__body { overflow-wrap: anywhere; }
+/* Its title is one long word: on a phone the state goes to a line of its own. */
+.matbu-keycard > .mat-card__head { flex-wrap: wrap; }
 /* The steps on the Mac; and a card the address points at stands below the bar at the top, not behind it. */
 .matbu-steps { padding-left: 1.4em; display: grid; gap: var(--mat-space-1); }
 .matbu-anchor { scroll-margin-top: 5rem; }
