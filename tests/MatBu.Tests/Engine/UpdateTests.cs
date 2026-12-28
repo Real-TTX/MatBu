@@ -59,8 +59,9 @@ public sealed class UpdateTests : IDisposable
         Assert.Equal(["Prüfjob", "Archivieren"], data.Tasks.OrderBy(item => item.Id).Select(item => item.Name));
         Assert.Equal((3, 2, "lisa"), (data.TransferJobs.Count, data.BackupSnapshots.Count, Assert.Single(data.TimeMachineAccesses).Name));
         Assert.Empty(data.TargetKeys);
-        // Only a table was added: 0.7.48 would start on this database again, so no copy of it was made.
-        Assert.False(Directory.Exists(Path.Combine(_root, "data", "db-backups")));
+        // The sites got columns for their limits, so the database was copied before; and nothing is limited.
+        Assert.Single(Directory.GetFiles(Path.Combine(_root, "data", "db-backups"), "*.db"));
+        Assert.All(data.Instances, item => Assert.Equal((null, null), (item.LimitFromSiteMbit, item.LimitToSiteMbit)));
         // Where there is something it stays as it is.
         Assert.All(BackupObjectLogic.List(Admin), row => Assert.False(row.Object.IsEncrypted));
         var archive = data.Objects.First(item => item.Name == "Archiv");
