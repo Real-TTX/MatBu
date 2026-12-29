@@ -261,6 +261,8 @@ public sealed class EncryptedRepositoryTests
             var (before, now) = (await reader.ReadToEndAsync(), await File.ReadAllTextAsync(Path.Combine(folder, "MatBu", "repository", name)));
             // Each repository has its own id, and with it comes another checksum in the second line.
             if (name == "repository.json") (before, now) = (before.Split('\n')[0].Replace("ec4366346c094ee69caeb8af7c6d949a", plain.Id), now.Split('\n')[0]);
+            // With little memory the files are smaller since then.
+            else before = before.Replace("von etwa 32 MB", "von 16 bis 32 MB");
             // The text in the source has the line ends of the computer it was checked out on.
             Assert.Equal(before.ReplaceLineEndings("\n"), now.ReplaceLineEndings("\n"));
         }
