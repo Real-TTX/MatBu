@@ -46,6 +46,50 @@ public sealed class BadLineTests
         Assert.Contains(secondary.Primary.Reports, report => report.Progress.BytesTransferred is > 0 and < 4 * 1024 * 1024);
     }
 
+    /// <summary>A proxy may hold the block back until it has all of it. Then the Primary hears nothing else of the command.</summary>
+    [Fact]
+    public async Task ABlockOfAnArchiveIsReportedForAsLongAsItMoves()
+    {
+        await using var secondary = new LoneSecondary();
+        var (moving, standing) = (0, 0);
+        secondary.Primary.Instead = async (request, ct) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/source-status", StringComparison.Ordinal)) return PlayedPrimary.Answer(HttpStatusCode.OK, new GatewayUploadResult(true, 0, false, ""));
+            if (!path.EndsWith("/source", StringComparison.Ordinal)) return null;
+            var (body, buffer) = (await request.Content!.ReadAsStreamAsync(ct), new byte[64 * 1024]);
+            if (request.Headers.GetValues("X-MatBu-Transfer-Offset").Single() == "0")
+            {
+                // Every two seconds is the time for a report. The first ones here are about reading the source.
+                for (var part = 0; part < 13; part++)
+                {
+                    if (part == 2) moving = -secondary.Primary.Reports.Count;
+                    await body.ReadExactlyAsync(buffer, ct);
+                    await Task.Delay(200, ct);
+                }
+                moving += secondary.Primary.Reports.Count;
+                // What has moved since the last one is still reported.
+                await Task.Delay(3000, ct);
+                standing = -secondary.Primary.Reports.Count;
+                await Task.Delay(2400, ct);
+                standing += secondary.Primary.Reports.Count;
+            }
+            await body.CopyToAsync(Stream.Null, ct);
+            var isFinal = request.Headers.GetValues("X-MatBu-Transfer-Final").Single() == bool.TrueString;
+            var end = long.Parse(request.Headers.GetValues("X-MatBu-Transfer-Offset").Single()) + body.Length;
+            return PlayedPrimary.Answer(HttpStatusCode.OK, new GatewayUploadResult(true, end, isFinal, ""));
+        };
+        var source = SourceWith(secondary, 4 * 1024 * 1024).Source;
+        var transferId = Guid.NewGuid().ToString("N");
+
+        var id = secondary.Primary.Give(SecondaryCommandKind.ExportSource, new SecondaryExportPayload(source with { TransferId = transferId }, 4, new BackupConsistencySettings(BackupConsistencyMode.None, "", "", "", 60)), transferId);
+
+        var completion = await secondary.Primary.CompletionOf(id);
+        Assert.True(completion.Success, completion.Error);
+        Assert.True(moving > 0, "Nothing was reported.");
+        Assert.Equal(0, standing);
+    }
+
     [Fact]
     public async Task ABlockThatStandsStillIsSentAgain()
     {

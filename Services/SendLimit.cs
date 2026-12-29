@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using MatBu.Services.Repository;
 
 namespace MatBu.Services;
 
@@ -25,9 +26,17 @@ public sealed class SendLimit
     {
         (_logger, _clock) = (logger, timeProvider ?? TimeProvider.System);
         Line = new LineBucket(() => Volatile.Read(ref _bytesPerSecond), _clock, isEven: true);
+        Puts = new LineLoad(isRemote: true, known: () => Line.BytesIn(PutTime));
     }
 
     internal LineBucket Line { get; }
+    /// <summary>
+    /// For the blocks of all jobs whose repository the Primary has. Each job by itself would send as much as if it were alone; the Primary would have no room for that, and
+    /// what it turns away has come for nothing. Without a limit nothing waits here.
+    /// </summary>
+    internal LineLoad Puts { get; }
+    /// <summary>What is on its way arrives in this time, so what waits at the Primary for room gets it before it is turned away (<see cref="RepositoryConnectionOptions.AnswerWithin"/>).</summary>
+    internal TimeSpan PutTime { get; set; } = new RepositoryConnectionOptions().PutTime;
     /// <summary>So long a body may take when requests that take longer do not get through; a usual proxy ends them after 60 seconds.</summary>
     internal TimeSpan BlockPatience { get; set; } = TimeSpan.FromSeconds(40);
 

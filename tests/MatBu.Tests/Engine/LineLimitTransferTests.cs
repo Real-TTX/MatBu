@@ -460,7 +460,7 @@ public sealed partial class LineLimitTransferTests : IAsyncLifetime
     private string Register(IRepositorySession session, long site = Site) => _primary!.Services.GetRequiredService<RepositorySessionRegistry>().Register(session, site);
 
     private Task<IRepositorySession> ConnectAsync(string id, SiteLine line, RepositoryConnectionOptions? options = null, string token = Token, NewSite? site = null) =>
-        PrimaryRepositoryTransport.OpenAsync(site?.Client() ?? new HttpClient(line, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }, Address, token, id, NullLogger.Instance, default, options);
+        PrimaryRepositoryTransport.OpenAsync(site?.Client() ?? new HttpClient(line, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }, Address, token, id, NullLogger.Instance, default, site?.Sharing(options) ?? options);
 
     private static RepositoryConnectionOptions Faster(int factor)
     {

@@ -44,7 +44,11 @@ public sealed class RemoteRepositorySession(IRepositoryTransport transport, Sess
         return stored;
     }
 
-    private async Task<byte[]> PutAsync(IReadOnlyList<StoredChunk> chunks, int start, int count, int length, CancellationToken cancellationToken)
+    private Task<byte[]> PutAsync(IReadOnlyList<StoredChunk> chunks, int start, int count, int length, CancellationToken cancellationToken) => _options.Puts is { } line
+        ? line.RunAsync(length, () => SendAsync(chunks, start, count, length, cancellationToken), cancellationToken)
+        : SendAsync(chunks, start, count, length, cancellationToken);
+
+    private async Task<byte[]> SendAsync(IReadOnlyList<StoredChunk> chunks, int start, int count, int length, CancellationToken cancellationToken)
     {
         if (transport is not IBufferedTransport buffered) return await transport.InvokeAsync(RepositoryWire.Put, RepositoryWire.EncodeRecords(chunks, start, count), cancellationToken);
         // The blocks are copied into one body only when there is memory for it.

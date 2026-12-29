@@ -355,6 +355,8 @@ public sealed record RepositoryConnectionOptions
     public TimeSpan OpenPatience { get; init; } = TimeSpan.FromMinutes(2);
     /// <summary>How long a put should take: long enough that the pauses between them do not matter, short enough that a broken one costs little.</summary>
     public TimeSpan PutTime { get; init; } = TimeSpan.FromSeconds(15);
+    /// <summary>What all sessions over one line share, so that their puts together do not become too much for it.</summary>
+    internal LineLoad? Puts { get; init; }
     /// <summary>A Primary that does not know these requests yet is asked again after this time.</summary>
     public TimeSpan UnsupportedPause { get; init; } = TimeSpan.FromMinutes(5);
     /// <summary>How long closing a session may take; it closes by itself later (<see cref="SessionIdle"/>).</summary>
@@ -381,6 +383,11 @@ internal static class MemoryShare
     /// Beside a collection in the background the heap grows on, and in a small container over its limit. Where there is more memory MatBu does not stand still for it: that
     /// would cost up to a quarter of the speed.
     /// </summary>
-    public static GCLatencyMode CollectionFor(long available) => available < 256L * 1024 * 1024 ? GCLatencyMode.Batch : GCLatencyMode.Interactive;
+    public static GCLatencyMode CollectionFor(long available) => IsScarce(available) ? GCLatencyMode.Batch : GCLatencyMode.Interactive;
     public static long Of(long bytes) => Math.Min(bytes, Math.Max(Least, Available / 8));
+    /// <summary>Too little for three jobs at once with two whole packs each and everything beside them.</summary>
+    public static bool IsScarce(long available) => available < 512L * 1024 * 1024;
+    /// <summary>What to tell about an error; the runtime has only its own words for a lack of memory.</summary>
+    public static string Explain(Exception exception) =>
+        exception is OutOfMemoryException ? "Der Arbeitsspeicher hat nicht gereicht. Gib dem Container mehr oder lass weniger Jobs gleichzeitig laufen." : exception.Message;
 }

@@ -34,6 +34,7 @@ public sealed partial class SecondaryConnectionWorker(
     ProxmoxService proxmox,
     ProxmoxReceiverHost receiver,
     TimeMachineHost timeMachine,
+    SendLimit sendLimit,
     ILogger<SecondaryConnectionWorker> logger,
     TransferSettingsStore? transferSettings = null) : BackgroundService
 {
@@ -432,7 +433,7 @@ public sealed partial class SecondaryConnectionWorker(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Secondary command {CommandId} failed", command.Id);
-            await TryCompleteAsync(ex.Message);
+            await TryCompleteAsync(MemoryShare.Explain(ex));
         }
         finally
         {
@@ -638,7 +639,7 @@ public sealed partial class SecondaryConnectionWorker(
                 var buffer = await TryReadArchiveAsync(availablePath, finalPath, offset, (int)Math.Min(ChunkSize, available - offset), cancellationToken);
                 if (buffer is null) continue;
 
-                var result = await SendSourceChunkAsync(client, command, jobId, offset, -1, "", false, buffer, cancellationToken);
+                var result = await SendSourceBlockAsync(client, command, jobId, offset, -1, "", buffer, cancellationToken);
                 if (!result.Success && result.Offset == offset) throw new IOException(result.Message);
                 // The primary is the authoritative offset, but a BACKWARD jump mid-session means it reset the
                 // target; our own source cache has already been sparse-punched up to `offset`, so re-reading
@@ -760,6 +761,18 @@ public sealed partial class SecondaryConnectionWorker(
         if (!result.Success || !result.Completed) throw new IOException(result.Message);
     }
 
+    /// <summary>
+    /// Beside others a block takes minutes on a slow line, and a proxy in between passes nothing on before it has all of it: that the command is alive the Primary hears only
+    /// from here, as long as the block moves.
+    /// </summary>
+    private async Task<GatewayUploadResult> SendSourceBlockAsync(HttpClient client, SecondaryCommandEnvelope command, long jobId, long offset, long total, string sha256, byte[] buffer, CancellationToken cancellationToken)
+    {
+        long sent = 0;
+        return await RunWithHeartbeatAsync(client, command.Id, offset, Math.Max(total, 0), 0, "",
+            ct => SendSourceChunkAsync(client, command, jobId, offset, total, sha256, false, buffer, ct, count => Interlocked.Add(ref sent, count)),
+            () => Interlocked.Read(ref sent), cancellationToken, onlyWhenMoved: true);
+    }
+
     private async Task<GatewayUploadResult> SendSourceChunkAsync(
         HttpClient client,
         SecondaryCommandEnvelope command,
@@ -769,7 +782,8 @@ public sealed partial class SecondaryConnectionWorker(
         string sha256,
         bool final,
         byte[] buffer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<int>? moved = null)
     {
         // Sent again after an error, the block meets a checkpoint that already moved on; the Primary answers with that and nothing is doubled.
         using var response = await SendAsync(client, guard =>
@@ -781,7 +795,11 @@ public sealed partial class SecondaryConnectionWorker(
             request.Headers.Add("X-MatBu-Transfer-Total", total.ToString(CultureInfo.InvariantCulture));
             request.Headers.Add("X-MatBu-Transfer-Sha256", sha256);
             if (final) request.Headers.Add("X-MatBu-Transfer-Async", "true");
-            request.Content = BlockContent(new MemoryStream(buffer), _ => guard.Moved());
+            request.Content = BlockContent(new MemoryStream(buffer), count =>
+            {
+                guard.Moved();
+                moved?.Invoke(count);
+            });
             return request;
         }, cancellationToken, BlockSilence);
         response.EnsureSuccessStatusCode();
@@ -805,7 +823,7 @@ public sealed partial class SecondaryConnectionWorker(
                 input.Position = offset;
                 await input.ReadExactlyAsync(buffer, cancellationToken);
             }
-            var result = await SendSourceChunkAsync(client, command, jobId, offset, total, sha256, false, buffer, cancellationToken);
+            var result = await SendSourceBlockAsync(client, command, jobId, offset, total, sha256, buffer, cancellationToken);
             if (!result.Success && result.Offset == offset) throw new IOException(result.Message);
             offset = result.Offset;
             var speed = (long)(offset / Math.Max(0.001, started.Elapsed.TotalSeconds));
@@ -1260,7 +1278,8 @@ public sealed partial class SecondaryConnectionWorker(
         Func<CancellationToken, Task<T>> operation,
         Func<long> activity,
         CancellationToken cancellationToken,
-        Counted counted = Counted.Nothing)
+        Counted counted = Counted.Nothing,
+        bool onlyWhenMoved = false)
     {
         MarkMoved(commandId);
         using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -1275,6 +1294,7 @@ public sealed partial class SecondaryConnectionWorker(
                     if (pumpCts.Token.IsCancellationRequested) break;
                     var current = activity();
                     if (current != moved) MarkMoved(commandId);
+                    else if (onlyWhenMoved) continue;
                     moved = current;
                     var sent = counted == Counted.Transferred ? bytes + current : bytes;
                     var read = counted == Counted.Read ? Math.Max(sourceBytes, current) : sourceBytes;

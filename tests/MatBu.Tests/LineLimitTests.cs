@@ -208,6 +208,41 @@ public sealed class LineLimitTests : IDisposable
     }
 
     [Fact]
+    public async Task Only_so_many_puts_of_a_site_are_on_their_way_as_its_limit_takes_in_15_seconds()
+    {
+        var limit = new SendLimit(NullLogger<SendLimit>.Instance, _clock);
+        var (started, answer) = (0, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        List<Task> puts = [];
+        async Task<int> AfterMoreAsync(int count, string header)
+        {
+            await AnswerAsync(limit, HttpStatusCode.NoContent, header);
+            for (var number = 0; number < count; number++)
+                puts.Add(limit.Puts.RunAsync(1_000_000, () =>
+                {
+                    Interlocked.Increment(ref started);
+                    return answer.Task;
+                }, default));
+            return Volatile.Read(ref started);
+        }
+
+        Assert.Equal(20, await AfterMoreAsync(20, "0"));
+        // 8 Mbit/s: 15 of these. More are on their way already.
+        Assert.Equal(20, await AfterMoreAsync(20, "1000000"));
+        var before = answer;
+        answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        before.SetResult(true);
+        await Task.WhenAll(puts.Take(20)).WaitAsync(TimeSpan.FromSeconds(20));
+        for (var wait = 0; Volatile.Read(ref started) < 35 && wait < 500; wait++) await Task.Delay(10);
+        await Task.Delay(100);
+        Assert.Equal(35, Volatile.Read(ref started));
+        // Without the limit the next answer lets all of them go.
+        await AnswerAsync(limit, HttpStatusCode.NoContent, "0");
+        answer.SetResult(true);
+        await Task.WhenAll(puts).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(40, Volatile.Read(ref started));
+    }
+
+    [Fact]
     public async Task A_site_whose_long_requests_are_cut_off_sends_them_in_the_time_they_have()
     {
         var limit = new SendLimit(NullLogger<SendLimit>.Instance, _clock);

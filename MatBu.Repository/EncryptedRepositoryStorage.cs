@@ -13,8 +13,8 @@ namespace MatBu.Services.Repository;
 /// </summary>
 public sealed class EncryptedRepositoryStorage(IRepositoryStorage inner, RepositoryKey key) : IRepositoryStorage
 {
-    // With their tags they fit into 4 MiB, a size the pool keeps without waste.
-    private const int SegmentsPerRead = 63;
+    // With their tags they fit into 4 MiB or 1 MiB, sizes the pool keeps without waste.
+    private static readonly int SegmentsPerRead = MemoryShare.IsScarce(MemoryShare.Available) ? 15 : 63;
     private const int MaximumHeads = 4096;
     /// <summary>The heads of the files that were read last: a restore reads every pack in many parts.</summary>
     private readonly ConcurrentDictionary<string, byte[]> _heads = new(StringComparer.Ordinal);

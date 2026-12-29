@@ -38,7 +38,7 @@ public sealed record RepositoryOptions
 public sealed partial class RepositoryEngine : IAsyncDisposable
 {
     private const int PacksInWriting = 2;
-    private const int ReadAnswerLimit = 8 * 1024 * 1024;
+    private static readonly int ReadAnswerLimit = (int)Math.Min(8L * 1024 * 1024, MemoryShare.Available / 32);
     private const int MaximumSnapshotFile = 256 * 1024 * 1024;
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromHours(1);
 
@@ -381,7 +381,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                 session.ThrowIfUnusable();
                 session.RememberRun();
                 if (IsPresent(session, chunk.Id, today)) return false;
-                if (_writing.Count == 0 || _options.PackMemory.HasRoomFor(chunk.Data.Length))
+                if (_options.PackMemory.HasRoomFor(chunk.Data.Length, _writing.Count))
                 {
                     if (!_open.TryGetValue(chunk.Kind, out var pack)) _open.Add(chunk.Kind, pack = new PackBuilder(chunk.Kind, _options.PackMemory));
                     pack.Add(chunk);
@@ -400,6 +400,16 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
     {
         _open.Remove(pack.Kind);
         _writing.Add(pack, Task.Run(() => WritePackAsync(pack)));
+    }
+
+    /// <summary>
+    /// Under <c>_gate</c>, after a session has ended. What a run that was cancelled leaves half filled is written like any other pack: the next attempt finds its blocks, and
+    /// the memory is free again.
+    /// </summary>
+    private void SealAbandoned()
+    {
+        if (_disposed) return;
+        foreach (var pack in _open.Values.Where(pack => !_sessions.Overlaps(pack.Contributors.OfType<Session>())).ToList()) Seal(pack);
     }
 
     /// <summary>Under <c>_gate</c>: nobody looks for a block in this pack any more.</summary>
@@ -956,6 +966,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
                 try { if (engine._sessions.Remove(this) && !_closed && request.Purpose == SessionPurpose.Backup) engine.RememberEnd(request.Group, request.RunId); }
                 catch (Exception ex) when (RepositoryIndex.IsDamage(ex)) { engine.LoseIndex(ex); }
                 _closed = true;
+                engine.SealAbandoned();
             }
             return ValueTask.CompletedTask;
         }

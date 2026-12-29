@@ -41,7 +41,7 @@ Zum Lesen braucht man die Regel nicht. Wer schreibt, muss sie genau einhalten, s
 
 ## Blockdatei (`.pack`)
 
-Etwa 32 MiB groß, benannt nach dem SHA-256 der ganzen Datei. Daten und Verzeichnisse liegen in getrennten Blockdateien.
+Etwa 32 MiB groß, bei wenig Arbeitsspeicher 16 MiB, benannt nach dem SHA-256 der ganzen Datei. Daten und Verzeichnisse liegen in getrennten Blockdateien.
 
 | Teil | Länge | Inhalt |
 |---|---|---|

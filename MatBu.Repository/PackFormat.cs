@@ -120,22 +120,28 @@ public static class PackFormat
 }
 
 /// <summary>
-/// The memory packs take while they are filled and written, those of all repositories in this process together. It follows what the container gets: with little of it one pack
-/// is written while the next one is being filled. The next pack gets the pieces of the last one, but only as long as packs are in work: afterwards others need the memory.
+/// The memory packs take while they are filled and written, those of all repositories in this process together. It follows what the container gets. A repository may always
+/// fill one pack while another one is written, whatever the others do, so a slow target slows down nobody else; only what goes beyond needs room below the limit. Where memory
+/// is scarce everything does, and packs are half as large. The next pack gets the pieces of the last one.
 /// </summary>
-internal sealed class PackMemory(long limit)
+internal sealed class PackMemory(long limit, bool isScarce = false)
 {
-    public static PackMemory Shared { get; } = new(LimitFor(MemoryShare.Available));
+    public static PackMemory Shared { get; } = For(MemoryShare.Available);
     private const int PieceLength = FileContent.PieceLength;
     private readonly Lock _gate = new();
     private readonly Stack<byte[]> _free = [];
     private long _used;
 
-    /// <summary>Half of what the runtime takes at most, less what a request needs beside it. Four packs are enough for any target.</summary>
-    public static long LimitFor(long available) => Math.Clamp(available / 2 - 2 * MemoryShare.Least, MemoryShare.Least, 4L * PackFormat.TargetLength);
+    /// <summary>Half of what the runtime takes at most, less what is needed beside it: a job, and the second copy of another one. Four packs are enough for any target.</summary>
+    public static long LimitFor(long available) => Math.Clamp(available / 2 - 3 * MemoryShare.Least, MemoryShare.Least, 4L * PackFormat.TargetLength);
 
+    public static PackMemory For(long available) => new(LimitFor(available), MemoryShare.IsScarce(available));
+
+    /// <summary>A pack is full when it has reached this.</summary>
+    public int PackLength => isScarce ? PackFormat.TargetLength / 2 : PackFormat.TargetLength;
     public long Used { get { lock (_gate) return _used; } }
-    public bool HasRoomFor(long bytes) => Used + bytes <= limit;
+    /// <param name="writing">So many packs of the repository are being written.</param>
+    public bool HasRoomFor(long bytes, int writing) => writing == 0 || writing == 1 && !isScarce || Used + bytes <= limit;
 
     public byte[] Take()
     {
@@ -152,7 +158,8 @@ internal sealed class PackMemory(long limit)
         lock (_gate)
         {
             _used -= pieces.Count * (long)PieceLength;
-            foreach (var piece in pieces) _free.Push(piece);
+            // One pack of them is enough, and once nothing is in work others need the memory.
+            foreach (var piece in pieces.TakeWhile(_ => _free.Count < PackLength / PieceLength)) _free.Push(piece);
             if (_used == 0) _free.Clear();
         }
     }
@@ -181,7 +188,7 @@ internal sealed class PackBuilder : IDisposable
     public ChunkKind Kind { get; }
     public long Length { get; private set; }
     public int Count => _entries.Count;
-    public bool IsFull => Length >= PackFormat.TargetLength || Count >= PackFormat.MaximumRecords;
+    public bool IsFull => Length >= _memory.PackLength || Count >= PackFormat.MaximumRecords;
     public IReadOnlyList<PackEntry> Entries => _entries;
     /// <summary>The sessions whose blocks are in this pack: if it cannot be written, they are the ones that lost something.</summary>
     public HashSet<object> Contributors { get; } = [];

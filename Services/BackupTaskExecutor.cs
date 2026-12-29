@@ -255,11 +255,11 @@ public sealed partial class BackupTaskExecutor(
             var retry = new RetryScheduleResult(currentJob.Attempt, 1, null);
             store.UpdateRun(job.Id, (stored, planned) =>
             {
-                Apply(stored, "Fehler", bytes, currentJob.TotalBytes, checkpoint, ex.Message);
+                Apply(stored, "Fehler", bytes, currentJob.TotalBytes, checkpoint, MemoryShare.Explain(ex));
                 if (gotFurther) stored.Attempt = 1;
                 retry = PlanRetry(planned, stored.Attempt);
             });
-            AppendStep(job.Id, "Fehler", "Failed", ex.Message, "Primary", checkpoint, bytes, currentJob.TotalBytes);
+            AppendStep(job.Id, "Fehler", "Failed", MemoryShare.Explain(ex), "Primary", checkpoint, bytes, currentJob.TotalBytes);
             AppendStep(
                 job.Id,
                 "Retry",

@@ -257,7 +257,7 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
             {
                 // The other groups may go to a target that answers.
                 logger.LogWarning(ex, "Copying {Group} to object {Object} failed", group, targetId);
-                errors.Add($"Kopie nach „{target.Name}“: {ex.Message}");
+                errors.Add($"Kopie nach „{target.Name}“: {MemoryShare.Explain(ex)}");
             }
         }
         if (errors.Count > 0) throw new RepositoryException(string.Join(" ", errors.Distinct()));

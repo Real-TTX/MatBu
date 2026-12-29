@@ -60,7 +60,8 @@ public sealed partial class SecondaryConnectionWorker
     /// command it gets again afterwards could not go on with it.
     /// </summary>
     private Task<IRepositorySession> OpenSessionAsync(string sessionId, CancellationToken cancellationToken) => PrimaryRepositoryTransport.OpenAsync(
-        httpClientFactory.CreateClient(PrimaryRepositoryTransport.ClientName), _primaryEndpoint, _token!, sessionId, logger, cancellationToken);
+        httpClientFactory.CreateClient(PrimaryRepositoryTransport.ClientName), _primaryEndpoint, _token!, sessionId, logger, cancellationToken,
+        new RepositoryConnectionOptions { Puts = sendLimit.Puts });
 
     /// <summary>
     /// Tells the Primary every few seconds how far the work is. A line that is down does not end it: the repository session has patience of its own. Returns only when

@@ -12,17 +12,18 @@ public sealed class PackMemoryTests
 
     /// <summary>The heap gets 60 % of a container (MatBu.csproj).</summary>
     [Theory]
-    [InlineData(64 * 1024, 128, GCLatencyMode.Interactive)]
-    [InlineData(1024, 128, GCLatencyMode.Interactive)]
-    [InlineData(512, 121, GCLatencyMode.Interactive)]
-    [InlineData(256, 44, GCLatencyMode.Batch)]
-    [InlineData(192, 25, GCLatencyMode.Batch)]
-    [InlineData(64, 16, GCLatencyMode.Batch)]
-    public void It_follows_what_the_container_gets(long container, long expected, GCLatencyMode collection)
+    [InlineData(64 * 1024, 128, 32, GCLatencyMode.Interactive)]
+    [InlineData(1024, 128, 32, GCLatencyMode.Interactive)]
+    [InlineData(512, 105, 16, GCLatencyMode.Batch)]
+    [InlineData(256, 28, 16, GCLatencyMode.Batch)]
+    [InlineData(192, 16, 16, GCLatencyMode.Batch)]
+    [InlineData(64, 16, 16, GCLatencyMode.Batch)]
+    public void It_follows_what_the_container_gets(long container, long expected, int pack, GCLatencyMode collection)
     {
         Assert.Equal(collection, MatBu.Services.Repository.MemoryShare.CollectionFor(container * MiB * 60 / 100));
         Assert.Contains("\"System.GC.HeapHardLimitPercent\": 60", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MatBu.runtimeconfig.json")));
         Assert.Equal(expected, PackMemory.LimitFor(container * MiB * 60 / 100) / MiB);
+        Assert.Equal(pack * MiB, PackMemory.For(container * MiB * 60 / 100).PackLength);
     }
 
     [Fact]
@@ -40,10 +41,28 @@ public sealed class PackMemoryTests
         Assert.NotSame(second, next);
     }
 
+    /// <summary>Whoever has written a lot at once must not keep the memory for ever.</summary>
     [Fact]
-    public async Task While_a_slow_target_takes_a_pack_only_as_much_of_the_next_one_is_filled_as_there_is_memory_for()
+    public void No_more_than_one_pack_of_pieces_is_kept_for_the_next()
     {
-        var memory = new PackMemory(48L * MiB);
+        var memory = new PackMemory(0);
+        var inWork = memory.Take();
+        var pieces = Enumerable.Range(0, 40).Select(_ => memory.Take()).ToHashSet(ReferenceEqualityComparer.Instance);
+        memory.Give([.. pieces.Cast<byte[]>()]);
+        Assert.Equal(32, Enumerable.Range(0, 40).Count(_ => pieces.Contains(memory.Take())));
+        Assert.DoesNotContain(inWork, pieces);
+    }
+
+    /// <summary>
+    /// Blocks of 4 MiB while the target takes nothing. With enough memory a repository has its two packs of 32 MiB even when others have used up everything. With little there
+    /// is room for a pack of 16 MiB and two more blocks; the third would be too much.
+    /// </summary>
+    [Theory]
+    [InlineData(0, false, 16, 64)]
+    [InlineData(28, true, 6, 24)]
+    public async Task While_a_slow_target_takes_a_pack_the_next_one_is_filled_as_far_as_there_is_memory_for(int limit, bool isScarce, int expected, int used)
+    {
+        var memory = new PackMemory((long)limit * MiB, isScarce);
         var (isWriting, target) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
         await using var fixture = await RepositoryFixture.CreateAsync();
         await fixture.Engine.DisposeAsync();
@@ -72,12 +91,11 @@ public sealed class PackMemoryTests
         try
         {
             await isWriting.Task.WaitAsync(TimeSpan.FromSeconds(30));
-            // One pack of 32 MiB is on its way; there is room for three more blocks, and with the fourth it would be too much.
-            for (var wait = 0; Volatile.Read(ref done) < 11 && wait < 500; wait++) await Task.Delay(10);
+            for (var wait = 0; Volatile.Read(ref done) < expected && wait < 500; wait++) await Task.Delay(10);
             await Task.Delay(100);
-            Assert.Equal(11, Volatile.Read(ref done));
+            Assert.Equal(expected, Volatile.Read(ref done));
             Assert.False(putting.IsCompleted);
-            Assert.InRange(memory.Used, 44L * MiB, 48L * MiB);
+            Assert.InRange(memory.Used, (long)used * MiB, (used + 4L) * MiB);
         }
         finally { target.SetResult(); }
         await putting.WaitAsync(TimeSpan.FromSeconds(30));
@@ -90,7 +108,7 @@ public sealed class PackMemoryTests
     [Fact]
     public async Task Without_any_memory_left_a_run_still_gets_through()
     {
-        var memory = new PackMemory(0);
+        var memory = new PackMemory(0, isScarce: true);
         await using var fixture = await RepositoryFixture.CreateAsync();
         await fixture.Engine.DisposeAsync();
         fixture.PackMemory = memory;
@@ -110,13 +128,44 @@ public sealed class PackMemoryTests
         await fixture.Engine.DisposeAsync();
         fixture.PackMemory = memory;
         await fixture.OpenAsync();
-        await using (var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "1" }, default))
-        {
-            await session.PutAsync(Blocks(count: 1, length: 3 * MiB), default);
-            Assert.InRange(memory.Used, 3L * MiB, 4L * MiB);
-        }
+        await using var session = await fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = "task/a", RunId = "1" }, default);
+        await session.PutAsync(Blocks(count: 1, length: 3 * MiB), default);
+        Assert.InRange(memory.Used, 3L * MiB, 4L * MiB);
         await fixture.Engine.DisposeAsync();
         Assert.Equal(0, memory.Used);
+    }
+
+    /// <summary>The program goes on, and so would the memory. The pack waits only for the last run that has blocks in it.</summary>
+    [Fact]
+    public async Task What_cancelled_runs_leave_half_filled_is_written_for_the_next_attempt()
+    {
+        var memory = new PackMemory(48L * MiB);
+        await using var fixture = await RepositoryFixture.CreateAsync();
+        await fixture.Engine.DisposeAsync();
+        fixture.PackMemory = memory;
+        await fixture.OpenAsync();
+        var blocks = Blocks(count: 2, length: 3 * MiB);
+        Task<IRepositorySession> OpenAsync(string group) => fixture.Engine.OpenSessionAsync(new SessionRequest { Purpose = SessionPurpose.Backup, Group = group, RunId = "1" }, default);
+        var (first, second) = (await OpenAsync("task/a"), await OpenAsync("task/b"));
+        await first.PutAsync([blocks[0]], default);
+        await second.PutAsync([blocks[1]], default);
+        await first.DisposeAsync();
+        await Task.Delay(100);
+        Assert.InRange(memory.Used, 6L * MiB, 7L * MiB);
+        await second.DisposeAsync();
+        for (var wait = 0; memory.Used > 0 && wait < 500; wait++) await Task.Delay(10);
+        Assert.Equal(0, memory.Used);
+        // Not only in the memory of the program.
+        await fixture.ReopenAsync();
+        await using var next = await OpenAsync("task/a");
+        Assert.DoesNotContain(true, await next.MissingAsync([.. blocks.Select(block => block.Id)], default));
+    }
+
+    [Fact]
+    public void A_lack_of_memory_is_told_in_words_for_people()
+    {
+        Assert.StartsWith("Der Arbeitsspeicher hat nicht gereicht.", MatBu.Services.Repository.MemoryShare.Explain(new OutOfMemoryException()));
+        Assert.Equal("anders", MatBu.Services.Repository.MemoryShare.Explain(new IOException("anders")));
     }
 
     /// <summary>A request lies in memory as a whole. If the pack kept its blocks, one new block would keep all of it; if they were copied beforehand, all of it would lie there twice.</summary>

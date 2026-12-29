@@ -45,6 +45,45 @@ public sealed partial class LineLimitTransferTests
         static async Task SendAsync(Task<HttpResponseMessage> sending) => (await sending).EnsureSuccessStatusCode();
     }
 
+    /// <summary>Each of them would fill the memory the Primary has for one slow site. What it has no room for would come again and again.</summary>
+    [Fact]
+    public async Task Four_jobs_of_a_site_at_once_send_every_block_only_once()
+    {
+        const int faster = 40;
+        var options = Faster(faster) with { RequestBytes = 24 * MiB };
+        Start(fromSite: faster, toSite: null, options);
+        var line = new SiteLine();
+        await using var site = await NewSite.StartAsync(Address, line);
+        var taken = await MeasureAsync(() => Task.WhenAll(Enumerable.Range(0, 4).Select(async job =>
+        {
+            await using var session = await ConnectAsync(Register(await OpenAsync($"task/{job}")), line, options, site: site);
+            await using var pipeline = new ChunkPipeline(session, 64 * MiB, senders: 4, default);
+            for (var number = 0; number < 4; number++) await pipeline.AddAsync(RepositoryFixture.Random(3 * MiB / 2, 10 * job + number), ChunkKind.Data);
+            await pipeline.DrainAsync();
+        })));
+        Assert.Equal(0, line.Repeated);
+        AssertSpeed(24 * MiB, faster, taken);
+    }
+
+    [Fact]
+    public async Task All_jobs_of_the_program_share_its_line()
+    {
+        var line = new SiteLine();
+        using var rig = new SecondaryRig(BackupMethod.Deduplicated, targetInstance: 1, network: line);
+        Directory.CreateDirectory(rig.TargetFolder);
+        await File.WriteAllBytesAsync(Path.Combine(rig.Source, "groß.bin"), RepositoryFixture.Random(MiB, 1));
+        var others = new TaskCompletionSource<bool>();
+        var busy = rig.OnSecondary<SendLimit>().Puts.RunAsync(long.MaxValue / 4, () => others.Task, default);
+
+        var running = rig.RunSuccessfullyAsync();
+        await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(3)));
+        Assert.Equal((false, 0), (running.IsCompleted, line.Sent));
+        others.SetResult(true);
+        await busy;
+        await running;
+        Assert.True(line.Sent > 0);
+    }
+
     [Fact]
     public async Task A_lower_limit_slows_a_block_that_is_on_its_way()
     {
@@ -173,6 +212,15 @@ public sealed partial class LineLimitTransferTests
         }
 
         public SiteLine Line { get; }
+
+        /// <summary>As the worker opens its sessions.</summary>
+        public RepositoryConnectionOptions Sharing(RepositoryConnectionOptions? options)
+        {
+            options ??= new RepositoryConnectionOptions();
+            var limit = _services.GetRequiredService<SendLimit>();
+            limit.PutTime = options.PutTime;
+            return options with { Puts = limit.Puts };
+        }
 
         public static async Task<NewSite> StartAsync(string address, SiteLine? line = null)
         {
