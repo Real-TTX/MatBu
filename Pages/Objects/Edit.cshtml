@@ -100,13 +100,21 @@
 
                 <div class="mat-field--full" data-show-if="#Input_Kind" data-show-value="@WithRepository" hidden="@Hidden(WithRepository)">
                     <div class="mat-field @Ui.Invalid(ViewData, "Input.IsEncrypted")" data-show-if="#Input_Direction" data-show-value="@AsTarget" hidden="@(Model.Input.Direction == ObjectDirection.Source)">
-                        <label class="mat-check">
-                            <input type="checkbox" asp-for="Input.IsEncrypted" disabled="@(!Model.CanChangeEncryption)" />
-                            <span class="mat-check__text"><strong>Sicherungen verschlüsseln</strong><small class="mat-muted">@(Model.CanChangeEncryption
-                                ? "Am Ziel sind dann weder Dateinamen noch Inhalte lesbar. Das lässt sich nach der ersten Sicherung nicht mehr ändern."
-                                : "Hier liegen schon Sicherungen, deshalb lässt sich das nicht mehr ändern.")</small></span>
-                        </label>
-                        @if (!Model.CanChangeEncryption) { <input type="hidden" name="IsEncryptionLocked" value="true" /> }
+                        @if (Model.CanChangeEncryption)
+                        {
+                            <label class="mat-check">
+                                <input type="checkbox" asp-for="Input.IsEncrypted" />
+                                <span class="mat-check__text"><strong>Sicherungen verschlüsseln</strong><small class="mat-muted">Am Ziel sind dann weder Dateinamen noch Inhalte lesbar. Das lässt sich nach der ersten Sicherung nicht mehr ändern.</small></span>
+                            </label>
+                        }
+                        else
+                        {
+                            // No box: inside data-show-if MatUi makes every input usable again.
+                            <span class="mat-label">Verschlüsselung</span>
+                            <div><span class="mat-pill @(Model.Input.IsEncrypted ? "mat-pill--ok" : "mat-pill--plain")">@(Model.Input.IsEncrypted ? "Verschlüsselt" : "Nicht verschlüsselt")</span></div>
+                            <span class="mat-hint">Hier liegen schon Sicherungen, deshalb lässt sich das nicht mehr ändern.</span>
+                            <input type="hidden" name="IsEncryptionLocked" value="true" />
+                        }
                         <span class="mat-error" asp-validation-for="Input.IsEncrypted"></span>
                     </div>
                 </div>

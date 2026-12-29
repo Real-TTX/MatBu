@@ -14,7 +14,7 @@ public class EditModel : AppPageModel
 
     public IReadOnlyList<MatBuInstance> Instances { get; private set; } = [];
     public bool HasStoredSmbCredential { get; private set; }
-    /// <summary>The page has shown the box locked, so it was not sent, whatever has become of the target since.</summary>
+    /// <summary>The page has shown no box, whatever has become of the target since.</summary>
     [BindProperty] public bool IsEncryptionLocked { get; set; }
     /// <summary>Whether the target is encrypted can be chosen only as long as nothing lies there.</summary>
     public bool CanChangeEncryption { get; private set; } = true;

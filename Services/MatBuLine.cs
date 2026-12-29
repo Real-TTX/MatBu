@@ -17,6 +17,8 @@ internal static class MatBuLine
     public static SocketsHttpHandler CreateHandler() => new()
     {
         ConnectTimeout = TimeSpan.FromSeconds(15),
+        // For a body that waits until the Primary has room: longer than that lets it wait (RepositoryConnectionOptions.AnswerWithin).
+        Expect100ContinueTimeout = TimeSpan.FromSeconds(30),
         // Renewed, so that a new address of the other side is noticed.
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         UseCookies = false,

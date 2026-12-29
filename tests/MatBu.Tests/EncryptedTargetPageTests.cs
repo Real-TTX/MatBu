@@ -391,6 +391,9 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         var browser = await site.Admin;
         var page = await ReadAsync(browser, $"/Objects/Edit?id={id}");
         Assert.Contains("name=\"IsEncryptionLocked\"", page);
+        // A box, even a disabled one, could be ticked: MatUi switches the inputs of what it shows on again.
+        Assert.DoesNotContain("name=\"Input.IsEncrypted\"", page);
+        Assert.Matches("mat-pill--ok\">\\s*Verschlüsselt", page);
         site.Update(data => data.TransferJobs.RemoveAll(item => item.Id == 9000 + id));
         Assert.DoesNotContain("name=\"IsEncryptionLocked\"", await ReadAsync(browser, $"/Objects/Edit?id={id}"));
 

@@ -45,6 +45,32 @@ public sealed partial class LineLimitTransferTests
         static async Task SendAsync(Task<HttpResponseMessage> sending) => (await sending).EnsureSuccessStatusCode();
     }
 
+    /// <summary>As behind a target at another site with a slow line: for a while the Primary has no room. Only the first body travels in vain, the next ones wait at the site.</summary>
+    [Fact]
+    public async Task A_block_the_Primary_has_no_room_for_leaves_the_site_only_once_more()
+    {
+        var options = new RepositoryConnectionOptions { AnswerWithin = TimeSpan.FromSeconds(0.3), FirstRetryDelay = TimeSpan.FromSeconds(0.05), LongestRetryDelay = TimeSpan.FromSeconds(0.1) };
+        Start(fromSite: null, toSite: null, options);
+        var line = new SiteLine();
+        await using var session = await ConnectAsync(Register(await OpenAsync("task/a")), line, options);
+        var (chunks, before) = (Chunks(2, 3 * MiB), line.Bytes);
+        var requests = _primary!.Services.GetRequiredService<RepositorySessionRegistry>().Requests;
+        Task<long> sending;
+        using (await requests.ReserveAsync(options.RequestBytes, default))
+        {
+            sending = session.PutAsync([chunks[0]], default);
+            await LoneSecondary.UntilAsync(() => line.Requests >= 9, "The Primary was not asked again");
+            Assert.False(sending.IsCompleted);
+            Assert.InRange(line.Bytes - before, 0, 3.1 * MiB);
+        }
+        await sending;
+        await session.PutAsync([chunks[1]], default);
+        // The first one twice, the second one once.
+        Assert.InRange(line.Bytes - before, 6 * MiB, 9.1 * MiB);
+        using var handler = MatBuLine.CreateHandler();
+        Assert.True(handler.Expect100ContinueTimeout > new RepositoryConnectionOptions().AnswerWithin);
+    }
+
     /// <summary>Each of them would fill the memory the Primary has for one slow site. What it has no room for would come again and again.</summary>
     [Fact]
     public async Task Four_jobs_of_a_site_at_once_send_every_block_only_once()

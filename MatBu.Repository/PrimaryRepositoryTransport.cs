@@ -18,12 +18,15 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
     private const int AskFirstLength = 64 * 1024;
     /// <summary>So often an operation may end with an unexpected error of the Primary until that error counts.</summary>
     private const int MaximumFailures = 4;
+    private static readonly TimeSpan WaitsForRoomFor = TimeSpan.FromMinutes(10);
 
     private readonly PrimaryRepositoryConnection _primary;
     private readonly string _sessionId;
     private readonly ILogger _logger;
     private readonly RepositoryConnectionOptions _options;
     private readonly PutPacer _pacer;
+    /// <summary>When the Primary had no room for a body the last time; 0 = never.</summary>
+    private long _fullAt;
 
     public PrimaryRepositoryTransport(HttpClient client, string primaryEndpoint, string instanceToken, string sessionId, ILogger logger, RepositoryConnectionOptions? options = null, bool isComputer = false)
     {
@@ -43,6 +46,12 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
     }
 
     public int PreferredPutLength => _pacer.Length;
+
+    /// <summary>
+    /// A Primary that passes blocks on to another site with a slow line often has no room, and says so only when a body has travelled in vain. After the first time each one
+    /// waits until the Primary begins to read it.
+    /// </summary>
+    private bool WaitsForRoom => Volatile.Read(ref _fullAt) is not 0 and var at && Stopwatch.GetElapsedTime(at) < WaitsForRoomFor;
 
     public Task<byte[]> InvokeAsync(string operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken) => RepeatAsync(HttpMethod.Post, operation, body, cancellationToken);
 
@@ -68,7 +77,7 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
             try
             {
                 (string, string)[] headers = isSent ? [(RepositoryHeaders.Request, requestId), (RepositoryHeaders.Repeat, "1")] : [(RepositoryHeaders.Request, requestId)];
-                using var response = await _primary.SendAsync(method, path, isSent ? default : body, headers, cancellationToken);
+                using var response = await _primary.SendAsync(method, path, isSent ? default : body, headers, cancellationToken, waitsForRoom: !isSent && body.Length > AskFirstLength && WaitsForRoom);
                 switch (response.StatusCode)
                 {
                     case HttpStatusCode.OK when response.State == RepositoryHeaders.Ok:
@@ -95,7 +104,12 @@ public sealed class PrimaryRepositoryTransport : IPacedTransport
                         throw Refused(response);
                 }
             }
-            catch (PrimaryUnavailableException exception) { problem = exception; }
+            catch (PrimaryUnavailableException exception)
+            {
+                problem = exception;
+                // Any other problem may come from something in between that cannot wait like this.
+                Volatile.Write(ref _fullAt, exception.IsFull ? Stopwatch.GetTimestamp() : 0);
+            }
             // Kept apart from the exceptions of the line: an error of the repository is an IOException too, and must not be repeated.
             catch (AnsweredException exception) { throw exception.InnerException!; }
 
@@ -154,7 +168,11 @@ internal static class RepositoryHeaders
 }
 
 /// <summary>The Primary cannot be reached at the moment, or something in between has answered; the same request may succeed a little later.</summary>
-internal sealed class PrimaryUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
+internal sealed class PrimaryUnavailableException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>The Primary itself has answered: it has no memory for the body at the moment.</summary>
+    public bool IsFull { get; init; }
+}
 
 /// <summary>Single requests to the Primary, with the token of this Secondary, that end only when nothing moves any more.</summary>
 internal sealed class PrimaryRepositoryConnection(HttpClient client, string endpoint, string token, RepositoryConnectionOptions options, bool isComputer = false)
@@ -162,7 +180,8 @@ internal sealed class PrimaryRepositoryConnection(HttpClient client, string endp
     private readonly string _base = endpoint.TrimEnd('/') + (isComputer ? "/api/desktop/v1/" : "/api/secondary/repository/v1/");
 
     /// <summary><see cref="PrimaryUnavailableException"/> for everything that may be over in a moment. Every other answer is the caller's to judge.</summary>
-    public async Task<PrimaryResponse> SendAsync(HttpMethod method, string path, ReadOnlyMemory<byte> body, IEnumerable<(string Name, string Value)> headers, CancellationToken cancellationToken)
+    /// <param name="waitsForRoom">The body leaves only when the Primary begins to read it (100-continue).</param>
+    public async Task<PrimaryResponse> SendAsync(HttpMethod method, string path, ReadOnlyMemory<byte> body, IEnumerable<(string Name, string Value)> headers, CancellationToken cancellationToken, bool waitsForRoom = false)
     {
         StallGuard? guard = new StallGuard(options.StallTimeout, cancellationToken);
         HttpResponseMessage? response = null;
@@ -173,9 +192,10 @@ internal sealed class PrimaryRepositoryConnection(HttpClient client, string endp
             else request.Headers.TryAddWithoutValidation(RepositoryHeaders.Token, token);
             foreach (var (name, value) in headers) request.Headers.TryAddWithoutValidation(name, value);
             if (method != HttpMethod.Get) request.Content = new PacedContent(body, guard.Moved);
+            if (waitsForRoom) request.Headers.ExpectContinue = true;
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, guard.Token);
             guard.Moved();
-            if (IsUnavailable(response)) throw new PrimaryUnavailableException($"HTTP {(int)response.StatusCode}");
+            if (IsUnavailable(response)) throw new PrimaryUnavailableException($"HTTP {(int)response.StatusCode}") { IsFull = response.Headers.TryGetValues(RepositoryHeaders.Status, out var status) && status.Contains(RepositoryHeaders.Busy) };
             var result = new PrimaryResponse(response, guard, options);
             (response, guard) = (null, null);
             return result;
@@ -191,7 +211,7 @@ internal sealed class PrimaryRepositoryConnection(HttpClient client, string endp
     // An answer that MatBu did not give comes from something in between. A missing path is the exception: that is also how an older Primary answers.
     private static bool IsUnavailable(HttpResponseMessage response) => response.StatusCode switch
     {
-        HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout => true,
+        HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout or HttpStatusCode.ExpectationFailed => true,
         // Cloudflare: 520 to 527 mean that it does not reach the server behind it.
         >= (HttpStatusCode)520 and <= (HttpStatusCode)527 => true,
         HttpStatusCode.OK or HttpStatusCode.Accepted or HttpStatusCode.NoContent or HttpStatusCode.Conflict => !response.Headers.Contains(RepositoryHeaders.Status),

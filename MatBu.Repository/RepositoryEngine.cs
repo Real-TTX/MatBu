@@ -1059,7 +1059,7 @@ public sealed partial class RepositoryEngine : IAsyncDisposable
 
           repository.json   Kennung des Repositorys
           snapshots/        eine Datei je Version (JSON): was gesichert wurde und aus welchen Blöcken es besteht
-          packs/            die Blöcke, komprimiert, in Dateien von etwa 32 MB
+          packs/            die Blöcke, komprimiert, in Dateien von 16 bis 32 MB
           owner/            welches MatBu hier zuletzt geschrieben hat
           marks/            Notizen und Schutz einzelner Versionen
           trash/            Gelöschtes, bleibt noch drei Tage („Speicher freigeben“ leert den Ordner sofort)
