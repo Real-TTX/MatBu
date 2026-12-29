@@ -28,10 +28,19 @@ await using var receiver = new ProxmoxReceiver(backend, new ProxmoxReceiverOptio
     TempFolder = Path.Combine(Path.GetTempPath(), "matbu-pve"), InstanceName = "Test", MatBuVersion = Assembly.GetExecutingAssembly().GetName().Version!.ToString()
 }, logging);
 await receiver.StartAsync();
+// The second way in: MatBu's own web server, without encryption, behind a reverse proxy (as in MatBu's Program.cs).
+var web = WebApplication.CreateSlimBuilder();
+web.Logging.ClearProviders();
+web.WebHost.UseUrls("http://+:9293");
+await using var site = web.Build();
+site.MapWhen(http => ProxmoxReceiver.IsForReceiver(http.Request.Path), branch => branch.Run(async http => { if (!await receiver.HandleAsync(http)) http.Response.StatusCode = 503; }));
+await site.StartAsync();
 await File.WriteAllTextAsync(Path.Combine(folder, "fingerprint"), receiver.Fingerprint);
 var stopped = new TaskCompletionSource();
 using var signal = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, context => { context.Cancel = true; stopped.TrySetResult(); });
 await stopped.Task;
+receiver.CloseSessions();
+await site.StopAsync();
 await receiver.StopAsync();
 
 internal sealed class Backend(RepositoryEngine engine) : IProxmoxReceiverBackend

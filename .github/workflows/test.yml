@@ -21,6 +21,23 @@ jobs:
       - name: Test the Time Machine server with the real Samba
         run: bash tests/timemachine/run.sh
 
+  proxmox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        way: ['client vm', 'proxy']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the receiver with the real clients of Proxmox
+        working-directory: tests/proxmox
+        run: |
+          docker build -q -t mbspike-client -f client.Dockerfile . & docker build -q -t mbspike-qemu -f qemu.Dockerfile . & wait
+          bash run.sh ${{ matrix.way }} 2>&1 | tee /tmp/run.log
+          # The disk of the VM came back as it was, and nothing in the store is damaged.
+          grep -q 'is identical' /tmp/run.log && grep -q 'image is identical' /tmp/run.log && ! grep -qE 'REPORT .*slow.* FAILED' /tmp/run.log
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30

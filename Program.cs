@@ -173,6 +173,8 @@ if (app.Environment.IsDevelopment() || MatBuVersion.Channel == "local")
 app.UseExceptionHandler();
 app.UseForwardedHeaders();
 if (app.Environment.IsProduction()) app.UseHsts();
+// Proxmox hosts send their backups to the address of MatBu, through the same reverse proxy as everybody. The receiver checks their token itself.
+app.MapWhen(http => ProxmoxReceiver.IsForReceiver(http.Request.Path), branch => branch.Run(http => http.RequestServices.GetRequiredService<ProxmoxReceiverHost>().HandleAsync(http)));
 app.UseStaticFiles();
 app.UseRouting();
 app.UseRateLimiter();

@@ -24,8 +24,9 @@ public sealed record ProxmoxAccessRow(ProxmoxAccess Access, string? CopyTargetNa
     /// <summary>The name of the storage in Proxmox.</summary>
     public string StorageName => "matbu-" + Access.Name;
 
-    public string CommandFor(string server, string? secret) =>
-        $"pvesm add pbs {StorageName} --server {server} --port {Access.ReceiverPort} --datastore {Access.Name} --username '{Access.TokenId}' --password '{secret ?? "<Token>"}' --fingerprint '{Access.ReceiverFingerprint}' --content backup --prune-backups keep-all=1";
+    /// <summary>Behind a proxy Proxmox checks the certificate of that proxy, like a browser; the receiver's own one it only knows by the fingerprint.</summary>
+    public string CommandFor(ProxmoxAddress address, string? secret) =>
+        $"pvesm add pbs {StorageName} --server {address.Server} --port {address.Port} --datastore {Access.Name} --username '{Access.TokenId}' --password '{secret ?? "<Token>"}'{(address.IsHttps ? "" : $" --fingerprint '{Access.ReceiverFingerprint}'")} --content backup --prune-backups keep-all=1";
 }
 
 /// <summary>The page of a repository: its state, its versions, the accesses for Proxmox and the jobs whose old versions are held.</summary>

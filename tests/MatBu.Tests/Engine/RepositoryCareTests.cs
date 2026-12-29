@@ -306,7 +306,10 @@ public sealed class RepositoryCareTests
             Assert.True(row.IsReady, row.Access.ReceiverMessage);
             Assert.DoesNotContain(secret!, row.Access.SecretHash);
             Assert.Equal($"pvesm add pbs matbu-pve-buero --server nas.lan --port {row.Access.ReceiverPort} --datastore pve-buero --username 'matbu@pbs!pve-buero' --password '{secret}' --fingerprint '{row.Access.ReceiverFingerprint}' --content backup --prune-backups keep-all=1",
-                row.CommandFor("nas.lan", secret));
+                row.CommandFor(new ProxmoxAddress("nas.lan", row.Access.ReceiverPort, IsHttps: false), secret));
+            // Behind a proxy it is the certificate of the proxy that counts, not the receiver's own.
+            Assert.Equal($"pvesm add pbs matbu-pve-buero --server matbu.example.de --port 443 --datastore pve-buero --username 'matbu@pbs!pve-buero' --password '{secret}' --content backup --prune-backups keep-all=1",
+                row.CommandFor(ProxmoxAddress.Parse("https://matbu.example.de")!, secret));
             await UntilAsync(() => AskAsync(row.Access, secret!).Result == HttpStatusCode.OK, () => AskAsync(row.Access, secret!).Result.ToString());
 
             var renewed = RepositoryLogic.RenewSecret(biz, 2, id);
@@ -454,6 +457,21 @@ public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBu
             Assert.Matches("--password '[0-9a-f]{48}'", page);
             page = await ReadAsync(browser, "/Objects/Repository?id=50");
             Assert.Contains("--password '<Token>'", page);
+            Assert.Contains("--fingerprint", page);
+
+            // The address of the settings stands in the command, and a wrong one is refused.
+            var settings = await ReadAsync(browser, "/Settings/General");
+            var wrong = await PostAsync(browser, "/Settings/General?handler=Save", settings, ("Input.TimeZoneId", "Europe/Berlin"), ("Input.ProxmoxAddress", "https://matbu.example.de/pfad"));
+            Assert.Contains("ohne Pfad dahinter", WebUtility.HtmlDecode(await wrong.Content.ReadAsStringAsync()));
+            await PostAsync(browser, "/Settings/General?handler=Save", settings, ("Input.TimeZoneId", "Europe/Berlin"), ("Input.ProxmoxAddress", "https://matbu.example.de/"));
+            page = await ReadAsync(browser, "/Objects/Repository?id=50");
+            Assert.Contains("--server matbu.example.de --port 443", page);
+            Assert.DoesNotContain("--fingerprint", page);
+
+            // Proxmox is answered at the address of MatBu itself: by the receiver, not by the sign-in of the pages. Two slashes come from the client written in Rust.
+            using var proxmox = site.Browser();
+            Assert.Equal("{\"data\":{\"pong\":true}}", await (await proxmox.GetAsync("/api2/json/ping")).Content.ReadAsStringAsync());
+            Assert.Equal(HttpStatusCode.Unauthorized, (await proxmox.GetAsync("http://localhost//api2/json/version")).StatusCode);
             Assert.DoesNotMatch("--password '[0-9a-f]{48}'", page);
 
             // Only targets have one, and nothing goes to people who are not signed in.

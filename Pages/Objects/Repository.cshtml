@@ -200,7 +200,7 @@ else if (view.Groups.Count > 0)
     <div class="mat-card__head"><icon name="server" /><h2 class="mat-card__title">Direkt von Proxmox sichern</h2></div>
     <div class="mat-card__body mat-stack">
         <p>Proxmox VE spricht MatBu wie einen Proxmox Backup Server an und schickt von laufenden VMs nur die geänderten Blöcke. Jeder Proxmox-Server oder -Cluster bekommt einen eigenen Zugang.</p>
-        <p class="mat-hint">Nur für Proxmox im selben Netz wie dieses Ziel einrichten, denn nach einer Unterbrechung beginnt es von vorn. An einen anderen Standort bringt die Versionen das zweite Ziel.</p>
+        <p class="mat-hint">Am besten im selben Netz wie dieses Ziel. Über das Internet geht es auch, aber bricht die Leitung ab, beginnt das Backup dieses Gastes von vorn.</p>
         @foreach (var row in view.Accesses)
         {
             var access = row.Access;
@@ -223,12 +223,14 @@ else if (view.Groups.Count > 0)
                     @if (access.ReceiverFingerprint.Length > 0 && (secret is not null || Model.CanEdit))
                     {
                         var commandId = $"proxmox-command-{access.Id}";
+                        var address = Model.AddressFor(access);
                         <details class="mat-collapse" open="@(secret is not null)">
                             <summary>Befehl für Proxmox<icon name="chevron-down" class="mat-accordion__chev" /></summary>
                             <div class="mat-accordion__body mat-stack">
-                                <pre class="mat-code" id="@commandId"><code>@row.CommandFor(Model.Server, secret)</code></pre>
+                                <pre class="mat-code" id="@commandId"><code>@row.CommandFor(address, secret)</code></pre>
                                 <div class="mat-row"><button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#@commandId"><icon name="copy" /><span>Befehl kopieren</span></button></div>
-                                <p class="mat-hint">Danach in Proxmox unter „Datacenter → Backup“ den Storage „@row.StorageName“ wählen, oder hier einen Job mit Proxmox als Quelle anlegen. Der Port @access.ReceiverPort muss von Proxmox aus erreichbar sein@(Model.IsOnPrimary ? ": In der docker-compose.yml von MatBu dazu unter „ports“ die Zeile mit diesem Port einschalten und den Container neu starten." : ". Das Compose der Secondary (Instanzen → Setup & Compose) enthält ihn, sobald es diesen Zugang gibt; dort einmal neu einspielen.")</p>
+                                <p class="mat-hint">Danach in Proxmox unter „Datacenter → Backup“ den Storage „@row.StorageName“ wählen, oder hier einen Job mit Proxmox als Quelle anlegen.@if (!address.IsHttps) {<text> Der Port @access.ReceiverPort muss von Proxmox aus erreichbar sein@(Model.IsOnPrimary ? ": In der docker-compose.yml von MatBu dazu unter „ports“ die Zeile mit diesem Port einschalten und den Container neu starten." : ". Das Compose der Secondary (Instanzen → Setup & Compose) enthält ihn, sobald es diesen Zugang gibt; dort einmal neu einspielen.")</text>}</p>
+                                @if (Model.IsOnPrimary) { <p class="mat-hint">Proxmox sendet @(address.IsHttps ? "über HTTPS an die normale Adresse von MatBu" : "direkt an den eigenen Port"). Ändern: @if (Model.IsAdmin) {<a asp-page="/Settings/General" asp-fragment="proxmox">Einstellungen → Allgemein</a>} else {<text>Einstellungen → Allgemein</text>}.</p> }
                             </div>
                         </details>
                     }

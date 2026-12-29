@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace MatBu.Services.ProxmoxReceiver;
@@ -47,6 +48,7 @@ public sealed record ProxmoxReceiverOptions
 /// <summary>
 /// Takes backups directly from Proxmox VE: it speaks the documented protocol of a Proxmox Backup Server, so a Proxmox host can use MatBu as a storage and sends
 /// only what has changed. A web server of its own beside the one of MatBu: other port, other certificate, other login. Its failure never concerns the rest.
+/// The same requests may also come in through MatBu's own web server (<see cref="HandleAsync(HttpContext)"/>), which stands behind a reverse proxy.
 /// </summary>
 public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxReceiverOptions options, ILoggerFactory loggerFactory) : IAsyncDisposable
 {
@@ -56,6 +58,7 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
     private const int MiB = 1024 * 1024;
     private const int ConnectionWindow = 16 * MiB;
     private const int MaximumStreams = 64;
+    private const string StoppedMessage = "MatBu wurde während der Sicherung beendet.";
     private static readonly object PatienceKey = new();
     /// <summary>For a connection until its first request: nobody shall hold many of them without ever showing a token.</summary>
     private static readonly TimeSpan FirstRequestPatience = TimeSpan.FromSeconds(30);
@@ -77,6 +80,23 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
 
     /// <summary>Ends the backups and restores that are open at this datastore.</summary>
     public void Abort(string datastore, string reason) => _bridge?.Abort(datastore, reason);
+
+    /// <summary>The path of every call a Proxmox client makes from outside. The client written in Rust sends "//api2/json/…" for some.</summary>
+    public static bool IsForReceiver(PathString path) => (path.Value ?? "").AsSpan().TrimStart('/').StartsWith("api2/", StringComparison.Ordinal);
+
+    /// <summary>Answers a request that came to the web server of MatBu; false while the receiver does not run.</summary>
+    public async Task<bool> HandleAsync(HttpContext http)
+    {
+        if (_api is not { } api) return false;
+        // As on the own port: a guest that writes nothing or a busy line is no attack.
+        if (http.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } requestRate) requestRate.MinDataRate = null;
+        if (http.Features.Get<IHttpMinResponseDataRateFeature>() is { } responseRate) responseRate.MinDataRate = null;
+        await HandleAsync(http, api);
+        return true;
+    }
+
+    /// <summary>Ends the running backups and lets no new one begin, because MatBu is about to stop.</summary>
+    public void CloseSessions() => _bridge?.Close(StoppedMessage);
 
     /// <summary>Starts to listen. An error (port taken, folder not writable) is thrown with a German message; the receiver can be started again afterwards.</summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -271,7 +291,7 @@ public sealed class ProxmoxReceiver(IProxmoxReceiverBackend backend, ProxmoxRece
             if (_app is not { } app) return;
             await _stopping!.CancelAsync();
             await _housekeeping;
-            _bridge!.Close("MatBu wurde während der Sicherung beendet.");
+            _bridge!.Close(StoppedMessage);
             await _api!.WaitForSessionsAsync(TimeSpan.FromSeconds(10));
             try { await app.StopAsync(cancellationToken); }
             finally

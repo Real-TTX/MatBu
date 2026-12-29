@@ -89,6 +89,11 @@ public static class SettingsLogic
             throw new BizException("Die gewählte Zeitzone ist auf diesem System nicht bekannt.", "Input.TimeZoneId");
         }
 
+        if (!string.IsNullOrWhiteSpace(input.ProxmoxAddress) && Services.ProxmoxReceiver.ProxmoxAddress.Parse(input.ProxmoxAddress) is null)
+        {
+            throw new BizException("Bitte https://name, https://name:port oder für den direkten Weg name:port eintragen, ohne Pfad dahinter.", "Input.ProxmoxAddress");
+        }
+
         return Persist(() => biz.Service<GeneralSettingsStore>().Save(input));
     }
 

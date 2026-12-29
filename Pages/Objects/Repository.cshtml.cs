@@ -2,6 +2,9 @@ using System.Text;
 using MatBu.Controls;
 using MatBu.Logic;
 using MatBu.Models;
+using MatBu.Services;
+using MatBu.Services.ProxmoxReceiver;
+using MatPlatform;
 using Microsoft.AspNetCore.Mvc;
 
 namespace MatBu.Pages.Objects;
@@ -37,6 +40,7 @@ public class RepositoryModel : AppPageModel
     public (long AccessId, string Secret)? NewSecret { get; private set; }
 
     public bool CanEdit => Biz.CanEdit;
+    public bool IsAdmin => Biz.IsAdmin;
     public bool CanShowKey => Biz.IsAdmin && View.Key == RepositoryKeyState.Ready;
     public RepositoryGroup? Shown => View.Groups.FirstOrDefault(item => item.Key == Group);
     public bool IsBusy => View.Activity.Length > 0;
@@ -44,7 +48,9 @@ public class RepositoryModel : AppPageModel
     public IReadOnlyList<string> RetentionChoices => BackupTaskLogic.RetentionChoices;
     /// <summary>The address Proxmox reaches this MatBu at. That of a Secondary is not known here.</summary>
     public bool IsOnPrimary => View.Instance.Role == InstanceRole.Primary;
-    public string Server => IsOnPrimary ? Request.Host.Host : "<Adresse von " + View.Instance.Name + ">";
+    public ProxmoxAddress AddressFor(ProxmoxAccess access) => IsOnPrimary
+        ? ProxmoxAddress.Resolve(Biz.Service<GeneralSettingsStore>().Read().ProxmoxAddress, Biz.Service<MatPlatformSettings>().AppPublicUrl, Request.IsHttps, Request.Host, access.ReceiverPort)
+        : new ProxmoxAddress("<Adresse von " + View.Instance.Name + ">", access.ReceiverPort, IsHttps: false);
 
     public ActionBarModel Actions => new(
     [

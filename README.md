@@ -237,7 +237,7 @@ Es gibt drei Wege. Empfohlen ist der erste.
 
 | Weg | Backup-Methode | Übertragen werden | Zusätzlich nötig |
 |---|---|---|---|
-| Direkt in MatBu | Deduplizierend | nur geänderte Blöcke | Port 8007 von Proxmox zu MatBu |
+| Direkt in MatBu | Deduplizierend | nur geänderte Blöcke | nichts, wenn MatBu über HTTPS erreichbar ist; sonst Port 8007 |
 | Über einen gemeinsamen Dump-Ordner | Full, Incremental, Differential | der ganze Dump | gemeinsamer Ordner mit Platz für einen vollen Dump |
 | In einen Proxmox Backup Server | Proxmox Native (PBS) | nur geänderte Blöcke | ein eigener PBS |
 
@@ -247,9 +247,11 @@ MatBu verhält sich gegenüber Proxmox wie ein Proxmox Backup Server. Proxmox li
 
 **Das Ziel gehört in das Netz von Proxmox.** Proxmox kennt nur die Blöcke der letzten vollständigen Version; reißt die Verbindung ab, schickt es alles seitdem noch einmal. Über eine Leitung, die täglich getrennt wird, kommt ein großes erstes Backup so nie an. Für einen anderen Standort deshalb ein MatBu (Primary oder Secondary) neben Proxmox stellen, dorthin sichern und im Proxmox-Zugang ein zweites Ziel am anderen Standort wählen: Dieses Kopieren setzt nach einer Unterbrechung fort.
 
-1. Den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Zugang gibt; dort einmal neu einspielen.
+1. Die Adresse: Proxmox sendet in der Regel über **HTTPS an die normale Adresse von MatBu**, durch denselben Reverse-Proxy wie die Oberfläche. Ein eigener Port ist dafür nicht nötig, und Proxmox prüft das Zertifikat des Proxys (es muss öffentlich gültig oder dem Proxmox-Server bekannt sein). Unter **Einstellungen → Allgemein → Adresse für Proxmox** lässt sich eine andere eintragen: `https://name` oder `https://name:port` für den Weg über einen Proxy, `name:port` für den direkten Weg. Was der Proxy können muss, steht [weiter unten](#hinter-einem-reverse-proxy).
+
+   Nur für den direkten Weg den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Zugang gibt; dort einmal neu einspielen.
 2. **Objects → Ziel → Repository → Direkt von Proxmox sichern → Zugang erstellen.** Jeder Cluster und jeder einzelne Proxmox-Server braucht einen eigenen Zugang, damit sich gleiche VM-Nummern nicht vermischen. Aufbewahrung und zweite Kopie stehen im Zugang.
-3. Den angezeigten Befehl (`pvesm add pbs …`) auf einem Proxmox-Server als root ausführen. Er enthält Adresse, Token und Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter.
+3. Den angezeigten Befehl (`pvesm add pbs …`) auf einem Proxmox-Server als root ausführen. Er enthält Adresse und Token, beim direkten Weg auch den Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter.
 4. In Proxmox unter **Datacenter → Backup** den neuen Storage `matbu-<Zugang>` wählen. Oder in MatBu einen Job mit Proxmox als Quelle und der Methode **Deduplizierend** anlegen; dann startet MatBu das Backup, und das API-Token braucht `VM.Audit` und `VM.Backup` für die Gäste sowie `Datastore.AllocateSpace` und `Datastore.Audit` auf diesem Storage.
 
 Wiederhergestellt wird in Proxmox selbst: den Storage öffnen, unter **Backups** die Version wählen und **Wiederherstellen**. Einzelne Festplatten (Rohabbild) und die Konfiguration lassen sich auch im Datei-Explorer von MatBu herunterladen.
@@ -259,6 +261,14 @@ Alte Versionen löscht MatBu, nicht Proxmox; der Befehl setzt dafür `keep-all=1
 Läuft auf dem Rechner bereits ein Proxmox Backup Server, ist Port 8007 belegt. Dann bekommt MatBu über `MATBU_PROXMOX_PORT` einen anderen, und im Compose steht außen wie innen dieselbe Nummer (z. B. `"8017:8017"`).
 
 Geprüft ist das an einem echten Proxmox-VE-Server (9.2) mit laufenden Gästen: eine VM mit 32 GB (erstes Backup unter zwei Minuten, jedes weitere wenige Sekunden), ein Container, eine Platte mit 1 TB, Fleecing, die Rückholung einzelner Dateien und die Live-Wiederherstellung. Die wiederhergestellten Gäste starten, ihr Inhalt ist unverändert. Bricht ein Backup ab, startet MatBu dabei neu oder ist das Ziel voll, ist nur dieser Lauf verloren: Der Gast läuft weiter, der Grund steht in der Liste der Läufe, und das nächste Backup gelingt. Ist die Primary gerade nicht erreichbar, reicht die Secondary den Grund bis zu 30 Tage lang nach. Vor dem Produktiveinsatz trotzdem einmal einen eigenen Gast wiederherstellen.
+
+#### Hinter einem Reverse-Proxy
+
+Proxmox schaltet die Verbindung für ein Backup auf ein eigenes Protokoll um (`Upgrade: proxmox-backup-protocol-v1`, HTTP/1.1) und hält sie offen, bis der Gast fertig ist.
+
+- **Caddy** kann das ohne weitere Angaben. Caddy trennt solche Verbindungen aber, wenn seine Konfiguration neu geladen wird; `stream_close_delay 24h` im `reverse_proxy` lässt laufende Backups zu Ende gehen.
+- **nginx** braucht `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`, `proxy_set_header Connection $connection_upgrade` (wie für WebSockets) und lange Zeiten bei `proxy_read_timeout` und `proxy_send_timeout`.
+- Eine Anmeldung, die der Proxy selbst verlangt, muss `/api2/` ausnehmen. Dort prüft MatBu das Token des Zugangs.
 
 ### Über einen gemeinsamen Dump-Ordner
 
@@ -440,6 +450,8 @@ Die zugehörigen `MATBU_*`-Variablen (`MATBU_TRANSFER_BACKLOG_HIGH_MIB`, `MATBU_
 ### Allgemeine Einstellungen (UI)
 
 Die Zeitzone für den Backup-Zeitplan wird unter **Einstellungen → Allgemein** (Admin) gewählt und im Datenvolumen (`/data/general-settings.json`) gespeichert. Tägliche/wöchentliche Zeitpläne werden in dieser Zeitzone interpretiert, und die Oberfläche zeigt alle Zeiten in ihr an (Standard `Europe/Berlin`), unabhängig von der Zeitzone des Containers. Die Variable `MATBU_TIME_ZONE` dient nur noch als Startwert.
+
+Auf derselben Seite steht die **Adresse für Proxmox** (siehe [Direkt in MatBu](#direkt-in-matbu)). Leer gilt `MAT_PUBLIC_URL`, sonst die HTTPS-Adresse, unter der MatBu gerade geöffnet ist.
 
 ## Monitoring-API
 

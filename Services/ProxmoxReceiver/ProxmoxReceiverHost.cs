@@ -18,7 +18,7 @@ public sealed class ProxmoxReceiverHost(
     ReceiverReports reports,
     ILoggerFactory loggers,
     string dataPath,
-    string instanceName) : BackgroundService, IProxmoxReceiverBackend
+    string instanceName) : BackgroundService, IHostedLifecycleService, IProxmoxReceiverBackend
 {
     internal const string WaitsForKey = "MatBu wurde hier neu gestartet und wartet auf den Schlüssel des Repositorys vom Primary. Bitte gleich noch einmal versuchen.";
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
@@ -28,12 +28,32 @@ public sealed class ProxmoxReceiverHost(
     private readonly SemaphoreSlim _turn = new(1, 1);
     private readonly ConcurrentDictionary<string, string> _repositoryIds = new(StringComparer.Ordinal);
     private volatile ReceiverSettings _settings = new();
-    private ProxmoxReceiver? _receiver;
+    private volatile ProxmoxReceiver? _receiver;
 
     /// <summary>Tests take any free port.</summary>
     public int? Port { get; init; }
 
     public ReceiverState State { get; private set; } = new();
+
+    /// <summary>A request of a Proxmox host that came to the address of MatBu itself.</summary>
+    public async Task HandleAsync(HttpContext http)
+    {
+        if (_receiver is { } receiver && await receiver.HandleAsync(http)) return;
+        http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        http.Response.ContentType = "text/plain; charset=utf-8";
+        await http.Response.WriteAsync("MatBu nimmt gerade keine Sicherungen von Proxmox an. Gibt es dort einen Zugang, bitte gleich noch einmal versuchen.", http.RequestAborted);
+    }
+
+    public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Before the web server of MatBu stops: it would wait for the backups that run through it, until the container is killed.</summary>
+    public Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        _receiver?.CloseSessions();
+        return Task.CompletedTask;
+    }
 
     // ---- Settings and life --------------------------------------------------------------------------------------------------------
 

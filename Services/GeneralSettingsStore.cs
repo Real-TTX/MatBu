@@ -4,12 +4,15 @@ namespace MatBu.Services;
 
 /// <summary>
 /// Global application settings edited in the UI (Settings → Allgemein) and persisted as JSON in the shared data
-/// volume so both the web and the transfer-worker process observe the same values. Currently just the schedule
-/// time zone (formerly the MATBU_TIME_ZONE env var, which now only seeds the initial default).
+/// volume so both the web and the transfer-worker process observe the same values: the schedule time zone (formerly
+/// the MATBU_TIME_ZONE env var, which now only seeds the initial default) and the address for Proxmox.
 /// </summary>
 public sealed class GeneralSettings
 {
     public string TimeZoneId { get; set; } = "Europe/Berlin";
+
+    /// <summary>Where Proxmox hosts reach this MatBu (<see cref="ProxmoxReceiver.ProxmoxAddress"/>); empty = MatBu's own HTTPS address.</summary>
+    public string? ProxmoxAddress { get; set; }
 
     public static GeneralSettings FromEnvironmentDefaults() => new()
     {
@@ -52,7 +55,7 @@ public sealed class GeneralSettingsStore
 
     public GeneralSettings Save(GeneralSettings input)
     {
-        var normalized = new GeneralSettings { TimeZoneId = string.IsNullOrWhiteSpace(input.TimeZoneId) ? "Europe/Berlin" : input.TimeZoneId.Trim() };
+        var normalized = new GeneralSettings { TimeZoneId = string.IsNullOrWhiteSpace(input.TimeZoneId) ? "Europe/Berlin" : input.TimeZoneId.Trim(), ProxmoxAddress = (input.ProxmoxAddress ?? "").Trim().TrimEnd('/') };
         lock (_gate)
         {
             DurableFile.Write(_path, JsonSerializer.Serialize(normalized, JsonOptions));

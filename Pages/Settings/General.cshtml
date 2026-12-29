@@ -34,5 +34,20 @@
         </div>
     </section>
 
+    <section class="mat-card" id="proxmox">
+        <div class="mat-card__head"><icon name="server" /><h2 class="mat-card__title">Backups direkt von Proxmox</h2></div>
+        <div class="mat-card__body mat-stack">
+            <div class="mat-form__grid">
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.ProxmoxAddress")">
+                    <label class="mat-label" asp-for="Input.ProxmoxAddress">Adresse für Proxmox</label>
+                    <input class="mat-input" asp-for="Input.ProxmoxAddress" placeholder="@Model.AutomaticProxmoxAddress" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300" />
+                    <span class="mat-hint">Leer lassen für die normale HTTPS-Adresse von MatBu. Für den direkten Weg ohne Reverse-Proxy <code>name:port</code> eintragen, zum Beispiel <code>nas.lan:8007</code>.</span>
+                    <span class="mat-error" asp-validation-for="Input.ProxmoxAddress"></span>
+                </div>
+            </div>
+            <p class="mat-hint">Steht im Befehl eines neuen Zugangs. In Proxmox schon eingerichtete Storages ändern sich nicht.</p>
+        </div>
+    </section>
+
     <partial name="_ActionBar" model="Model.Actions" />
 </form>
