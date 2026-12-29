@@ -37,8 +37,9 @@ for part in "${@:-client vm proxy}"; do for name in $part; do
       ACCESS="-e PBS_REPOSITORY=matbu@pbs!pve1@mbpve-proxy:443:store1 -e PBS_PASSWORD=$MATBU_TEST_SECRET -e SSL_CERT_FILE=/data/root.crt -v $DATA:/data"
       client all; qemu all; client vm "$(cat "$DATA/vm.sha")"
       docker run --rm --name mbpve-client --network $NET $LIMITS $ACCESS -v "$PWD:/t:ro" mbspike-client bash /t/client.sh slow > "$PWD/slow.log" 2>&1 & W=$!
-      sleep 30; { cat "$DATA/Caddyfile"; echo 'http://other.example { respond "new" }'; } | docker exec -i mbpve-proxy caddy reload --force --adapter caddyfile --config - 2>&1 | grep -i error
-      echo "=== Caddy has a new configuration in the middle of a backup"; wait $W; tail -5 "$PWD/slow.log"; rm -f "$PWD/slow.log"; server; docker rm -f mbpve-proxy >/dev/null;;
+      sleep 30; { cat "$DATA/Caddyfile"; printf 'http://mbpve-proxy {\n  respond /new "new"\n}\n'; } | docker exec -i mbpve-proxy caddy reload --force --adapter caddyfile --config - 2>&1 | grep -i error
+      # The answer of the new configuration proves that it is in force.
+      echo "=== Caddy has a new configuration in the middle of a backup: $(docker exec mbpve-proxy wget -qO- http://mbpve-proxy/new), running: $(docker ps -q -f name=mbpve-client | wc -l)"; wait $W; tail -5 "$PWD/slow.log"; rm -f "$PWD/slow.log"; server; docker rm -f mbpve-proxy >/dev/null;;
     # The target stops taking anything in the middle of a backup: the guest must be able to write again after a minute.
     hang) qemu hang; rm -f "$DATA/hang";;
     # A Proxmox host that lost its power: the connection is open, but nobody is there any more. A slow backup shows that the living are not cut off.
