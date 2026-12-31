@@ -263,7 +263,7 @@ public sealed class DesktopRuns(PersistentStore store, RepositoryAccess reposito
             (job.State, job.Phase, job.Error, job.UpdateDate) = (TransferJobLogic.Completed, JobPhase.Completed, "", now);
             if (data.Tasks.FirstOrDefault(item => item.Id == context.Task.Id) is { } task)
             {
-                (task.State, task.LastRun, task.UpdateDate) = ("Gesichert", now, now);
+                (task.State, task.LastRun, task.UpdateDate, task.QuietSinceDate, task.OverdueDate) = ("Gesichert", now, now, now, null);
                 if (hasShrunk) task.RetentionHold = true;
             }
             if (data.DesktopProfiles.FirstOrDefault(item => item.Id == context.Profile.Id) is { } profile) profile.UsedBytes = usedBytes;

@@ -23,12 +23,23 @@ public sealed record BackupTaskRow(
     string? WaitsForMac = null,
     string? WaitingPhase = null)
 {
-    public string ScheduleText => BackupSchedule.Normalize(Task.Schedule);
+    public ObjectKind? SourceKind { get; init; }
+    /// <summary>The computer of a person, which has a page of its own instead of a form.</summary>
+    public long ComputerId { get; init; }
+    public bool IsComputer => Task.OwnerUserId > 0;
+    /// <summary>MatBu never enables the job of a computer, because it never starts it.</summary>
+    public bool IsActive => Task.Enabled || IsComputer;
+    /// <summary>The source signs in at MatBu and has to be set up there once.</summary>
+    public bool HasConnection { get; init; }
+    public string? OverdueText => IsActive && Task is { StartsAtSource: true, OverdueDate: not null } ? SourceJobs.Describe(Task, Biz.Now) : null;
+
+    public string ScheduleText => Task.StartsAtSource ? SourceJobs.StarterOf(SourceKind) : BackupSchedule.Normalize(Task.Schedule);
 
     public string MethodSummary
     {
         get
         {
+            if (Task.StartsAtSource) return BackupMethodPolicy.Label(Task.Method);
             var folders = SourceSelection.Parse(Task.SourceSelectionJson).Count;
             var selection = folders == 0 ? "gesamtes Object" : $"{folders} Ordner";
             return BackupMethodPolicy.IsChunked(Task.Method)
@@ -37,8 +48,13 @@ public sealed record BackupTaskRow(
         }
     }
 
-    /// <summary>A native Proxmox backup lives in the PBS; the file explorer of MatBu cannot open it.</summary>
-    public bool HasExplorer => Task.Method != BackupMethod.ProxmoxNative;
+    /// <summary>A native Proxmox backup lives in the PBS, one of a Mac only the Mac can read, and the files of a computer belong to its person.</summary>
+    public bool HasExplorer => HasReadableVersions(Task) && !IsComputer;
+    /// <summary>What Proxmox sends by itself is a version for each guest; the page of the repository lists them by guest.</summary>
+    public bool HasGuests => Task.StartsAtSource && SourceKind == ObjectKind.Proxmox;
+    public string RetentionText => SourceKind == ObjectKind.Mac ? $"bis {RunFormat.DecimalBytes(Task.LimitBytes)}" : $"Aufbewahrung {Task.Retention}";
+
+    public static bool HasReadableVersions(BackupTask task) => !task.StartsAtSource && task.Method is not (BackupMethod.ProxmoxNative or BackupMethod.TimeMachine);
 }
 
 /// <summary>What the job form offers to choose from: the objects (grouped by their instance) and the tags.</summary>
@@ -129,6 +145,9 @@ public static class BackupTaskLogic
     /// <summary>How many versions a deduplicated job may be told to keep at least.</summary>
     public const int MaxKeepAtLeast = 1000;
 
+    /// <summary>The space the form offers a Mac.</summary>
+    public const long DefaultLimitGigabytes = 1000;
+
     /// <summary>The retention periods the form offers (a job may keep another one that was set through the API).</summary>
     public static IReadOnlyList<string> RetentionChoices { get; } = ["30 Tage", "12 Monate", "8 Wochen"];
 
@@ -139,7 +158,7 @@ public static class BackupTaskLogic
     {
         biz.RequireEditor();
         var data = biz.Store.Read();
-        var tasks = data.Tasks.Where(IsPlanned);
+        IEnumerable<BackupTask> tasks = data.Tasks;
         if (query.LabelId is { } labelId)
         {
             var taskIds = data.BackupTaskLabels.Where(item => item.JobLabelId == labelId).Select(item => item.BackupTaskId).ToHashSet();
@@ -167,7 +186,7 @@ public static class BackupTaskLogic
         var instanceNames = data.Instances.ToDictionary(instance => instance.Id, instance => instance.Name);
         var labels = data.JobLabels.ToDictionary(label => label.Id);
         var latestVersions = data.TransferJobs
-            .Where(job => shownIds.Contains(job.TaskId) && TransferJobLogic.IsRestorable(job))
+            .Where(job => shownIds.Contains(job.TaskId) && job.OwnerUserId == 0 && TransferJobLogic.IsRestorable(job))
             .GroupBy(job => job.TaskId)
             .ToDictionary(group => group.Key, group => group.MaxBy(job => job.CreateDate)!.Id);
 
@@ -195,7 +214,12 @@ public static class BackupTaskLogic
                 BackupStorageMetricsCalculator.Calculate(data, task.Id, task.Token),
                 latestVersions.TryGetValue(task.Id, out var versionId) ? versionId : null,
                 task.State == PlannedState ? TimeMachineRules.FindWriter(data, task, Biz.Now)?.Name : null,
-                waiting[task.Id].FirstOrDefault()))
+                waiting[task.Id].FirstOrDefault())
+            {
+                SourceKind = objects.GetValueOrDefault(task.SourceId)?.Kind,
+                ComputerId = task.OwnerUserId > 0 ? data.DesktopDevices.FirstOrDefault(device => device.TaskId == task.Id)?.Id ?? 0 : 0,
+                HasConnection = SourceJobs.NeedsAccess(task, objects.GetValueOrDefault(task.SourceId))
+            })
             .ToList();
 
         return new PagedList<BackupTaskRow>
@@ -256,6 +280,8 @@ public static class BackupTaskLogic
             task.ChunkSizeMiB = 8;
         }
 
+        // The field stands in the form for every job, and a Mac may be chosen as the source any time.
+        if (task.LimitBytes == 0) task.LimitGigabytes = DefaultLimitGigabytes;
         task.Schedule = BackupSchedule.Normalize(task.Schedule);
         return new BackupTaskEdit(task, task.LabelIds, SourceSelection.Parse(task.SourceSelectionJson), ScheduleChoice.From(task.Schedule));
     }
@@ -279,6 +305,9 @@ public static class BackupTaskLogic
         input.Schedule = edit.Schedule.ToSchedule();
         input.SourceSelectionJson = SourceSelection.Serialize(edit.SourcePaths);
         input.LabelIds = edit.LabelIds.ToList();
+        // The form only offers what fits; a method that the route settles is not asked for.
+        var objects = biz.Store.Query(data => data.Objects.Where(item => item.Id == input.SourceId || item.Id == input.TargetId).ToDictionary(item => item.Id, item => item.Kind));
+        if (objects.TryGetValue(input.SourceId, out var source) && objects.TryGetValue(input.TargetId, out var target)) input.Method = BackupRoutePolicy.MethodFor(input.Method, input.StartsAtSource, source, target);
         return Save(biz, id, input);
     }
 
@@ -301,6 +330,7 @@ public static class BackupTaskLogic
 
         var timeZone = biz.Service<GeneralSettingsStore>().ResolveTimeZone();
         BackupTask? saved = null;
+        string? secret = null;
         biz.Store.Update(current =>
         {
             var task = existing is null ? null : current.Tasks.FirstOrDefault(item => item.Id == existing.Id) ?? throw new BizException("Den Job gibt es nicht mehr.");
@@ -315,14 +345,28 @@ public static class BackupTaskLogic
                 biz.Stamp(task, created: false);
             }
 
+            var (sourceBefore, targetBefore, startedAtSource, expectedBefore, daysBefore) = (task.SourceId, task.TargetId, task.StartsAtSource, IsExpected(task), task.WarnAfterDays);
             CopyEditableFields(values, task);
-            task.NextRunDate = task.Enabled ? BackupSchedule.GetNextOccurrenceUtc(task.Schedule, task.UpdateDate, timeZone) : null;
+            task.NextRunDate = task.Enabled && !task.StartsAtSource ? BackupSchedule.GetNextOccurrenceUtc(task.Schedule, task.UpdateDate, timeZone) : null;
+            if (!task.StartsAtSource) (task.QuietSinceDate, task.OverdueDate) = (null, null);
+            else
+            {
+                // A new way, or one that rested: the source gets its time from now on.
+                if (task.QuietSinceDate is null || !startedAtSource || !expectedBefore || !IsExpected(task) || sourceBefore != task.SourceId || targetBefore != task.TargetId) SourceJobs.Watch(task, task.UpdateDate);
+                else if (daysBefore != task.WarnAfterDays) SourceJobs.Watch(task, task.QuietSinceDate.Value);
+                if (task.State is PlannedState or BackupScheduler.RetryWaitingState) (task.State, task.NextRetryDate) = (task.LastRun is null ? "Bereit" : "Gesichert", null);
+            }
             AssignLabels(biz, current, task.Id, labelIds);
+            secret = SourceConnectionLogic.Sync(biz, current, task, [sourceBefore, task.SourceId]);
             saved = task;
         });
 
+        SourceConnectionLogic.Wake(biz);
         saved!.LabelIds = labelIds;
+        saved.NewSecret = secret;
         return Redact(biz, saved);
+
+        static bool IsExpected(BackupTask task) => task is { Enabled: true, WarnAfterDays: > 0 };
     }
 
     /// <summary>Deletes a job and its tag assignments; false when there was none.</summary>
@@ -332,10 +376,20 @@ public static class BackupTaskLogic
         var removed = false;
         biz.Store.Update(current =>
         {
-            removed = current.Tasks.RemoveAll(task => task.Id == id && IsPlanned(task)) > 0;
-            if (removed) current.BackupTaskLabels.RemoveAll(item => item.BackupTaskId == id);
+            if (current.Tasks.FirstOrDefault(task => task.Id == id && IsPlanned(task)) is not { } deleted) return;
+            current.Tasks.Remove(deleted);
+            current.BackupTaskLabels.RemoveAll(item => item.BackupTaskId == id);
+            // Its source cannot get in any more; what it has saved stays.
+            SourceConnectionLogic.Sync(biz, current, null, [deleted.SourceId]);
+            removed = true;
         });
+        if (removed) SourceConnectionLogic.Wake(biz);
         return removed;
+    }
+
+    internal static void RequireStartable(BackupTask task)
+    {
+        if (task.StartsAtSource) throw new BizException($"Den Job „{task.Name}“ startet die Quelle selbst, nicht MatBu.");
     }
 
     /// <summary>Plans the job for an immediate run (the executor picks up jobs in the state "Geplant").</summary>
@@ -348,6 +402,7 @@ public static class BackupTaskLogic
             return RunNowResult.NotFound;
         }
 
+        RequireStartable(task);
         if (task.State == PlannedState)
         {
             return RunNowResult.AlreadyPlanned;
@@ -461,9 +516,10 @@ public static class BackupTaskLogic
             throw new BizException($"Der Name darf höchstens {MaxNameLength} Zeichen lang sein.", nameof(BackupTask.Name));
         }
 
+        ValidateStart(data, existing, values);
         ValidateRoute(data, values);
         ValidateMethod(values);
-        ValidateRepository(data, values);
+        ValidateRepository(data, existing, values);
         ValidateConsistency(biz, existing, values);
 
         if (!BackupSchedule.TryParse(values.Schedule, out _))
@@ -486,6 +542,39 @@ public static class BackupTaskLogic
         }
 
         return values;
+    }
+
+    /// <summary>Who starts the job. Only Proxmox leaves a choice: a Mac always starts itself, and everything else MatBu has to fetch.</summary>
+    private static void ValidateStart(AppData data, BackupTask? existing, BackupTask values)
+    {
+        // The next check says what is missing.
+        if (data.Objects.FirstOrDefault(item => item.Id == values.SourceId) is not { } source || data.Objects.FirstOrDefault(item => item.Id == values.TargetId) is not { } target) return;
+        values.StartsAtSource = source.Kind == ObjectKind.Mac || source.Kind == ObjectKind.Proxmox && values.StartsAtSource;
+        if (source.Kind == ObjectKind.Proxmox && !values.StartsAtSource && source.Location.Length == 0)
+            throw new BizException($"Damit MatBu startet, braucht das Object „{source.Name}“ die Adresse und ein API-Token von Proxmox.", nameof(BackupTask.StartsAtSource));
+        if (!values.StartsAtSource)
+        {
+            values.LimitBytes = 0;
+            return;
+        }
+
+        if (source.Kind == ObjectKind.Proxmox && target.Kind == ObjectKind.ProxmoxBackupServer)
+            throw new BizException("Sichert Proxmox von selbst in einen PBS, ist MatBu nicht beteiligt. Bitte einen Ordner oder eine SMB-Freigabe als Ziel wählen.", nameof(BackupTask.TargetId));
+        if (SourceJobs.Find(data, source.Id, target.Id) is { } same && same.Id != existing?.Id)
+            throw new BizException($"Diesen Weg gibt es schon: Job „{same.Name}“.", nameof(BackupTask.TargetId));
+        if (values.WarnAfterDays is < 0 or > SourceJobs.MaxPatience)
+            throw new BizException($"Bitte 1 bis {SourceJobs.MaxPatience} Tage angeben, oder 0 für keine Warnung.", nameof(BackupTask.WarnAfterDays));
+        // What is saved is chosen in the source, and so is when.
+        (values.SourceSelectionJson, values.Schedule) = ("[]", BackupSchedule.Default);
+        if (source.Kind != ObjectKind.Mac)
+        {
+            values.LimitBytes = 0;
+            return;
+        }
+
+        if (values.LimitGigabytes is < 1 or > TimeMachineLogic.MaxLimitGigabytes)
+            throw new BizException($"Die Grenze muss zwischen 1 und {RunFormat.Count(TimeMachineLogic.MaxLimitGigabytes)} GB liegen.", nameof(BackupTask.LimitGigabytes));
+        if (target.Direction != ObjectDirection.Source && target.Kind == ObjectKind.LocalFolder && RepositoryRules.IsEncrypted(data, target)) throw new BizException(TimeMachineLogic.NotEncrypted, nameof(BackupTask.TargetId));
     }
 
     private static void ValidateRoute(AppData data, BackupTask values)
@@ -541,7 +630,7 @@ public static class BackupTaskLogic
         }
 
         values.Compression = BackupCompression.None;
-        if (values.Method is BackupMethod.ProxmoxNative or BackupMethod.Deduplicated)
+        if (values.Method is BackupMethod.ProxmoxNative or BackupMethod.Deduplicated or BackupMethod.TimeMachine)
         {
             values.ChunkSizeMiB = 0;
             return;
@@ -555,12 +644,10 @@ public static class BackupTaskLogic
     }
 
     /// <summary>What only deduplicated jobs have: the number of versions that always stay, and a second repository that gets a copy.</summary>
-    private static void ValidateRepository(AppData data, BackupTask values)
+    private static void ValidateRepository(AppData data, BackupTask? existing, BackupTask values)
     {
         values.CopyRetention = values.CopyRetention?.Trim() ?? string.Empty;
-        // Guests of Proxmox lie in the repository beside those Proxmox sends by itself; how long they stay and where a copy goes is set at the access.
-        var isProxmox = data.Objects.First(item => item.Id == values.SourceId).Kind == ObjectKind.Proxmox;
-        if (values.Method != BackupMethod.Deduplicated || isProxmox)
+        if (values.Method != BackupMethod.Deduplicated)
         {
             values.KeepAtLeast = 1;
             values.CopyTargetId = 0;
@@ -587,10 +674,18 @@ public static class BackupTaskLogic
             throw new BizException("Das ausgewählte Object kann nicht als Ziel verwendet werden.", nameof(BackupTask.CopyTargetId));
         }
 
-        var error = BackupRoutePolicy.ValidateCopy(data.Objects.First(item => item.Id == values.SourceId), target, copy);
+        var source = data.Objects.First(item => item.Id == values.SourceId);
+        var error = BackupRoutePolicy.ValidateCopy(source, target, copy);
         if (error is not null)
         {
             throw new BizException(error, nameof(BackupTask.CopyTargetId));
+        }
+
+        // The versions of both jobs are the same ones, so they go to the same place.
+        if (source.Kind == ObjectKind.Proxmox && data.Tasks.FirstOrDefault(item => item.Id != existing?.Id && item.SourceId == source.Id && item.TargetId == target.Id && item.Method == BackupMethod.Deduplicated
+            && item.CopyTargetId > 0 && item.CopyTargetId != copy.Id) is { } other)
+        {
+            throw new BizException($"Der Job „{other.Name}“ sichert dasselbe Proxmox hierher und kopiert schon in ein anderes zweites Ziel. Bitte bei beiden dasselbe wählen.", nameof(BackupTask.CopyTargetId));
         }
     }
 
@@ -669,6 +764,9 @@ public static class BackupTaskLogic
         to.Compression = from.Compression;
         to.ChunkSizeMiB = from.ChunkSizeMiB;
         to.SourceSelectionJson = from.SourceSelectionJson;
+        to.StartsAtSource = from.StartsAtSource;
+        to.WarnAfterDays = from.WarnAfterDays;
+        to.LimitBytes = from.LimitBytes;
         to.Schedule = from.Schedule;
         to.Retention = from.Retention;
         to.KeepAtLeast = from.KeepAtLeast;

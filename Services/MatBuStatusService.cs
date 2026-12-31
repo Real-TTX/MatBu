@@ -68,7 +68,7 @@ public sealed class MatBuStatusService(PersistentStore store, ILogger<MatBuStatu
     }
 
     /// <summary>
-    /// Queues every enabled task for an immediate run (like "Jetzt ausführen" on a task); a task that is already queued or running stays as it is.
+    /// Queues every enabled task that MatBu starts for an immediate run (like "Jetzt ausführen" on a task); a task that is already queued or running stays as it is.
     /// The scheduler and the worker pick the tasks up as usual.
     /// </summary>
     public QueueBackupsResult QueueAllBackups()
@@ -78,7 +78,7 @@ public sealed class MatBuStatusService(PersistentStore store, ILogger<MatBuStatu
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
-            foreach (var task in data.Tasks.Where(task => task.Enabled))
+            foreach (var task in data.Tasks.Where(task => task.Enabled && !task.StartsAtSource))
             {
                 if (task.State is "Geplant" or "Läuft")
                 {

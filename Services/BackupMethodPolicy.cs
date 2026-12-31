@@ -13,7 +13,7 @@ public static class BackupMethodPolicy
     public static bool IsChunked(BackupMethod method) => method switch
     {
         BackupMethod.ForwardIncremental or BackupMethod.Differential or BackupMethod.ReverseIncremental => true,
-        BackupMethod.Full or BackupMethod.ProxmoxNative or BackupMethod.Deduplicated => false,
+        BackupMethod.Full or BackupMethod.ProxmoxNative or BackupMethod.Deduplicated or BackupMethod.TimeMachine => false,
         _ => throw Unknown(method)
     };
 
@@ -25,6 +25,7 @@ public static class BackupMethodPolicy
         BackupMethod.ReverseIncremental => "Reverse Incremental",
         BackupMethod.ProxmoxNative => "Proxmox Native (PBS)",
         BackupMethod.Deduplicated => "Deduplizierend",
+        BackupMethod.TimeMachine => "Time Machine",
         _ => throw Unknown(method)
     };
 }

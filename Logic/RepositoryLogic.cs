@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.RegularExpressions;
 using MatBu.Models;
 using MatBu.Services;
 using MatBu.Services.ProxmoxReceiver;
@@ -16,20 +14,11 @@ public sealed record RepositoryGroup(string Key, string Name, bool HasRule, IRea
 /// <summary>A version; <see cref="JobId"/> is the run it opens with in the restore explorer.</summary>
 public sealed record RepositoryVersion(string Id, long JobId, DateTimeOffset CreateDate, long Bytes, long StoredBytes, bool IsDamaged);
 
-/// <summary>An access of Proxmox with the command that sets it up there; the secret is only known right after it was made.</summary>
-public sealed record ProxmoxAccessRow(ProxmoxAccess Access, string? CopyTargetName)
-{
-    public bool IsReady => Access.ReceiverFingerprint.Length > 0 && Access.ReceiverMessage.Length == 0;
+/// <summary>A job that saves to a target, or has its second copy there.</summary>
+/// <param name="ComputerId">The computer of a person whose job this is, else 0.</param>
+public sealed record TargetJob(BackupTask Task, string SourceName, bool IsCopy, long ComputerId);
 
-    /// <summary>The name of the storage in Proxmox.</summary>
-    public string StorageName => "matbu-" + Access.Name;
-
-    /// <summary>Behind a proxy Proxmox checks the certificate of that proxy, like a browser; the receiver's own one it only knows by the fingerprint.</summary>
-    public string CommandFor(ProxmoxAddress address, string? secret) =>
-        $"pvesm add pbs {StorageName} --server {address.Server} --port {address.Port} --datastore {Access.Name} --username '{Access.TokenId}' --password '{secret ?? "<Token>"}'{(address.IsHttps ? "" : $" --fingerprint '{Access.ReceiverFingerprint}'")} --content backup --prune-backups keep-all=1";
-}
-
-/// <summary>The page of a repository: its state, its versions, the accesses for Proxmox and the jobs whose old versions are held.</summary>
+/// <summary>The page of a repository: its state, its versions, who saves here and the jobs whose old versions are held.</summary>
 public sealed record RepositoryView(
     BackupObject Object,
     MatBuInstance Instance,
@@ -37,9 +26,8 @@ public sealed record RepositoryView(
     string Activity,
     string Copying,
     IReadOnlyList<RepositoryGroup> Groups,
-    IReadOnlyList<ProxmoxAccessRow> Accesses,
+    IReadOnlyList<TargetJob> Jobs,
     IReadOnlyList<BackupTask> HeldTasks,
-    IReadOnlyList<BackupObject> CopyTargets,
     RepositoryKeyState Key,
     // MatBu knows of no repository there, and the last run could not make one.
     bool HasNeverSucceeded);
@@ -55,18 +43,12 @@ public enum RepositoryKeyState
     Wanted
 }
 
-/// <summary>What a person enters for an access of Proxmox.</summary>
-public sealed record ProxmoxAccessInput(string? Name, bool Enabled, string? Retention, int KeepAtLeast, long CopyTargetId, string? CopyRetention);
-
 /// <summary>
-/// The repository of a target object: what it holds, looking after it by hand, and the accesses through which Proxmox backs up straight into it. Only
-/// administrators and operators see and change something. Long work goes on in the background (<see cref="RepositoryCare"/>).
+/// The repository of a target object: what it holds, and looking after it by hand. Only administrators and operators see and change something. Long work goes on in the
+/// background (<see cref="RepositoryCare"/>).
 /// </summary>
-public static partial class RepositoryLogic
+public static class RepositoryLogic
 {
-    /// <summary>What Proxmox accepts as the name of a datastore and as a part of the name of a storage.</summary>
-    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{1,22}[A-Za-z0-9]$")] private static partial Regex AccessName();
-
     public static bool CanHoldRepository(BackupObject item) => item.Direction != ObjectDirection.Source && RepositoryAccess.CanHoldRepository(item.Kind);
 
     public static RepositoryView? Get(Biz biz, long objectId)
@@ -85,14 +67,17 @@ public static partial class RepositoryLogic
             .Select(group => new RepositoryGroup(group.Key, NameOf(data, group.Key, jobs[group.MaxBy(item => item.CreateDate)!.TransferJobId]), rules.ContainsKey(group.Key),
                 [.. group.OrderByDescending(item => item.CreateDate).ThenByDescending(item => item.TransferJobId).Select(item => new RepositoryVersion(item.Token, item.TransferJobId, item.CreateDate, item.TotalBytes, item.StoredBytes, item.State == "Damaged"))]))
             .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        var accesses = data.ProxmoxAccesses.Where(item => item.ObjectId == objectId).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(item => new ProxmoxAccessRow(item, data.Objects.FirstOrDefault(copy => copy.Id == item.CopyTargetId)?.Name)).ToList();
-        return new RepositoryView(target, instance, record, care.Activity(objectId), care.Copying(objectId), groups, accesses,
+        return new RepositoryView(target, instance, record, care.Activity(objectId), care.Copying(objectId), groups, JobsOf(data, objectId),
             [.. data.Tasks.Where(item => item.RetentionHold && item.Method == BackupMethod.Deduplicated && (item.TargetId == objectId || item.CopyTargetId == objectId))],
-            [.. data.Objects.Where(item => item.Id != objectId && CanHoldRepository(item)).OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)],
             KeyStateOf(biz, RepositoryRules.FindKey(data, target)),
             string.IsNullOrEmpty(record?.RepositoryId) && data.TransferJobs.Where(item => item.TargetObjectId == objectId && item.Method == BackupMethod.Deduplicated).MaxBy(item => item.Id)?.State == TransferJobLogic.Failed);
     }
+
+    private static List<TargetJob> JobsOf(AppData data, long objectId) =>
+        [.. data.Tasks.Where(item => item.TargetId == objectId || item.CopyTargetId == objectId).ToList()
+            .Select(item => new TargetJob(item, data.Objects.FirstOrDefault(source => source.Id == item.SourceId)?.Name ?? "Unbekannte Quelle", item.TargetId != objectId,
+                item.OwnerUserId > 0 ? data.DesktopDevices.FirstOrDefault(device => device.TaskId == item.Id)?.Id ?? 0 : 0))
+            .OrderBy(item => item.Task.Name, StringComparer.CurrentCultureIgnoreCase)];
 
     private static RepositoryKeyState KeyStateOf(Biz biz, TargetKey? key) =>
         key is null ? RepositoryKeyState.None
@@ -208,7 +193,9 @@ public static partial class RepositoryLogic
         if (group.Length == 0) return "Unlesbare Versionen";
         if (group.StartsWith("task/", StringComparison.Ordinal))
             return data.Tasks.FirstOrDefault(item => RepositoryRules.GroupOf(item) == group)?.Name ?? $"{newest.TaskName} (Job gelöscht)";
-        return group.Split('/') is [_, var access, var type, var id] ? $"{access} · {ProxmoxRuns.LabelOf($"{type}/{id}")}" : group;
+        if (group.Split('/') is not [_, var name, var type, var id]) return group;
+        var sourceId = data.ProxmoxAccesses.FirstOrDefault(item => item.Name == name)?.SourceObjectId ?? 0;
+        return $"{data.Objects.FirstOrDefault(item => item.Id == sourceId)?.Name ?? name} · {ProxmoxRuns.LabelOf($"{type}/{id}")}";
     }
 
     // ---- Looking after it ---------------------------------------------------------------------------------------------------------
@@ -287,81 +274,4 @@ public static partial class RepositoryLogic
         try { await operation(); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException) { throw new BizException(exception.Message); }
     }
-
-    // ---- Accesses for Proxmox -----------------------------------------------------------------------------------------------------
-
-    /// <summary>Creates (<paramref name="accessId"/> null) or changes an access. A new one answers with its secret, which is not kept anywhere.</summary>
-    public static (long Id, string? Secret) SaveAccess(Biz biz, long objectId, long? accessId, ProxmoxAccessInput input)
-    {
-        biz.RequireEditor();
-        var target = Find(biz, objectId);
-        var name = (input.Name ?? "").Trim();
-        var retention = string.IsNullOrWhiteSpace(input.Retention) ? BackupTaskLogic.RetentionChoices[0] : input.Retention.Trim();
-        if (accessId is null && !AccessName().IsMatch(name))
-            throw new BizException("Der Name braucht 3 bis 24 Zeichen: Buchstaben, Ziffern, Bindestrich und Unterstrich, am Anfang und Ende ein Buchstabe oder eine Ziffer.", "Access.Name");
-        if (input.KeepAtLeast is < 1 or > BackupTaskLogic.MaxKeepAtLeast) throw new BizException($"Es bleiben immer 1 bis {BackupTaskLogic.MaxKeepAtLeast} Versionen erhalten.", "Access.KeepAtLeast");
-        if (input.CopyTargetId > 0)
-        {
-            var copy = biz.Store.Query(data => data.Objects.FirstOrDefault(item => item.Id == input.CopyTargetId)) ?? throw new BizException("Bitte ein vorhandenes zweites Ziel auswählen.", "Access.CopyTargetId");
-            if (!CanHoldRepository(copy)) throw new BizException("Das ausgewählte Object kann nicht als Ziel verwendet werden.", "Access.CopyTargetId");
-            if (BackupRoutePolicy.ValidateCopy(null, target, copy) is { } error) throw new BizException(error, "Access.CopyTargetId");
-        }
-
-        var secret = accessId is null ? NewSecret() : null;
-        var savedId = accessId ?? 0;
-        biz.Store.Update(data =>
-        {
-            var access = data.ProxmoxAccesses.FirstOrDefault(item => item.Id == accessId && item.ObjectId == objectId);
-            if (accessId is not null && access is null) throw new BizException("Diesen Zugang gibt es nicht mehr.");
-            if (access is null)
-            {
-                // The name is the datastore at the receiver, and several targets of one computer share that receiver.
-                if (data.ProxmoxAccesses.Any(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new BizException("Diesen Namen gibt es schon.", "Access.Name");
-                access = new ProxmoxAccess { Id = biz.Store.NextId(data.ProxmoxAccesses.Select(item => item.Id)), ObjectId = objectId, Name = name, TokenId = $"matbu@pbs!{name}", SecretHash = ReceiverAccess.Hash(secret!) };
-                biz.Stamp(access, created: true);
-                data.ProxmoxAccesses.Add(access);
-                savedId = access.Id;
-            }
-            else biz.Stamp(access, created: false);
-            (access.Enabled, access.Retention, access.KeepAtLeast) = (accessId is null || input.Enabled, retention, input.KeepAtLeast);
-            (access.CopyTargetId, access.CopyRetention) = (Math.Max(0, input.CopyTargetId), input.CopyTargetId > 0 ? (input.CopyRetention ?? "").Trim() : "");
-        });
-        biz.Service<ProxmoxAccessWorker>().Wake();
-        return (savedId, secret);
-    }
-
-    /// <summary>A new token for an access; Proxmox cannot get in with the old one any more.</summary>
-    public static string RenewSecret(Biz biz, long objectId, long accessId)
-    {
-        biz.RequireEditor();
-        var secret = NewSecret();
-        biz.Store.Update(data =>
-        {
-            var access = data.ProxmoxAccesses.FirstOrDefault(item => item.Id == accessId && item.ObjectId == objectId) ?? throw new BizException("Diesen Zugang gibt es nicht mehr.");
-            access.SecretHash = ReceiverAccess.Hash(secret);
-            biz.Stamp(access, created: false);
-        });
-        biz.Service<ProxmoxAccessWorker>().Wake();
-        return secret;
-    }
-
-    /// <summary>Proxmox cannot get in any more. The versions stay, and nothing deletes them by itself from now on.</summary>
-    public static void DeleteAccess(Biz biz, long objectId, long accessId)
-    {
-        biz.RequireEditor();
-        biz.Store.Update(data => data.ProxmoxAccesses.RemoveAll(item => item.Id == accessId && item.ObjectId == objectId));
-        biz.Service<ProxmoxAccessWorker>().Wake();
-    }
-
-    /// <summary>Waits a moment for the receiver, so that the command for Proxmox can be shown complete right after an access was made.</summary>
-    public static async Task WaitForReceiverAsync(Biz biz, long accessId, CancellationToken cancellationToken)
-    {
-        for (var attempt = 0; attempt < 40; attempt++)
-        {
-            if (biz.Store.Query(data => data.ProxmoxAccesses.FirstOrDefault(item => item.Id == accessId)) is not { } access || access.ReceiverFingerprint.Length > 0 || access.ReceiverMessage.Length > 0) return;
-            await Task.Delay(250, cancellationToken);
-        }
-    }
-
-    private static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
 }

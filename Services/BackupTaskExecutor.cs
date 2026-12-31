@@ -1023,9 +1023,12 @@ public sealed partial class BackupTaskExecutor(
         store.Update(data =>
         {
             var now = DateTimeOffset.UtcNow;
+            // The source may have started this job itself before.
             var previous = data.TransferJobs
                 .Where(job => job.TaskId == task.Id)
                 .OrderByDescending(job => job.Id)
+                .AsEnumerable()
+                .Where(job => !SourceJobs.IsFromSource(job))
                 .FirstOrDefault();
             var isFurtherAttempt = false;
             if (data.Tasks.FirstOrDefault(item => item.Id == task.Id) is { } planned)

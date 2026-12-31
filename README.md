@@ -183,7 +183,7 @@ Eine Secondary, an der nur die Quelle liegt, kann Versionen ihres Jobs hinzufüg
 
 ### Zweite Kopie
 
-Im Job unter **Aufbewahrung** (bei Proxmox im Zugang) lässt sich ein **zweites Ziel** wählen. Jede Version kommt nach dem Lauf auch dorthin, mit eigener Aufbewahrung und ohne die Quelle noch einmal zu lesen. Übertragen wird nur, was dort fehlt. Schlägt das über Stunden fehl, meldet MatBu es wie einen fehlgeschlagenen Lauf.
+Im Job unter **Aufbewahrung** lässt sich ein **zweites Ziel** wählen. Jede Version kommt nach dem Lauf auch dorthin, mit eigener Aufbewahrung und ohne die Quelle noch einmal zu lesen. Übertragen wird nur, was dort fehlt. Schlägt das über Stunden fehl, meldet MatBu es wie einen fehlgeschlagenen Lauf.
 
 Schutz und Notiz einer Version kommen bei jedem Kopieren mit, auch nachträglich. Aufgehoben wird der Schutz an jedem der beiden Ziele für sich: Was am zweiten Ziel gesetzt ist, ändert MatBu dort nicht.
 
@@ -231,9 +231,24 @@ docker run --rm -v /mnt/nas/backup:/ziel:ro -v ./schluessel.txt:/schluessel.txt:
 - Solange eine Version dauerhaft beschädigt ist, werden angebrochene Blockdateien nicht zusammengefasst. Ganz ungenutzte gibt MatBu trotzdem frei.
 - Ein Ziel, das schon Backups älterer Methoden enthält, behält sie daneben; zwischen beiden wird nicht dedupliziert.
 
+## So ist MatBu aufgebaut
+
+**Object → Job → Lauf**, für alles gleich. Ein Object ist etwas, das gesichert wird oder Sicherungen aufnimmt: ein Ordner, eine SMB-Freigabe, ein Docker-Volume, ein Proxmox, ein Mac, ein Computer. Ein Job sagt, welches Object wohin gesichert wird und wie lange die Versionen bleiben. Jede Sicherung steht als Lauf in der Liste.
+
+Im Job steht auch, **wer startet**:
+
+| Wer startet | Quellen | Im Job |
+|---|---|---|
+| MatBu | Ordner, SMB, Docker-Volume, Proxmox | Zeitplan und Auswahl |
+| Die Quelle selbst | Proxmox, Macs, Computer von Personen | Warnung, wenn nichts mehr ankommt |
+
+Startet die Quelle, kann MatBu nichts anstoßen, aber merken, wenn sie ausbleibt: Kommt länger als die eingestellten Tage nichts an, meldet MatBu das einmal wie einen fehlgeschlagenen Lauf, auch über die [Benachrichtigungen](#benachrichtigungen). Vorgegeben sind 2 Tage bei Proxmox und 7 bei Macs und Computern; 0 schaltet die Warnung ab. Sie endet, sobald wieder etwas ankommt.
+
+**Beim Update** werden vorhandene Zugänge für Proxmox und Time Machine zu Objects und Jobs. Namen, Token, Passwörter und Versionen bleiben, in Proxmox und an den Macs ist nichts zu tun.
+
 ## Proxmox VE sichern
 
-Es gibt drei Wege. Empfohlen ist der erste.
+Ein Proxmox (ein Server oder ein ganzer Cluster) ist ein Object. Es gibt drei Wege. Empfohlen ist der erste.
 
 | Weg | Backup-Methode | Übertragen werden | Zusätzlich nötig |
 |---|---|---|---|
@@ -245,14 +260,16 @@ Es gibt drei Wege. Empfohlen ist der erste.
 
 MatBu verhält sich gegenüber Proxmox wie ein Proxmox Backup Server. Proxmox liest selbst und schickt von einer laufenden VM nur die Blöcke, die sich seit dem letzten Backup geändert haben (Dirty Bitmap). Nach einem Neustart der VM liest es die Festplatte einmal ganz, schickt aber weiterhin nur Neues. Ein Zwischenspeicher ist nirgends nötig.
 
-**Das Ziel gehört in das Netz von Proxmox.** Proxmox kennt nur die Blöcke der letzten vollständigen Version; reißt die Verbindung ab, schickt es alles seitdem noch einmal. Über eine Leitung, die täglich getrennt wird, kommt ein großes erstes Backup so nie an. Für einen anderen Standort deshalb ein MatBu (Primary oder Secondary) neben Proxmox stellen, dorthin sichern und im Proxmox-Zugang ein zweites Ziel am anderen Standort wählen: Dieses Kopieren setzt nach einer Unterbrechung fort.
+**Das Ziel gehört in das Netz von Proxmox.** Proxmox kennt nur die Blöcke der letzten vollständigen Version; reißt die Verbindung ab, schickt es alles seitdem noch einmal. Über eine Leitung, die täglich getrennt wird, kommt ein großes erstes Backup so nie an. Für einen anderen Standort deshalb ein MatBu (Primary oder Secondary) neben Proxmox stellen, dorthin sichern und im Job ein zweites Ziel am anderen Standort wählen: Dieses Kopieren setzt nach einer Unterbrechung fort.
 
-1. Die Adresse: Proxmox sendet in der Regel über **HTTPS an die normale Adresse von MatBu**, durch denselben Reverse-Proxy wie die Oberfläche. Ein eigener Port ist dafür nicht nötig, und Proxmox prüft das Zertifikat des Proxys (es muss öffentlich gültig oder dem Proxmox-Server bekannt sein). Unter **Einstellungen → Allgemein → Adresse für Proxmox** lässt sich eine andere eintragen: `https://name` oder `https://name:port` für den Weg über einen Proxy, `name:port` für den direkten Weg. Was der Proxy können muss, steht [weiter unten](#hinter-einem-reverse-proxy).
+1. **Objects → Object erstellen → Proxmox**, eines je Server oder Cluster, damit sich gleiche VM-Nummern nicht vermischen. Startet Proxmox selbst, reicht der Name. Adresse und API-Token braucht es nur, wenn MatBu starten soll; das Token braucht dann `VM.Audit` und `VM.Backup` für die Gäste sowie `Datastore.AllocateSpace` und `Datastore.Audit` auf dem Storage aus Schritt 3.
+2. **Jobs → Job erstellen**: dieses Object, ein Ziel und **Wer startet?** wählen. Aufbewahrung und zweite Kopie stehen im Job. Beide Arten dürfen nebeneinander in dasselbe Ziel sichern; dann gilt die längere Aufbewahrung.
+3. Nach dem Speichern zeigt MatBu den Befehl (`pvesm add pbs …`). Auf einem Proxmox-Server als root ausführen. Er enthält Adresse und Token, beim direkten Weg auch den Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter. Später steht der Befehl unter **Jobs → Verbinden**, dort gibt es auch ein neues Token.
+4. Startet Proxmox: unter **Datacenter → Backup** einen Job mit dem neuen Storage `matbu-<Name>` anlegen. Startet MatBu: fertig.
 
-   Nur für den direkten Weg den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Zugang gibt; dort einmal neu einspielen.
-2. **Objects → Ziel → Repository → Direkt von Proxmox sichern → Zugang erstellen.** Jeder Cluster und jeder einzelne Proxmox-Server braucht einen eigenen Zugang, damit sich gleiche VM-Nummern nicht vermischen. Aufbewahrung und zweite Kopie stehen im Zugang.
-3. Den angezeigten Befehl (`pvesm add pbs …`) auf einem Proxmox-Server als root ausführen. Er enthält Adresse und Token, beim direkten Weg auch den Fingerabdruck; das Token zeigt MatBu nur dieses eine Mal. Statt der Adresse einer Secondary steht dort ein Platzhalter.
-4. In Proxmox unter **Datacenter → Backup** den neuen Storage `matbu-<Zugang>` wählen. Oder in MatBu einen Job mit Proxmox als Quelle und der Methode **Deduplizierend** anlegen; dann startet MatBu das Backup, und das API-Token braucht `VM.Audit` und `VM.Backup` für die Gäste sowie `Datastore.AllocateSpace` und `Datastore.Audit` auf diesem Storage.
+**Die Adresse:** Proxmox sendet in der Regel über **HTTPS an die normale Adresse von MatBu**, durch denselben Reverse-Proxy wie die Oberfläche. Ein eigener Port ist dafür nicht nötig, und Proxmox prüft das Zertifikat des Proxys (es muss öffentlich gültig oder dem Proxmox-Server bekannt sein). Unter **Einstellungen → Allgemein → Adresse für Proxmox** lässt sich eine andere eintragen: `https://name` oder `https://name:port` für den Weg über einen Proxy, `name:port` für den direkten Weg. Was der Proxy können muss, steht [weiter unten](#hinter-einem-reverse-proxy).
+
+Nur für den direkten Weg den Port öffnen: in der `docker-compose.yml` von MatBu unter `ports` die Zeile `"8007:8007"` einschalten und mit `docker compose up -d` neu starten. Bei einem Ziel an einer Secondary enthält deren Compose (**Instanzen → Setup & Compose**) den Port, sobald es den Job gibt; dort einmal neu einspielen.
 
 Wiederhergestellt wird in Proxmox selbst: den Storage öffnen, unter **Backups** die Version wählen und **Wiederherstellen**. Einzelne Festplatten (Rohabbild) und die Konfiguration lassen sich auch im Datei-Explorer von MatBu herunterladen.
 
@@ -268,9 +285,11 @@ Proxmox schaltet die Verbindung für ein Backup auf ein eigenes Protokoll um (`U
 
 - **Caddy** kann das ohne weitere Angaben. Caddy trennt solche Verbindungen aber, wenn seine Konfiguration neu geladen wird; `stream_close_delay 24h` im `reverse_proxy` lässt laufende Backups zu Ende gehen.
 - **nginx** braucht `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`, `proxy_set_header Connection $connection_upgrade` (wie für WebSockets) und lange Zeiten bei `proxy_read_timeout` und `proxy_send_timeout`.
-- Eine Anmeldung, die der Proxy selbst verlangt, muss `/api2/` ausnehmen. Dort prüft MatBu das Token des Zugangs.
+- Eine Anmeldung, die der Proxy selbst verlangt, muss `/api2/` ausnehmen. Dort prüft MatBu das Token aus dem Befehl.
 
 ### Über einen gemeinsamen Dump-Ordner
+
+Im Job unter **Weitere Methoden**, wenn die Dumps als Dateien gebraucht werden.
 
 MatBu startet den nativen `vzdump`-Snapshot auf Proxmox und nimmt die entstandene VMA-/LXC-Datei anschließend in den normalen, wiederaufnehmbaren Backup-Transfer auf. Das funktioniert auch über eine Secondary: Die Secondary verbindet sich ausgehend mit der Primary, startet `vzdump` in ihrem Netz und überträgt nur über diese bestehende Verbindung.
 
@@ -289,22 +308,18 @@ Dafür im Compose der ausführenden Instanz (Primary oder Secondary) unter `volu
       - /mnt/pve-dump:/proxmox-dump
 ```
 
-Das Object erhält diese Adresse:
+Im Object stehen dafür unter **Dump-Ordner für weitere Methoden** der Storage in Proxmox (z. B. `matbu`) und der Pfad in MatBu (`/proxmox-dump`).
 
-```text
-https://pve.example:8006/?node=pve-01&storage=matbu&path=/proxmox-dump&verifyTls=false
-```
-
-Als Benutzer wird die vollständige Token-ID wie `matbu@pve!backup`, als Passwort das Token-Secret gespeichert. `verifyTls=false` ist ausschließlich für selbstsignierte Testinstallationen gedacht. Der Object-Test prüft API, Token und den lokalen Dump-Mount. Nach erfolgreicher Aufnahme entfernt MatBu nur die von diesem Lauf erzeugte temporäre Dump-Datei.
+Als Benutzer wird die vollständige Token-ID wie `matbu@pve!backup`, als Passwort das Token-Secret gespeichert. **Selbst signiertes Zertifikat annehmen** schaltet die Prüfung des Zertifikats ab; Proxmox liefert ein solches aus. Der Object-Test prüft API, Token und den lokalen Dump-Mount. Nach erfolgreicher Aufnahme entfernt MatBu nur die von diesem Lauf erzeugte temporäre Dump-Datei.
 
 ## Time Machine
 
-Ein Ziel vom Typ „Lokaler Ordner“ nimmt Backups von Macs an. Jeder Mac (oder jede Person) bekommt einen Zugang mit Name, Passwort und Platzgrenze. Der Mac sieht nur seinen eigenen Ordner und nur so viel Platz, wie seine Grenze hergibt.
+Ein Ziel vom Typ „Lokaler Ordner“ nimmt Backups von Macs an. Jeder Mac ist ein Object und bekommt einen Job mit eigener Platzgrenze und eigenem Passwort. Der Mac sieht nur seinen eigenen Ordner und nur so viel Platz, wie seine Grenze hergibt.
 
 ### Einrichten
 
 1. Den Port öffnen: in der `docker-compose.yml` unter `ports` die Zeile `"445:445"` einschalten und mit `docker compose up -d` neu starten.
-2. **Objects → Ziel → Time Machine → Zugang erstellen**, Name und Platzgrenze eintragen. Das Passwort zeigt MatBu nur dieses eine Mal. Als Grenze ist das Doppelte der Daten auf dem Mac ein guter Wert.
+2. **Objects → Object erstellen → Mac**, danach **Jobs → Job erstellen** mit diesem Mac, dem Ziel und der Platzgrenze. Nach dem Speichern zeigt MatBu Name, Passwort und die Schritte am Mac; das Passwort nur dieses eine Mal. Als Grenze ist das Doppelte der Daten auf dem Mac ein guter Wert.
 3. Am Mac im Finder **Gehe zu → Mit Server verbinden** öffnen, `smb://<Adresse von MatBu>/MatBu` eingeben, mit Name und Passwort anmelden und das Passwort im Schlüsselbund sichern.
 4. In den **Systemeinstellungen → Allgemein → Time Machine** mit **+** das Volume „MatBu“ wählen. Wer dort „Backup verschlüsseln“ einschaltet, dessen Backup kann auch auf dem Server niemand lesen.
 
@@ -312,7 +327,7 @@ Ein Ziel vom Typ „Lokaler Ordner“ nimmt Backups von Macs an. Jeder Mac (oder
 
 **Auf einem NAS** gibt das NAS selbst Ordner frei und belegt Port 445. Dann auf der Seite „Time Machine“ unter **Server → Port ändern** einen anderen einstellen, zum Beispiel 1445, und ihn im Compose außen wie innen eintragen (`"1445:1445"`). **Der Dienst `announce` ist dann Pflicht:** Bei einer Adresse mit Port findet Time Machine sein gespeichertes Passwort nicht wieder. Am Mac deshalb gleich in den Systemeinstellungen mit **+** „MatBu“ auf „MatBu <Name der Instanz>“ wählen. Nur der Finder nimmt auch `smb://<Adresse>:1445/MatBu`.
 
-**An einer Secondary** läuft der Server dort, neben den Macs, und die Backups gehen nicht über die Leitung. Ihr Compose (**Instanzen → Setup & Compose**) enthält den Port und den Dienst `announce`, sobald es einen Zugang gibt; dort einmal neu einspielen. Ist die Primary nicht erreichbar, sichern die Macs weiter.
+**An einer Secondary** läuft der Server dort, neben den Macs, und die Backups gehen nicht über die Leitung. Ihr Compose (**Instanzen → Setup & Compose**) enthält den Port und den Dienst `announce`, sobald ein Mac dorthin sichert; dort einmal neu einspielen. Ist die Primary nicht erreichbar, sichern die Macs weiter.
 
 ### Wie die Grenze wirkt
 
@@ -350,6 +365,7 @@ Personen sichern die Dateien ihres eigenen Rechners (Windows, Mac) zu MatBu, ohn
 
 ### Was gilt
 
+- Computer stehen auch unter Objects und Jobs und führen von dort zu ihrer eigenen Seite.
 - Eine Person sieht nur ihre eigenen Computer, Läufe und Dateien. Administratoren und Operatoren sehen Computer, Zustand und Größe aller Personen, aber keine Dateinamen, und können deren Dateien in MatBu nicht öffnen. Wer an das Ziel selbst kommt, kann sie lesen, außer es ist [verschlüsselt](#verschlüsseln).
 - Ein verbundener Computer kann Versionen anlegen und lesen, aber nichts löschen und keine Aufbewahrung ändern. Alte Versionen löscht nur MatBu nach der Aufbewahrung, einen Computer mit allen Versionen nur ein Administrator.
 - Fehlt gegenüber der letzten Version auffällig viel, bleiben die alten Versionen stehen, bis jemand die Aufbewahrung freigibt.
@@ -383,13 +399,9 @@ Forward Incremental, Differential und Reverse Incremental verwenden 4, 8, 16 ode
 
 ### Native PBS-Konfiguration
 
-Für native PVE→PBS-Jobs wird ein Ziel-Object vom Typ **Proxmox Backup Server** angelegt:
+Für native PVE→PBS-Jobs wird ein Ziel-Object vom Typ **Proxmox Backup Server** angelegt, mit Adresse, Datastore und dem **Namen des Storages in Proxmox**, unter dem derselbe Datastore in PVE eingerichtet ist. Namespace ist optional. Die Methode steht im Job unter **Weitere Methoden**.
 
-```text
-https://pbs.example:8007/?datastore=main&pveStorage=pbs-main&namespace=customers/acme&verifyTls=false
-```
-
-`pveStorage` ist die Storage-ID, unter der derselbe PBS-Datastore bereits in PVE eingerichtet ist. Quelle und PBS-Ziel müssen derselben MatBu-Instanz zugeordnet sein. Bei einer Secondary startet diese den PVE-Task über ihre ausgehende Verbindung und sendet während langer Backups Heartbeats. Das PBS-Token benötigt Leserechte für Datastore-Status und Snapshots sowie die Berechtigung zum Entfernen abgelaufener Snapshots; das PVE-Token benötigt die Rechte zum Starten von `vzdump`. MatBu wendet die Task-Retention ausschließlich auf die nach dem Backup eindeutig katalogisierten Snapshots dieses Tasks an, überträgt diese Retention bei Bedarf über die ausgehende Secondary-Verbindung und protokolliert das Ergebnis im Job. Fremde Snapshots und ganze Backup-Gruppen werden nicht angetastet. Ein MatBu-Datei-Explorer für PBS-VM-Images wird erst angeboten, sobald der PBS-File-Restore vollständig integriert ist.
+Quelle und PBS-Ziel müssen derselben MatBu-Instanz zugeordnet sein. Bei einer Secondary startet diese den PVE-Task über ihre ausgehende Verbindung und sendet während langer Backups Heartbeats. Das PBS-Token benötigt Leserechte für Datastore-Status und Snapshots sowie die Berechtigung zum Entfernen abgelaufener Snapshots; das PVE-Token benötigt die Rechte zum Starten von `vzdump`. MatBu wendet die Task-Retention ausschließlich auf die nach dem Backup eindeutig katalogisierten Snapshots dieses Tasks an, überträgt diese Retention bei Bedarf über die ausgehende Secondary-Verbindung und protokolliert das Ergebnis im Job. Fremde Snapshots und ganze Backup-Gruppen werden nicht angetastet. Ein MatBu-Datei-Explorer für PBS-VM-Images wird erst angeboten, sobald der PBS-File-Restore vollständig integriert ist.
 
 Secondary-Command-Payloads werden mit den persistenten Data-Protection-Schlüsseln verschlüsselt gespeichert. API-Token und SMB-Passwörter liegen dadurch auch während wartender oder wiederaufzunehmender Remote-Jobs nicht im Klartext in SQLite.
 

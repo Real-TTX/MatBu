@@ -1,0 +1,86 @@
+@page
+@model MatBu.Pages.Tasks.ConnectModel
+@using MatBu.Logic
+@using MatBu.Services.TimeMachine
+@{
+    var connection = Model.Connection;
+    var (tone, state) = Model.State;
+    ViewData["Title"] = connection.Mac is null ? "Proxmox verbinden" : "Mac verbinden";
+    ViewData["Sub"] = $"{connection.Task.Name}: {connection.Source.Name} → {connection.Target.Name}";
+    ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Jobs", Url.Page("/Tasks/Index")), (connection.Task.Name, Url.Page("/Tasks/Edit", new { id = Model.Id })) };
+}
+
+<form method="post" class="mat-form">
+    <partial name="_FormErrors" />
+    <section class="mat-card">
+        <div class="mat-card__head"><icon name="plug" /><h2 class="mat-card__title">@(connection.Mac is null ? "Einmal in Proxmox einrichten" : "Einmal am Mac einrichten")</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
+        <div class="mat-card__body mat-stack matbu-access">
+            @if (connection.IsEnabled && !connection.IsReady)
+            {
+                <div class="mat-alert mat-alert--warning" role="status"><icon name="alert" /><div class="mat-alert__body">@(connection.Message.Length > 0 ? connection.Message : "Der Empfang wird gerade eingerichtet. Bitte die Seite gleich noch einmal laden.")</div></div>
+            }
+            @if (Model.NewSecret is not null)
+            {
+                <div class="mat-alert mat-alert--warning" role="status"><icon name="key" /><div class="mat-alert__body"><strong>Das @Model.SecretName wird nur jetzt angezeigt.</strong> @(connection.Mac is null ? "Bitte den Befehl gleich ausführen." : "Bitte gleich am Mac eingeben.")</div></div>
+            }
+            @if (connection.Proxmox is { } proxmox)
+            {
+                if (proxmox.Access.ReceiverFingerprint.Length > 0)
+                {
+                    var address = Model.Address;
+                    <ol class="matbu-steps">
+                        <li>Auf einem Proxmox-Server als root ausführen. Das gilt für den ganzen Cluster.
+                            <pre class="mat-code mat-mt-1" id="proxmox-command"><code>@(Model.IsRenewed ? proxmox.RenewCommandFor(Model.NewSecret) : proxmox.CommandFor(address, Model.NewSecret))</code></pre>
+                            <div class="mat-row"><button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#proxmox-command"><icon name="copy" /><span>Befehl kopieren</span></button></div>
+                            @if (Model.NewSecret is null)
+                            {
+                                <span class="mat-hint">Das Token zeigt MatBu nicht noch einmal. Ist es verloren, unten ein neues erzeugen.</span>
+                            }
+                        </li>
+                        @if (connection.Task.StartsAtSource)
+                        {
+                            <li>In Proxmox unter „Datacenter → Backup“ einen Job mit dem Storage „@proxmox.StorageName“ anlegen.</li>
+                        }
+                        else
+                        {
+                            <li>Fertig. MatBu startet den Job nach seinem Zeitplan.</li>
+                        }
+                    </ol>
+                    @if (!address.IsHttps)
+                    {
+                        <p class="mat-hint">Proxmox muss den Port @proxmox.Access.ReceiverPort erreichen. @(Model.IsOnPrimary ? "In der docker-compose.yml von MatBu dazu unter „ports“ die Zeile mit diesem Port einschalten." : "Das Compose der Secondary (Instanzen → Setup & Compose) enthält ihn; dort einmal neu einspielen.")</p>
+                    }
+                    @if (Model.IsOnPrimary)
+                    {
+                        <p class="mat-hint">Proxmox sendet @(address.IsHttps ? "über HTTPS an die normale Adresse von MatBu" : "direkt an den eigenen Port"). Ändern: @if (Model.IsAdmin) {<a asp-page="/Settings/General" asp-fragment="proxmox">Einstellungen → Allgemein</a>} else {<text>Einstellungen → Allgemein</text>}.</p>
+                    }
+                }
+            }
+            else if (connection.Mac is { } mac)
+            {
+                var server = Model.Server;
+                if (Model.NewSecret is not null)
+                {
+                    <pre class="mat-code" id="mac-password"><code>@Model.NewSecret</code></pre>
+                    <div class="mat-row"><button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#mac-password"><icon name="copy" /><span>Passwort kopieren</span></button></div>
+                }
+                <ol class="matbu-steps">
+                    @if (server.HasOwnPort)
+                    {
+                        <li>@(server.IsOnPrimary ? "In der docker-compose.yml von MatBu" : $"Im Compose von {connection.Instance.Name}") muss der Dienst <code>announce</code> eingeschaltet sein.</li>
+                        <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ auf „@server.Name“ wählen.</li>
+                        <li>Als „@mac.Access.Name“ mit dem Passwort anmelden.</li>
+                    }
+                    else
+                    {
+                        <li>Im Finder „Gehe zu → Mit Server verbinden“ öffnen und <code>@server.Address</code> eingeben.</li>
+                        <li>Als „@mac.Access.Name“ mit dem Passwort anmelden und es im Schlüsselbund sichern.</li>
+                        <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ wählen.</li>
+                    }
+                </ol>
+                <p class="mat-hint">Port und freier Platz stehen <a asp-page="/Objects/TimeMachine" asp-route-id="@connection.Target.Id">beim Ziel „@connection.Target.Name“</a>.</p>
+            }
+        </div>
+    </section>
+    <partial name="_ActionBar" model="Model.Actions" />
+</form>

@@ -6,7 +6,7 @@
     var view = Model.View;
     var port = view.Instance.TimeMachinePort;
     ViewData["Title"] = $"Time Machine · {view.Object.Name}";
-    ViewData["Sub"] = "Macs sichern hierher, jeder mit eigenem Passwort und eigenem Platz.";
+    ViewData["Sub"] = "Der Server für Macs an diesem Ziel und wer wie viel Platz belegt.";
     ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Objects", Url.Page("/Objects/Index")) };
     static string When(DateTimeOffset? date) => date?.InAppZone().ToString("dd.MM.yyyy HH:mm") ?? "–";
 }
@@ -19,18 +19,18 @@
 @foreach (var row in view.Accesses)
 {
     var access = row.Access;
-    var password = Model.NewPassword is { } made && made.AccessId == access.Id ? made.Password : null;
+
     var (tone, state) = !access.Enabled ? ("mat-pill--plain", "Ausgeschaltet") : access.IsConnected ? ("mat-pill--info", "Mac verbunden") : row.IsReady ? ("mat-pill--ok", "Bereit") : ("mat-pill--warn", "Nicht bereit");
     <section class="mat-card matbu-anchor" id="access-@access.Id">
-        <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">@access.Name</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
+        <div class="mat-card__head"><icon name="monitor" /><h2 class="mat-card__title">@row.Title</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
         <div class="mat-card__body mat-stack">
             @if (access.Enabled && !row.IsReady)
             {
-                <div class="mat-alert mat-alert--warning"><icon name="alert" /><div class="mat-alert__body">@(access.ServerMessage.Length > 0 ? access.ServerMessage : "Der Zugang wird gerade eingerichtet. Bitte die Seite gleich noch einmal laden.")</div></div>
+                <div class="mat-alert mat-alert--warning"><icon name="alert" /><div class="mat-alert__body">@(access.ServerMessage.Length > 0 ? access.ServerMessage : "Der Server wird gerade eingerichtet. Bitte die Seite gleich noch einmal laden.")</div></div>
             }
             <div>
                 <div class="mat-row mat-row--between"><span><strong class="mat-mono">@RunFormat.DecimalBytes(access.UsedBytes)</strong> von <span class="mat-mono">@RunFormat.DecimalBytes(access.LimitBytes)</span> belegt</span><span class="mat-muted mat-mono">@row.UsedPercent %</span></div>
-                <div class="mat-meter mat-mt-1" role="meter" aria-label="Belegter Platz von @access.Name" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@row.UsedPercent"><div class="mat-meter__fill" data-tone="@(row.IsOver ? "error" : row.UsedPercent >= 90 ? "warn" : null)" data-value="@row.UsedPercent"></div></div>
+                <div class="mat-meter mat-mt-1" role="meter" aria-label="Belegter Platz von @row.Title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@row.UsedPercent"><div class="mat-meter__fill" data-tone="@(row.IsOver ? "error" : row.UsedPercent >= 90 ? "warn" : null)" data-value="@row.UsedPercent"></div></div>
             </div>
             @if (row.IsOver)
             {
@@ -43,116 +43,45 @@
                     <dt>Zuletzt geschrieben</dt><dd class="mat-mono">@When(access.LastWriteDate)</dd>
                 }
             </dl>
-            @if (password is not null)
+            @if (Model.CanEdit && row.Job is { } job)
             {
-                <div class="mat-alert mat-alert--warning"><icon name="key" /><div class="mat-alert__body matbu-access"><strong>Das Passwort wird nur jetzt angezeigt.</strong>
-                    <pre class="mat-code" id="password-@access.Id"><code>@password</code></pre>
-                    <div class="mat-row"><button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-copy="#password-@access.Id"><icon name="copy" /><span>Passwort kopieren</span></button></div>
-                </div></div>
-            }
-            @if (access.Enabled)
-            {
-                <details class="mat-collapse" open="@(password is not null)">
-                    <summary>Mac verbinden<icon name="chevron-down" class="mat-accordion__chev" /></summary>
-                    <div class="mat-accordion__body mat-stack">
-                        <ol class="matbu-steps">
-                        @if (Model.HasOwnPort)
-                        {
-                            <li>@(Model.IsOnPrimary ? "In der docker-compose.yml von MatBu" : $"Im Compose von {view.Instance.Name}") muss der Dienst <code>announce</code> eingeschaltet sein.</li>
-                            <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ auf „@Model.ServerName“ wählen.</li>
-                            <li>Als „@access.Name“ mit dem Passwort anmelden.</li>
-                        }
-                        else
-                        {
-                            <li>Im Finder „Gehe zu → Mit Server verbinden“ öffnen und <code>@Model.Address</code> eingeben.</li>
-                            <li>Als „@access.Name“ mit dem Passwort anmelden und es im Schlüsselbund sichern.</li>
-                            <li>In den Systemeinstellungen unter „Allgemein → Time Machine“ mit „+“ das Volume „@TimeMachineRules.ShareName“ wählen.</li>
-                        }
-                        </ol>
-                    </div>
-                </details>
-            }
-            @if (Model.CanEdit)
-            {
-                <form method="post" class="mat-row">
-                    <input type="hidden" name="accessId" value="@access.Id" />
-                    <a class="mat-btn mat-btn--secondary mat-btn--sm" asp-page="/Objects/TimeMachine" asp-route-id="@Model.Id" asp-route-edit="@access.Id" asp-fragment="access-form"><icon name="edit" /><span>Grenze ändern</span></a>
-                    <button class="mat-btn mat-btn--secondary mat-btn--sm" type="submit" asp-page-handler="RenewPassword" asp-route-id="@Model.Id" data-confirm="Mit dem bisherigen Passwort kommt der Mac dann nicht mehr herein; ein laufendes Backup bricht ab. Neues Passwort erzeugen?" data-confirm-ok="Neues Passwort"><icon name="key" /><span>Neues Passwort</span></button>
-                    <button class="mat-btn mat-btn--danger mat-btn--sm" type="submit" asp-page-handler="DeleteAccess" asp-route-id="@Model.Id" data-confirm="Zugang „@access.Name“ löschen? Der Mac kann dann nicht mehr hierher sichern. Seine Backups bleiben auf der Platte; ein neuer Zugang mit demselben Namen führt sie weiter." data-confirm-ok="Löschen"><icon name="trash" /><span>Löschen</span></button>
-                </form>
+                <div class="mat-row">
+                    <a class="mat-btn mat-btn--secondary mat-btn--sm" asp-page="/Tasks/Edit" asp-route-id="@job.Id"><icon name="edit" /><span>Job bearbeiten</span></a>
+                    <a class="mat-btn mat-btn--secondary mat-btn--sm" asp-page="/Tasks/Connect" asp-route-id="@job.Id"><icon name="plug" /><span>Mac verbinden</span></a>
+                </div>
             }
         </div>
     </section>
 }
 
-@if (Model.CanEdit)
+@if (view.Accesses.Count == 0)
 {
-    if (Model.Edit is null)
-    {
-        if (view.Accesses.Count == 0)
-        {
-            <section class="mat-card">
-                <div class="mat-empty"><span class="mat-empty__icon"><icon name="monitor" /></span><h2 class="mat-empty__title">Noch kein Mac</h2><p>Jeder Mac bekommt einen Zugang mit eigener Platzgrenze.</p>
-                    <a class="mat-btn mat-btn--primary" asp-page="/Objects/TimeMachine" asp-route-id="@Model.Id" asp-route-edit="0" asp-fragment="access-form"><icon name="plus" /><span>Zugang erstellen</span></a>
-                </div>
-            </section>
-        }
-        else
-        {
-            <div class="mat-row"><a class="mat-btn mat-btn--secondary" asp-page="/Objects/TimeMachine" asp-route-id="@Model.Id" asp-route-edit="0" asp-fragment="access-form"><icon name="plus" /><span>Zugang erstellen</span></a></div>
-        }
-    }
-    else
-    {
-        var isNew = Model.Access.Id is null;
-        <section class="mat-card">
-            <div class="mat-card__head"><icon name="@(isNew ? "plus" : "edit")" /><h2 class="mat-card__title">@(isNew ? "Neuer Zugang" : $"Zugang „{Model.Access.Name}“")</h2></div>
-            <form method="post" asp-page-handler="SaveAccess" asp-route-id="@Model.Id" class="mat-card__body mat-form matbu-anchor" id="access-form" data-validate novalidate>
-                <partial name="_FormErrors" />
-                <input type="hidden" asp-for="Access.Id" />
-                <div class="mat-form__grid">
-                    @if (isNew)
-                    {
-                        <div class="mat-field @Ui.Invalid(ViewData, "Access.Name")">
-                            <label class="mat-label" asp-for="Access.Name">Name</label>
-                            <input class="mat-input" asp-for="Access.Name" maxlength="24" required placeholder="z. B. lisa-macbook" autocomplete="off" autocapitalize="none" spellcheck="false" />
-                            <span class="mat-hint">Damit meldet sich der Mac an. Er lässt sich später nicht ändern.</span>
-                            <span class="mat-error" asp-validation-for="Access.Name"></span>
-                        </div>
-                    }
-                    else
-                    {
-                        <input type="hidden" asp-for="Access.Name" />
-                        <div class="mat-field mat-field--full"><label class="mat-check"><input asp-for="Access.Enabled" /><span class="mat-check__text"><strong>Zugang aktiv</strong><small class="mat-muted">Ausgeschaltet kann der Mac weder sichern noch wiederherstellen.</small></span></label></div>
-                    }
-                    <div class="mat-field @Ui.Invalid(ViewData, "Access.LimitGigabytes")">
-                        <label class="mat-label" asp-for="Access.LimitGigabytes">Platzgrenze in GB</label>
-                        <input class="mat-input" asp-for="Access.LimitGigabytes" type="number" min="1" max="@TimeMachineLogic.MaxLimitGigabytes" step="1" required inputmode="numeric" />
-                        <span class="mat-hint">Mehr sieht der Mac nicht. Gut ist das Doppelte seiner Daten.@(view.DiskTotalBytes > 0 ? $" Frei sind {RunFormat.DecimalBytes(view.DiskFreeBytes)}." : "")</span>
-                        <span class="mat-error" asp-validation-for="Access.LimitGigabytes"></span>
-                    </div>
-                </div>
-                <div class="mat-row">
-                    <button class="mat-btn mat-btn--primary" type="submit"><icon name="save" /><span>@(isNew ? "Zugang erstellen" : "Speichern")</span></button>
-                    <a class="mat-btn mat-btn--secondary" asp-page="/Objects/TimeMachine" asp-route-id="@Model.Id" asp-route-edit=""><icon name="back" /><span>Abbrechen</span></a>
-                </div>
-            </form>
-        </section>
-    }
+    <section class="mat-card">
+        <div class="mat-empty"><span class="mat-empty__icon"><icon name="monitor" /></span><h2 class="mat-empty__title">Noch kein Mac</h2><p>Jeder Mac ist ein Object und bekommt einen Job mit eigener Platzgrenze.</p>
+            @if (Model.CanEdit)
+            {
+                <a class="mat-btn mat-btn--primary" asp-page="/Objects/Edit" asp-route-kind="Mac"><icon name="plus" /><span>Mac als Object anlegen</span></a>
+            }
+        </div>
+    </section>
+}
+else if (Model.CanEdit)
+{
+    <div class="mat-row"><a class="mat-btn mat-btn--secondary" asp-page="/Tasks/Edit" asp-route-target="@Model.Id"><icon name="plus" /><span>Job erstellen</span></a></div>
 }
 
 <section class="mat-card">
     <div class="mat-card__head"><icon name="network" /><h2 class="mat-card__title">Server</h2></div>
     <div class="mat-card__body mat-stack">
         <dl class="mat-kv">
-            <dt>Adresse</dt><dd><code class="matbu-path">@Model.Address</code>@if (Model.HasOwnPort) { <small class="mat-muted"> nur für den Finder</small> }</dd>
+            <dt>Adresse</dt><dd><code class="matbu-path">@Model.Server.Address</code>@if (Model.Server.HasOwnPort) { <small class="mat-muted"> nur für den Finder</small> }</dd>
             <dt>Ordner</dt><dd><code class="matbu-path">@TimeMachineRules.FolderOf(view.Object.Location, "…")</code> <small class="mat-muted">auf @view.Instance.Name</small></dd>
             @if (view.DiskTotalBytes > 0)
             {
                 <dt>Frei auf der Platte</dt><dd><span class="mat-mono">@RunFormat.DecimalBytes(view.DiskFreeBytes)</span> <small class="mat-muted">von @RunFormat.DecimalBytes(view.DiskTotalBytes)</small></dd>
             }
         </dl>
-        <p class="mat-hint">@(Model.IsOnPrimary ? $"Der Port {port} muss in der docker-compose.yml von MatBu offen sein (\"{port}:{port}\")." : $"Das Compose von {view.Instance.Name} (Instanzen → Setup & Compose) enthält den Port {port}, sobald es einen Zugang gibt; dort einmal neu einspielen.")</p>
+        <p class="mat-hint">@(Model.Server.IsOnPrimary ? $"Der Port {port} muss in der docker-compose.yml von MatBu offen sein (\"{port}:{port}\")." : $"Das Compose von {view.Instance.Name} (Instanzen → Setup & Compose) enthält den Port {port}, sobald ein Mac hierher sichert; dort einmal neu einspielen.")</p>
         @if (Model.CanEdit)
         {
             <details class="mat-collapse">

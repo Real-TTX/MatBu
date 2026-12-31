@@ -1,5 +1,6 @@
 /* The job form (Pages/Tasks/Edit). What a single field decides is MatUi's data-show-if (chunk size, compression, the parts of the schedule, the
    choice of contents); this script does what needs more than one field or a request:
+   - who starts: only Proxmox leaves a choice (and none when MatBu cannot reach its API); data-for names what the source needs of the form
    - the method: the native Proxmox method exists only for the route Proxmox -> Proxmox Backup Server and is the method there; the hint follows the method
    - the consistency card (administrators): only for Full, its fields by the mode; a hidden field is disabled and not sent
    - the schedule: the line that says it in words, the limit of the interval by its unit, at least one weekday
@@ -32,8 +33,40 @@
     Full: 'Jeder Lauf erzeugt ein vollständiges, optional komprimiertes Archiv.'
   };
 
+  const dumpHelp = 'Proxmox schreibt Dump-Dateien, die MatBu dann kopiert. Dafür braucht das Object den Dump-Ordner.';
+
+  // ---- who starts
+  const startsHere = byId('starts-here');
+  const startsAtSource = byId('starts-at-source');
+  const methodTab = byId('task-tabs-tab-method');
+  const patience = byId('warn-after-days');
+
+  function updateStart() {
+    const kind = kindOf(source);
+    const toServer = kindOf(target) === 'ProxmoxBackupServer';
+    const proxmox = kind === 'Proxmox';
+    const mac = kind === 'Mac';
+    if (startsHere && startsAtSource) {
+      const reachable = source.selectedOptions[0] && source.selectedOptions[0].dataset.reachable === 'true';
+      startsHere.disabled = proxmox && !reachable;
+      startsAtSource.disabled = !proxmox || toServer;
+      if (startsHere.disabled && !startsAtSource.disabled) startsAtSource.checked = true;
+      if (startsAtSource.disabled && !startsHere.disabled) startsHere.checked = true;
+    }
+    const push = mac || proxmox && !!startsAtSource && startsAtSource.checked;
+    const shown = { choice: proxmox && !toServer, pull: !push, push, mac, 'not-mac': !mac, proxmox };
+    form.querySelectorAll('[data-for]').forEach(element => element.classList.toggle('matbu-is-off', !shown[element.dataset.for]));
+    if (methodTab) methodTab.classList.toggle('matbu-is-off', push || proxmox && toServer);
+    return push;
+  }
+
   function updateRoute() {
     if (!method) return;
+    const push = updateStart();
+    if (push && method.value !== 'Deduplicated') {
+      method.value = 'Deduplicated';
+      changed(method);
+    }
     const native = kindOf(source) === 'Proxmox' && kindOf(target) === 'ProxmoxBackupServer';
     if (nativeOption) {
       nativeOption.hidden = !native;
@@ -67,25 +100,27 @@
   }
 
   function updateMethod() {
-    if (methodHelp && method) methodHelp.textContent = helpTexts[method.value] || '';
+    if (methodHelp && method) methodHelp.textContent = kindOf(source) === 'Proxmox' && !['Deduplicated', 'ProxmoxNative'].includes(method.value) ? dumpHelp : helpTexts[method.value] || '';
     updateConsistency();
     updateProxmox();
   }
 
-  // ---- guests of Proxmox in a repository: how long they stay is set at the access, not at the job; and Proxmox had better be where the target is
+  // ---- Proxmox had better be where the target is; of one that MatBu does not reach nobody knows where it is
   function updateProxmox() {
-    const on = !!method && method.value === 'Deduplicated' && kindOf(source) === 'Proxmox';
-    const note = byId('proxmox-retention-note');
-    if (note) note.hidden = !on;
+    const on = !!method && method.value === 'Deduplicated' && kindOf(source) === 'Proxmox' && source.selectedOptions[0].dataset.reachable === 'true';
     const warning = byId('proxmox-route-warning');
     if (warning) warning.hidden = !on || !instanceOf(target) || instanceOf(source) === instanceOf(target);
-    form.querySelectorAll('[data-not-for-proxmox]').forEach(card => card.classList.toggle('matbu-is-off', on));
   }
 
   method && method.addEventListener('change', updateMethod);
   mode && mode.addEventListener('change', updateConsistency);
-  source && source.addEventListener('change', updateRoute);
+  source && source.addEventListener('change', () => {
+    updateRoute();
+    // A Mac may be away for a few days; a number somebody has chosen stays.
+    if (patience && ['2', '7'].includes(patience.value)) patience.value = kindOf(source) === 'Mac' ? '7' : '2';
+  });
   target && target.addEventListener('change', updateRoute);
+  [startsHere, startsAtSource].forEach(input => input && input.addEventListener('change', () => { updateRoute(); updateSchedule(); }));
   updateRoute();
 
   // ---- the schedule
@@ -97,6 +132,11 @@
   const summary = byId('schedule-summary');
 
   function updateSchedule() {
+    if (updateStart()) {
+      if (weekdays[0]) weekdays[0].setCustomValidity('');
+      if (summary) summary.textContent = kindOf(source) === 'Mac' ? 'Der Mac startet' : 'Proxmox startet';
+      return;
+    }
     const kind = (kinds.find(input => input.checked) || {}).value || 'Daily';
     if (interval && unit) interval.max = unit.value === 'Minutes' ? '1440' : '168';
     const days = weekdays.filter(input => input.checked).map(input => input.getAttribute('aria-label') || input.value);
@@ -119,6 +159,8 @@
   // 'input' comes before the check of the toolkit, which then sees the weekday as valid and clears its message
   weekdays.forEach(input => input.addEventListener('input', updateSchedule));
   updateSchedule();
+  source && source.addEventListener('change', updateSchedule);
+  target && target.addEventListener('change', updateSchedule);
 
   // ---- the retry delay
   const attempts = byId('max-retry-attempts');

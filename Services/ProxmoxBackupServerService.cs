@@ -6,10 +6,15 @@ namespace MatBu.Services;
 
 public sealed record ProxmoxBackupServerLocation(Uri Endpoint, string Datastore, string PveStorage, string Namespace, bool VerifyTls)
 {
+    public const int DefaultPort = 8007;
+
+    public static string Compose(string? address, string? datastore, string? pveStorage, string? backupNamespace, bool verifyTls) =>
+        AddressText.Compose(address, DefaultPort, ("datastore", datastore), ("pveStorage", pveStorage), ("namespace", backupNamespace), ("verifyTls", verifyTls ? null : "false"));
+
     public static ProxmoxBackupServerLocation Parse(string value)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
-            throw new FormatException("PBS erwartet eine HTTP(S)-Adresse mit datastore und pveStorage.");
+            throw new FormatException("Die Adresse ist ungültig. Beispiel: pbs.lan oder https://pbs.lan:8007");
         var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(part => part.Split('=', 2))
             .ToDictionary(part => Uri.UnescapeDataString(part[0]), part => part.Length > 1 ? Uri.UnescapeDataString(part[1]) : "", StringComparer.OrdinalIgnoreCase);
@@ -18,7 +23,7 @@ public sealed record ProxmoxBackupServerLocation(Uri Endpoint, string Datastore,
         query.TryGetValue("namespace", out var backupNamespace);
         query.TryGetValue("verifyTls", out var verifyTlsText);
         if (string.IsNullOrWhiteSpace(datastore) || string.IsNullOrWhiteSpace(pveStorage))
-            throw new FormatException("PBS-Adresse unvollständig. Beispiel: https://pbs:8007/?datastore=backup&pveStorage=pbs-backup");
+            throw new FormatException("Es fehlt noch der Datastore im PBS oder der Name seines Storages in Proxmox.");
         return new ProxmoxBackupServerLocation(
             new Uri(uri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + "/"),
             datastore.Trim(), pveStorage.Trim(), backupNamespace?.Trim() ?? "",

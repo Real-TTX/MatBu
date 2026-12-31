@@ -225,7 +225,9 @@ public sealed class RepositoryCare(PersistentStore store, RepositoryAccess acces
     private async Task CopyGroupsAsync(BackupObject source, CancellationToken cancellationToken)
     {
         var (tasks, guests, objects) = store.Query(data => (
-            data.Tasks.Where(task => task.Method == BackupMethod.Deduplicated && task.TargetId == source.Id && task.CopyTargetId > 0).ToList(),
+            // The guests of Proxmox are copied by their access, whoever has started the backup.
+            data.Tasks.Where(task => task.Method == BackupMethod.Deduplicated && task.TargetId == source.Id && task.CopyTargetId > 0).ToList()
+                .Where(task => data.Objects.FirstOrDefault(item => item.Id == task.SourceId)?.Kind != ObjectKind.Proxmox).ToList(),
             data.ProxmoxAccesses.Where(item => item.ObjectId == source.Id && item.CopyTargetId > 0).ToList(),
             data.Objects.ToList()));
         var plans = tasks.Select(task => (Group: RepositoryRules.GroupOf(task), task.CopyTargetId, Rule: RepositoryRules.CopyRuleOf(task))).ToList();

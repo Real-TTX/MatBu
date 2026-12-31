@@ -86,7 +86,8 @@ public sealed class DesktopTests : IDisposable
         Assert.Empty(DesktopLogic.Mine(As(Bert)).Computers);
         // It is no job and no object that somebody plans here.
         Assert.Empty(BackupTaskLogic.All(Admin));
-        Assert.DoesNotContain(BackupObjectLogic.List(Admin), row => row.Object.Kind == ObjectKind.DesktopClient);
+        // In the lists it leads to its own page.
+        Assert.True(Assert.Single(BackupObjectLogic.List(Admin), row => row.Object.Kind == ObjectKind.DesktopClient).ComputerId > 0);
     }
 
     [Fact]

@@ -56,7 +56,14 @@ public sealed class TimeMachineHostTests : IDisposable
     /// <summary>With another one that knows nothing but what lies on the disk, as after a restart.</summary>
     private TimeMachineHost CreateHost() => new(_store, _samba, _files, _services.GetRequiredService<TimeMachineReports>(), NullLogger<TimeMachineHost>.Instance, Path.Combine(_root, "data"));
 
-    private static TimeMachineAccessInput Input(string? name, long limit = 100, bool enabled = true) => new(name, enabled, limit);
+    /// <summary>A Mac as an object with its job to the disk; the job and the password.</summary>
+    private (long Id, string Password) Connect(string name, long limit = 100)
+    {
+        var job = SourceJob.Create(Biz, ObjectKind.Mac, name, 5, item => item.LimitGigabytes = limit);
+        return (job.Id, job.NewSecret!);
+    }
+
+    private void SetLimit(long id, long limit) => SourceJob.Change(Biz, id, item => item.LimitGigabytes = limit);
 
     private static async Task UntilAsync(Func<bool> condition)
     {
@@ -77,19 +84,19 @@ public sealed class TimeMachineHostTests : IDisposable
         await StartAsync();
         Assert.False(_samba.IsRunning);
 
-        var (id, password) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input(" Lisa-MacBook "));
+        var (id, password) = Connect(" Lisa-MacBook ");
         await UntilAsync(() => Access("lisa-macbook").IsReady);
 
         Assert.Matches("^([a-z2-9]{5}-){3}[a-z2-9]{5}$", password);
         Assert.True(Directory.Exists(FolderOf("lisa-macbook")));
-        Assert.Contains($"tm-lisa-macbook:10000{id}:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:{SambaFiles.HashOf(password!)}:", File.ReadAllText(_files.PasswordPath));
+        Assert.Contains($"tm-lisa-macbook:10000{Access("lisa-macbook").Id}:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:{SambaFiles.HashOf(password!)}:", File.ReadAllText(_files.PasswordPath));
         Assert.DoesNotContain(password!, File.ReadAllText(_files.PasswordPath));
         Assert.DoesNotContain(SambaFiles.HashOf(password!), Access("lisa-macbook").ProtectedHash);
         Assert.Contains("tm-lisa-macbook:", File.ReadAllText(_files.SystemUserPath));
         Assert.StartsWith($"{100 * GB / 1024} ", File.ReadAllText(_files.SpacePath("lisa-macbook")));
         Assert.True(File.Exists(Path.Combine(_root, "data", "time-machine", "announce.json")));
 
-        TimeMachineLogic.SaveAccess(Biz, 5, id, Input(null, limit: 1));
+        SetLimit(id, 1);
         await UntilAsync(() => File.ReadAllText(_files.SpacePath("lisa-macbook")).StartsWith($"{GB / 1024} "));
         Assert.Equal(1, _samba.Starts);
     }
@@ -98,7 +105,7 @@ public sealed class TimeMachineHostTests : IDisposable
     public async Task What_a_Mac_writes_takes_its_space_and_the_page_shows_it()
     {
         await StartAsync();
-        var (id, _) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa", limit: 1));
+        var (id, _) = Connect("lisa", limit: 1);
         await UntilAsync(() => Access("lisa").IsReady);
 
         _samba.Connect(7, "lisa");
@@ -106,7 +113,7 @@ public sealed class TimeMachineHostTests : IDisposable
         File.WriteAllText(Path.Combine(FolderOf("lisa"), "Mac.sparsebundle", "com.apple.TimeMachine.SnapshotHistory.plist"),
             "<plist><dict><key>Snapshots</key><array><dict><key>com.apple.backupd.SnapshotCompletionDate</key><date>2026-12-20T08:15:00Z</date></dict><dict><key>com.apple.backupd.SnapshotCompletionDate</key>\n<date>2026-12-21T09:30:00Z</date></dict></array></dict></plist>");
         // A changed limit is only the occasion: the host looks again at once.
-        TimeMachineLogic.SaveAccess(Biz, 5, id, Input(null, limit: 2));
+        SetLimit(id, 2);
         await UntilAsync(() => Access("lisa") is { IsConnected: true, UsedBytes: >= 40_000_000 });
 
         var access = Access("lisa");
@@ -126,7 +133,7 @@ public sealed class TimeMachineHostTests : IDisposable
     public async Task A_first_backup_that_is_still_running_is_not_yet_the_last_backup(string emptyList)
     {
         await StartAsync();
-        var (id, _) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa", limit: 1));
+        var (id, _) = Connect("lisa", limit: 1);
         await UntilAsync(() => Access("lisa").IsReady);
 
         _samba.Connect(7, "lisa");
@@ -134,7 +141,7 @@ public sealed class TimeMachineHostTests : IDisposable
         // As macOS 27.2 writes it when its first backup begins.
         File.WriteAllText(Path.Combine(FolderOf("lisa"), "Mac.sparsebundle", "com.apple.TimeMachine.SnapshotHistory.plist"),
             $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>Snapshots</key>\n\t{emptyList}\n</dict>\n</plist>\n");
-        TimeMachineLogic.SaveAccess(Biz, 5, id, Input(null, limit: 2));
+        SetLimit(id, 2);
         await UntilAsync(() => Access("lisa") is { IsConnected: true, UsedBytes: >= 40_000_000 });
 
         Assert.Null(Access("lisa").LastBackupDate);
@@ -145,28 +152,28 @@ public sealed class TimeMachineHostTests : IDisposable
     public async Task A_new_password_and_a_deleted_access_end_the_connection_but_a_new_limit_does_not()
     {
         await StartAsync();
-        var (lisa, first) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
-        var (tom, _) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input("tom"));
+        var (lisa, first) = Connect("lisa");
+        var (tom, _) = Connect("tom");
         await UntilAsync(() => Access("lisa").IsReady && Access("tom").IsReady);
         _samba.Connect(7, "lisa");
         _samba.Connect(8, "tom");
 
-        TimeMachineLogic.SaveAccess(Biz, 5, lisa, Input(null, limit: 50));
+        SetLimit(lisa, 50);
         await UntilAsync(() => File.ReadAllText(_files.SpacePath("lisa")).StartsWith($"{50 * GB / 1024} "));
         Assert.Equal(2, _samba.Sessions.Count);
 
-        var second = TimeMachineLogic.RenewPassword(Biz, 5, lisa);
+        var second = SourceConnectionLogic.Renew(Biz, lisa);
         await UntilAsync(() => !_samba.Sessions.ContainsKey(7));
         Assert.NotEqual(first, second);
         Assert.True(_samba.Sessions.ContainsKey(8));
 
-        TimeMachineLogic.DeleteAccess(Biz, 5, tom);
+        BackupTaskLogic.Delete(Biz, tom);
         await UntilAsync(() => _samba.Sessions.IsEmpty);
         Assert.False(File.Exists(_files.PersonPath("tom")));
         Assert.DoesNotContain("tm-tom", File.ReadAllText(_files.SystemUserPath) + File.ReadAllText(_files.PasswordPath));
         Assert.True(Directory.Exists(FolderOf("tom")));
 
-        TimeMachineLogic.DeleteAccess(Biz, 5, lisa);
+        BackupTaskLogic.Delete(Biz, lisa);
         await UntilAsync(() => !_samba.IsRunning);
         // Neither the password nor the user of the last access stays behind.
         await UntilAsync(() => File.ReadAllText(_files.PasswordPath).Length == 0 && !File.ReadAllText(_files.SystemUserPath).Contains(SambaFiles.UserPrefix) && !Directory.EnumerateFiles(_files.PeopleFolder).Any());
@@ -177,11 +184,11 @@ public sealed class TimeMachineHostTests : IDisposable
     public async Task On_a_disk_that_is_not_mounted_no_new_backup_begins()
     {
         await StartAsync();
-        var (id, _) = TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
+        var (id, _) = Connect("lisa");
         await UntilAsync(() => Access("lisa") is { IsReady: true, HasFolder: true });
         Directory.Delete(Path.Combine(Disk, "MatBu"), recursive: true);
 
-        TimeMachineLogic.SaveAccess(Biz, 5, id, Input(null, limit: 50));
+        SetLimit(id, 50);
         await UntilAsync(() => Access("lisa").ServerMessage.Contains("nicht an ihrem Platz"));
 
         Assert.False(Directory.Exists(FolderOf("lisa")));
@@ -189,9 +196,9 @@ public sealed class TimeMachineHostTests : IDisposable
         Assert.False(Access("lisa").IsReady);
 
         // Deleted on purpose: with a new access it begins anew.
-        TimeMachineLogic.DeleteAccess(Biz, 5, id);
+        BackupTaskLogic.Delete(Biz, id);
         await UntilAsync(() => !_samba.IsRunning);
-        TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
+        Connect("lisa");
         await UntilAsync(() => Access("lisa").IsReady);
         Assert.True(Directory.Exists(FolderOf("lisa")));
     }
@@ -201,7 +208,7 @@ public sealed class TimeMachineHostTests : IDisposable
     public async Task An_access_to_a_folder_that_is_encrypted_now_says_why_it_does_not_work()
     {
         await StartAsync();
-        TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
+        Connect("lisa");
         await UntilAsync(() => Access("lisa").IsReady);
         _store.Update(data => data.TargetKeys.Add(new TargetKey { Id = 1, ObjectId = 5, FoundKeyId = new string('a', 32) }));
         Worker.Wake();
@@ -219,7 +226,7 @@ public sealed class TimeMachineHostTests : IDisposable
     {
         _samba.StartError = "Port 445 ist auf diesem Rechner schon belegt.";
         await StartAsync();
-        TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
+        Connect("lisa");
         await UntilAsync(() => Access("lisa").ServerMessage == _samba.StartError);
 
         _samba.StartError = null;
@@ -256,19 +263,23 @@ public sealed class TimeMachineHostTests : IDisposable
     [Fact]
     public void The_rules_for_an_access()
     {
-        Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 5, null, Input("ab")));
-        Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 5, null, Input("../root")));
-        Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 5, null, Input("müller")));
-        Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa", limit: 0)));
-        Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 99, null, Input("lisa")));
-        TimeMachineLogic.SaveAccess(Biz, 5, null, Input("lisa"));
-        Assert.Equal("Access.Name", Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(Biz, 6, null, Input("LISA"))).Field);
+        Assert.Equal("LimitGigabytes", Assert.Throws<BizException>(() => Connect("Lisa", limit: 0)).Field);
+        var mac = _store.Query(data => data.Objects.Single(item => item.Name == "Lisa").Id);
+        Assert.Throws<BizException>(() => BackupTaskLogic.Save(Biz, null, SourceJob.New(ObjectKind.Mac, "Lisa", mac, 99)));
+        var job = BackupTaskLogic.Save(Biz, null, SourceJob.New(ObjectKind.Mac, "Lisa", mac, 5));
+        // Twice the same way would be one share with two limits.
+        Assert.Contains("„Lisa“", Assert.Throws<BizException>(() => BackupTaskLogic.Save(Biz, null, SourceJob.New(ObjectKind.Mac, "Noch einmal", mac, 5))).Message);
+        // Names of objects are free, the names the Macs sign in with are not.
+        Connect("Müllers iMac");
+        Connect("LISA");
+        Assert.Equal(["lisa", "muellers-imac", "lisa-2"], _store.Query(data => data.TimeMachineAccesses.OrderBy(item => item.Id).Select(item => item.Name).ToList()));
 
         var reader = new Biz(_store, new AppUser { Id = 9, UserName = "reader", Role = UserRole.User }, _services);
         Assert.Throws<ForbiddenException>(() => TimeMachineLogic.Get(reader, 5));
-        Assert.Throws<ForbiddenException>(() => TimeMachineLogic.SaveAccess(reader, 5, null, Input("tom")));
-        Assert.Throws<ForbiddenException>(() => TimeMachineLogic.RenewPassword(reader, 5, 1));
-        Assert.Throws<ForbiddenException>(() => TimeMachineLogic.DeleteAccess(reader, 5, 1));
+        Assert.Throws<ForbiddenException>(() => SourceConnectionLogic.Get(reader, job.Id));
+        Assert.Throws<ForbiddenException>(() => SourceConnectionLogic.Renew(reader, job.Id));
+        Assert.Throws<ForbiddenException>(() => BackupTaskLogic.Delete(reader, job.Id));
+        Assert.Throws<BizException>(() => BackupTaskLogic.RunNow(Biz, job.Id));
 
         Assert.Throws<BizException>(() => BackupObjectLogic.Delete(Biz, 5));
         Assert.Throws<BizException>(() => BackupObjectLogic.Save(Biz, 5, new BackupObjectInput("Platte", ObjectKind.DockerVolume, ObjectDirection.Source, "volume", "", 1, null, null)));
@@ -337,7 +348,7 @@ public sealed class TimeMachineSecondaryTests
         var biz = new Biz(rig.Store, admin, scope.ServiceProvider);
         TimeMachineAccess Access() => rig.Store.Query(data => data.TimeMachineAccesses.Single());
 
-        var (_, password) = TimeMachineLogic.SaveAccess(biz, 2, null, new TimeMachineAccessInput("lisa", true, 1));
+        var password = SourceJob.Create(biz, ObjectKind.Mac, "lisa", 2, item => item.LimitGigabytes = 1).NewSecret;
         await UntilAsync(() => Access().IsReady, () => Access().ServerMessage);
         // The version before Time Machine could not read a database with such a command.
         await UntilAsync(() => rig.Store.Query(data => data.SecondaryCommands.All(command => command.Kind != SecondaryCommandKind.ConfigureTimeMachine)), () => "The command is still there.");

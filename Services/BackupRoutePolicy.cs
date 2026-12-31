@@ -7,6 +7,10 @@ public static class BackupRoutePolicy
     public static string? Validate(BackupTask task, BackupObject source, BackupObject target)
     {
         var nativeRoute = source.Kind == ObjectKind.Proxmox && target.Kind == ObjectKind.ProxmoxBackupServer;
+        if (source.Kind == ObjectKind.Mac != (task.Method == BackupMethod.TimeMachine))
+            return source.Kind == ObjectKind.Mac ? "Ein Mac sichert nur mit Time Machine." : "Mit Time Machine sichert nur ein Mac.";
+        if (source.Kind == ObjectKind.Mac && target.Kind != ObjectKind.LocalFolder)
+            return "Ein Mac kann nur in einen lokalen Ordner sichern.";
         if (task.Method == BackupMethod.ProxmoxNative && !nativeRoute)
             return "Proxmox Native benötigt Proxmox VE als Quelle und Proxmox Backup Server als Ziel.";
         if (target.Kind == ObjectKind.ProxmoxBackupServer && task.Method != BackupMethod.ProxmoxNative)
@@ -22,20 +26,29 @@ public static class BackupRoutePolicy
         return null;
     }
 
-    public const string ProxmoxOverTheLine = "Reißt die Leitung zum anderen Standort ab, beginnt Proxmox von vorn. Besser ein Ziel im Netz von Proxmox wählen und bei dessen Proxmox-Zugang dieses hier als zweites Ziel eintragen.";
+    /// <summary>The method a route calls for; where it leaves a choice, the chosen one stays.</summary>
+    public static BackupMethod MethodFor(BackupMethod chosen, bool startsAtSource, ObjectKind source, ObjectKind target) => source switch
+    {
+        ObjectKind.Mac => BackupMethod.TimeMachine,
+        ObjectKind.Proxmox when target == ObjectKind.ProxmoxBackupServer => BackupMethod.ProxmoxNative,
+        ObjectKind.Proxmox when startsAtSource => BackupMethod.Deduplicated,
+        _ => chosen is BackupMethod.TimeMachine or BackupMethod.ProxmoxNative ? BackupMethod.Deduplicated : chosen
+    };
+
+    public const string ProxmoxOverTheLine = "Reißt die Leitung zum anderen Standort ab, beginnt Proxmox von vorn. Besser ein Ziel im Netz von Proxmox wählen und dieses hier als zweites Ziel eintragen.";
 
     /// <summary>
     /// What is allowed but does not work well. Proxmox sends to the receiver itself, and its protocol offers only the blocks of the last complete version: a first
     /// backup that takes longer than the line holds never ends. The copy to a second target finds its blocks again.
     /// </summary>
     public static string? Warn(BackupTask task, BackupObject? source, BackupObject? target) =>
-        task.Method == BackupMethod.Deduplicated && source?.Kind == ObjectKind.Proxmox && target is not null && CanHoldRepository(target) && source.InstanceId != target.InstanceId ? ProxmoxOverTheLine : null;
+        task.Method == BackupMethod.Deduplicated && source?.Kind == ObjectKind.Proxmox && target is not null && CanHoldRepository(target) && source.InstanceId != target.InstanceId && source.Location.Length > 0 ? ProxmoxOverTheLine : null;
 
     private const string RepositoryTargetNeeded = "Deduplizierende Backups brauchen als Ziel einen Ordner oder eine SMB-Freigabe.";
 
     private static bool CanHoldRepository(BackupObject target) => target.Kind is ObjectKind.LocalFolder or ObjectKind.Smb;
 
-    /// <summary>The second target of a deduplicated job, or of an access for Proxmox (which has no source object).</summary>
+    /// <summary>The second target of a deduplicated job.</summary>
     public static string? ValidateCopy(BackupObject? source, BackupObject target, BackupObject copy)
     {
         if (!CanHoldRepository(copy)) return RepositoryTargetNeeded;

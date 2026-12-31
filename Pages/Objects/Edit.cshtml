@@ -3,13 +3,16 @@
 @using MatBu.Logic
 @{
     ViewData["Title"] = Model.Id is null ? "Object erstellen" : "Object bearbeiten";
-    ViewData["Sub"] = "Quelle, Ziel, Docker-Volume, Proxmox oder MatBu-Instanz. Es erscheinen nur die Felder, die zum Typ passen.";
+    ViewData["Sub"] = "Etwas, das gesichert wird oder Sicherungen aufnimmt.";
     ViewData["Crumbs"] = new List<(string Text, string? Url)> { ("Objects", Url.Page("/Objects/Index")) };
 
     // The parts that belong to some kinds only (data-show-if, matui.js); the server already hides the ones of the other kinds, so nothing flashes.
     var kind = Model.Input.Kind.ToString();
     bool Hidden(string kinds) => !kinds.Split(',').Contains(kind);
-    const string WithDirection = "Smb,LocalFolder,MatBuSlave,DockerVolume";
+    const string WithDirection = "Smb,LocalFolder,DockerVolume";
+    const string WithPath = "Smb,LocalFolder,DockerVolume,MatBuSlave";
+    const string WithInstance = "Smb,LocalFolder,DockerVolume,Proxmox,ProxmoxBackupServer,MatBuSlave";
+    const string OnlySource = "Proxmox,Mac";
     const string WithCredentials = "Smb,Proxmox,ProxmoxBackupServer";
     const string WithToken = "Proxmox,ProxmoxBackupServer";
     const string WithRepository = "Smb,LocalFolder";
@@ -40,7 +43,7 @@
                 <div class="mat-field @Ui.Invalid(ViewData, "Input.Kind")">
                     <label class="mat-label" asp-for="Input.Kind">Typ</label>
                     <select class="mat-select" asp-for="Input.Kind">
-                        @foreach (var item in Enum.GetValues<ObjectKind>())
+                        @foreach (var item in Model.Kinds)
                         {
                             <option value="@item">@BackupObjectLogic.KindLabel(item)</option>
                         }
@@ -58,10 +61,10 @@
                     </select>
                     <span class="mat-hint">Bei Zielen prüft MatBu zusätzlich Schreib- und Löschrechte.</span>
                 </div>
-                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">
+                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="@OnlySource" hidden="@Hidden(OnlySource)">
                     <label class="mat-label" for="object-direction-pve">Richtung</label>
                     <input class="mat-input" id="object-direction-pve" value="Quelle" readonly />
-                    <span class="mat-hint">Proxmox VE ist immer Quelle.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Mac" hidden="@Hidden("Mac")">Mehr braucht ein Mac hier nicht. Wohin er sichert, steht im Job.</span>
                 </div>
                 <div class="mat-field" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">
                     <label class="mat-label" for="object-direction-pbs">Richtung</label>
@@ -69,7 +72,7 @@
                     <span class="mat-hint">Ein Proxmox Backup Server ist immer Ziel.</span>
                 </div>
 
-                <div class="mat-field @Ui.Invalid(ViewData, "Input.InstanceId")">
+                <div class="mat-field @Ui.Invalid(ViewData, "Input.InstanceId")" data-show-if="#Input_Kind" data-show-value="@WithInstance" hidden="@Hidden(WithInstance)">
                     <label class="mat-label" asp-for="Input.InstanceId">Ausführung auf</label>
                     <select class="mat-select" asp-for="Input.InstanceId">
                         @foreach (var instance in Model.Instances)
@@ -81,15 +84,13 @@
                     <span class="mat-error" asp-validation-for="Input.InstanceId"></span>
                 </div>
 
-                <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.Location")">
+                <div class="mat-field mat-field--full @Ui.Invalid(ViewData, "Input.Location")" data-show-if="#Input_Kind" data-show-value="@WithPath" hidden="@Hidden(WithPath)">
                     <label class="mat-label" asp-for="Input.Location">Adresse <span class="mat-req" aria-hidden="true">*</span></label>
                     <input class="mat-input mat-mono" asp-for="Input.Location" required spellcheck="false" autocapitalize="none" autocomplete="off" data-msg-required="Bitte die Adresse eingeben." />
                     <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Smb" hidden="@Hidden("Smb")">@(Model.SmbPathSummary is { } summary ? $"Erkannt: {summary}. " : "")SMB-Syntax: <code>\\server\freigabe\unterordner</code>. Der erste Teil nach dem Server ist immer die Freigabe.</span>
                     <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="LocalFolder" hidden="@Hidden("LocalFolder")">Pfad im Container der ausführenden Instanz, z. B. <code>/data/archive</code> oder ein eingebundener Host-Ordner.</span>
                     <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="DockerVolume" hidden="@Hidden("DockerVolume")">Name des Docker-Volumes auf dem Host der ausführenden Instanz, z. B. <code>matdo_db-data</code>.</span>
-                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="MatBuSlave" hidden="@Hidden("MatBuSlave")">Adresse der MatBu-Instanz.</span>
-                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">Proxmox: <code>https://pve:8006/?node=pve&amp;storage=local&amp;path=/proxmox-dump&amp;verifyTls=false</code>. <code>path</code> muss in der zugeordneten MatBu-Instanz eingebunden sein.</span>
-                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">PBS: <code>https://pbs:8007/?datastore=backup&amp;pveStorage=pbs-backup&amp;verifyTls=false</code>. <code>pveStorage</code> ist die Storage-ID in PVE.</span>
+
                     <span class="mat-error" asp-validation-for="Input.Location"></span>
                 </div>
 
@@ -123,9 +124,38 @@
     </section>
 
     <section class="mat-card" data-show-if="#Input_Kind" data-show-value="@WithCredentials" hidden="@Hidden(WithCredentials)">
-        <div class="mat-card__head"><icon name="key" /><h2 class="mat-card__title">Zugangsdaten</h2></div>
+        <div class="mat-card__head"><icon name="key" /><h2 class="mat-card__title">Zugang</h2></div>
         <div class="mat-card__body">
             <div class="mat-form__grid">
+                <div class="mat-alert mat-alert--info mat-field--full" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")"><icon name="info" /><div class="mat-alert__body">Nur nötig, wenn MatBu die Backups startet. Startet Proxmox sie selbst, bleibt hier alles leer.</div></div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Server")" data-show-if="#Input_Kind" data-show-value="@WithToken" hidden="@Hidden(WithToken)">
+                    <label class="mat-label" asp-for="Server">Adresse</label>
+                    <input class="mat-input mat-mono" asp-for="Server" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">Zum Beispiel <code>pve.lan</code> oder <code>https://pve.lan:8006</code>.</span>
+                    <span class="mat-hint" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">Zum Beispiel <code>pbs.lan</code> oder <code>https://pbs.lan:8007</code>.</span>
+                    <span class="mat-error" asp-validation-for="Server"></span>
+                </div>
+                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")">
+                    <label class="mat-label" asp-for="Node">Node</label>
+                    <input class="mat-input mat-mono" asp-for="Node" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                    <span class="mat-hint">Leer = alle Server im Cluster.</span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "Datastore")" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">
+                    <label class="mat-label" asp-for="Datastore">Datastore im PBS</label>
+                    <input class="mat-input mat-mono" asp-for="Datastore" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                    <span class="mat-error" asp-validation-for="Datastore"></span>
+                </div>
+                <div class="mat-field @Ui.Invalid(ViewData, "PveStorage")" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">
+                    <label class="mat-label" asp-for="PveStorage">Name des Storages in Proxmox</label>
+                    <input class="mat-input mat-mono" asp-for="PveStorage" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                    <span class="mat-hint">Unter diesem Namen kennt Proxmox VE den PBS.</span>
+                    <span class="mat-error" asp-validation-for="PveStorage"></span>
+                </div>
+                <div class="mat-field" data-show-if="#Input_Kind" data-show-value="ProxmoxBackupServer" hidden="@Hidden("ProxmoxBackupServer")">
+                    <label class="mat-label" asp-for="PbsNamespace">Namespace</label>
+                    <input class="mat-input mat-mono" asp-for="PbsNamespace" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                    <span class="mat-hint">Optional.</span>
+                </div>
                 <div class="mat-field @Ui.Invalid(ViewData, "SmbUsername")">
                     <label class="mat-label" asp-for="SmbUsername">
                         <span data-show-if="#Input_Kind" data-show-value="Smb" hidden="@Hidden("Smb")">Benutzer</span>
@@ -149,11 +179,34 @@
                     <span class="mat-hint">@(Model.HasStoredSmbCredential ? "Ein verschlüsseltes Geheimnis ist gespeichert." : "Noch kein Geheimnis gespeichert.")</span>
                     <span class="mat-error" asp-validation-for="SmbPassword"></span>
                 </div>
+                <div class="mat-field mat-field--full" data-show-if="#Input_Kind" data-show-value="@WithToken" hidden="@Hidden(WithToken)">
+                    <label class="mat-check">
+                        <input type="checkbox" asp-for="AcceptsAnyCertificate" />
+                        <span class="mat-check__text"><strong>Selbst signiertes Zertifikat annehmen</strong><small class="mat-muted">So liefert Proxmox es aus. MatBu prüft das Zertifikat dann nicht.</small></span>
+                    </label>
+                </div>
             </div>
+            <details class="mat-collapse mat-mt-3" data-show-if="#Input_Kind" data-show-value="Proxmox" hidden="@Hidden("Proxmox")" open="@(!string.IsNullOrWhiteSpace(Model.DumpStorage) || !string.IsNullOrWhiteSpace(Model.DumpPath))">
+                <summary>Dump-Ordner für weitere Methoden<icon name="chevron-down" class="mat-accordion__chev" /></summary>
+                <div class="mat-accordion__body mat-form__grid">
+                    <div class="mat-field @Ui.Invalid(ViewData, "DumpStorage")">
+                        <label class="mat-label" asp-for="DumpStorage">Storage in Proxmox</label>
+                        <input class="mat-input mat-mono" asp-for="DumpStorage" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                        <span class="mat-hint">Dorthin schreibt vzdump. Für „Deduplizierend“ nicht nötig.</span>
+                        <span class="mat-error" asp-validation-for="DumpStorage"></span>
+                    </div>
+                    <div class="mat-field @Ui.Invalid(ViewData, "DumpPath")">
+                        <label class="mat-label" asp-for="DumpPath">Pfad in MatBu</label>
+                        <input class="mat-input mat-mono" asp-for="DumpPath" spellcheck="false" autocapitalize="none" autocomplete="off" />
+                        <span class="mat-hint">Unter diesem Pfad ist derselbe Ordner in der ausführenden Instanz eingebunden.</span>
+                        <span class="mat-error" asp-validation-for="DumpPath"></span>
+                    </div>
+                </div>
+            </details>
         </div>
     </section>
 
-    <section class="mat-card">
+    <section class="mat-card" data-show-if="#Input_Kind" data-show-value="@WithInstance" hidden="@Hidden(WithInstance)">
         <div class="mat-card__head"><icon name="activity" /><h2 class="mat-card__title">Verbindungstest</h2><span class="mat-pill @tone mat-ms-auto">@state</span></div>
         <div class="mat-card__body mat-stack">
             @if (tested)
@@ -165,7 +218,7 @@
             }
             else
             {
-                <p class="mat-muted">Dieses Object wurde noch nicht getestet.</p>
+                <p class="mat-muted">@(Model.SignsInItself ? "Hier gibt es nichts zu testen: Dieses Object meldet sich selbst bei MatBu." : "Dieses Object wurde noch nicht getestet.")</p>
             }
             <p class="mat-hint">„Speichern &amp; testen“ speichert das Object und prüft es sofort mit den eingegebenen Werten und Zugangsdaten.</p>
         </div>

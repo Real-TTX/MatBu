@@ -183,7 +183,7 @@ public sealed class TimeMachineHost(
             {
                 // On a disk that is not mounted a Mac would begin a new backup, in the wrong place and without the old ones.
                 if (share.Settings.HasFolder || share.HasFolder || Known.ContainsKey(folder))
-                    throw new IOException($"Die Backups von „{share.Settings.Name}“ sind nicht an ihrem Platz. Ist die Platte eingehängt? Sind sie absichtlich gelöscht, den Zugang löschen und neu anlegen.");
+                    throw new IOException($"Die Backups von „{share.Settings.Name}“ sind nicht an ihrem Platz. Ist die Platte eingehängt? Sind sie absichtlich gelöscht, den Job löschen und neu anlegen.");
                 Directory.CreateDirectory(folder);
                 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }

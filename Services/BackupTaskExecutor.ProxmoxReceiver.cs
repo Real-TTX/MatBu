@@ -11,7 +11,7 @@ public sealed partial class BackupTaskExecutor
 {
     /// <summary>
     /// Has Proxmox back up the guests of the job straight into the repository of the target: Proxmox knows which blocks of a running VM have changed and sends only
-    /// those. The versions keep the retention of the Proxmox access, because backups Proxmox starts itself stand in the same place.
+    /// those. Backups that Proxmox starts itself stand in the same place, under the same access.
     /// </summary>
     private async Task ExecuteProxmoxToReceiverAsync(
         BackupTask task, BackupObject source, BackupObject target, MatBuInstance sourceInstance, MatBuInstance targetInstance, TransferJob job, string route, CancellationToken cancellationToken)
@@ -19,8 +19,10 @@ public sealed partial class BackupTaskExecutor
         MatBuCapabilities.Require(sourceInstance, MatBuCapabilities.ProxmoxReceiver);
         MatBuCapabilities.Require(targetInstance, MatBuCapabilities.ProxmoxReceiver);
         var accesses = store.Query(data => data.ProxmoxAccesses.Where(item => item.ObjectId == target.Id && item.Enabled).ToList());
+        // Without one of its own: a job from before the accesses belonged to an object, at a target with several of them. Proxmox says which one it knows.
+        if (accesses.Where(item => item.SourceObjectId == source.Id).ToList() is { Count: > 0 } own) accesses = own;
         if (accesses.Count == 0)
-            throw new InvalidOperationException($"Für das Ziel „{target.Name}“ gibt es noch keinen Proxmox-Zugang. Bitte auf der Seite seines Repositorys unter „Direkt von Proxmox sichern“ einen anlegen und den Befehl von dort in Proxmox ausführen.");
+            throw new InvalidOperationException($"Proxmox ist mit dem Ziel „{target.Name}“ noch nicht verbunden. Bitte den Job einmal speichern und den Befehl, der dann erscheint, in Proxmox ausführen.");
         var transferId = EnsureTransferId(job);
         var destination = RepositoryRules.FolderOf(target);
         var credential = store.GetSmbCredential(source.Id);

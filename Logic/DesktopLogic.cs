@@ -10,7 +10,7 @@ namespace MatBu.Logic;
 public sealed record ComputerRow(DesktopDevice Device, string UserName, TransferJob? LastVersion, TransferJob? Active, TransferJob? LastRun, int VersionCount, bool IsHeld)
 {
     /// <summary>After this time without a backup somebody should look.</summary>
-    public static readonly TimeSpan Late = TimeSpan.FromDays(7);
+    public static readonly TimeSpan Late = TimeSpan.FromDays(SourceJobs.ComputerPatience);
 
     public bool IsConnected => Device.TokenHash.Length > 0;
     public bool IsLate(DateTimeOffset now) => IsConnected && Active is null && now - (LastVersion?.CreateDate ?? Device.CreateDate) > Late;
@@ -135,7 +135,7 @@ public static class DesktopLogic
                 var task = new BackupTask
                 {
                     Id = biz.Store.NextId(data.Tasks.Select(item => item.Id)), Name = computer.Name, OwnerUserId = userId, SourceId = source.Id, Method = BackupMethod.Deduplicated,
-                    Enabled = false, State = DesktopRules.Connected
+                    Enabled = false, StartsAtSource = true, WarnAfterDays = SourceJobs.ComputerPatience, State = DesktopRules.Connected
                 };
                 biz.Stamp(task, created: true);
                 DesktopRules.Apply(profile, task, now);
@@ -146,6 +146,7 @@ public static class DesktopLogic
             }
 
             (device.SystemVersion, device.AppVersion, device.TokenHash, device.LastSeenDate, device.DisconnectedDate) = (computer.SystemVersion, computer.AppVersion, DesktopRules.HashOf(token), now, null);
+            if (data.Tasks.FirstOrDefault(item => item.Id == device.TaskId) is { } watched) SourceJobs.Watch(watched, now);
             biz.Stamp(device, created: false);
         });
         return token;

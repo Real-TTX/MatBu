@@ -34,7 +34,7 @@ public sealed class ProxmoxReceiverJobTests
         Directory.CreateDirectory(rig.TargetFolder);
         rig.Store.Update(data => data.ProxmoxAccesses.Add(new ProxmoxAccess
         {
-            Id = 1, ObjectId = 2, Name = Name, TokenId = $"matbu@pbs!{Name}", SecretHash = ReceiverAccess.Hash(Secret), CreateDate = DateTimeOffset.UtcNow, UpdateDate = DateTimeOffset.UtcNow
+            Id = 1, SourceObjectId = 1, ObjectId = 2, Name = Name, TokenId = $"matbu@pbs!{Name}", SecretHash = ReceiverAccess.Hash(Secret), CreateDate = DateTimeOffset.UtcNow, UpdateDate = DateTimeOffset.UtcNow
         }));
         await rig.StartReceiversAsync();
         proxmox.Receiver = () =>
@@ -318,13 +318,13 @@ public sealed class ProxmoxReceiverJobTests
         using var __ = rig;
         var biz = new Biz(rig.Store, new AppUser { Id = 7, UserName = "test", Role = UserRole.Operator }, rig.OnPrimary<IServiceProvider>());
         rig.Store.Update(data => data.Objects.First(item => item.Id == 2).Direction = ObjectDirection.Target);
-        var (_, otherSecret) = RepositoryLogic.SaveAccess(biz, 2, null, new ProxmoxAccessInput("pve-werk", true, "30 Tage", 3, 0, null));
+        var otherSecret = SourceJob.Create(biz, ObjectKind.Proxmox, "pve-werk", 2).NewSecret;
         var (port, fingerprint) = proxmox.Receiver();
         var other = await OpenOtherAsync();
         await using var old = await ProxmoxReceiver.ProxmoxTestClient.OpenAsync(port, fingerprint, "backup", "vm", "101", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), $"matbu@pbs!{Name}:{Secret}", Name);
         await old.SendFileAsync("qemu-server.conf.blob", "name: x"u8.ToArray());
 
-        RepositoryLogic.RenewSecret(biz, 2, 1);
+        SourceConnectionLogic.Renew(biz, TaskOf(rig).Id);
         await UntilAsync(() => rig.Store.ReadOverview().TransferJobs.Any(job => job.State == "Fehler"), () => "The backup with the old token goes on.");
         Assert.Contains("geändert", rig.Store.ReadOverview().TransferJobs.Single().Error);
         await Assert.ThrowsAnyAsync<Exception>(() => old.SendFileAsync("fw.conf.blob", "x"u8.ToArray()));
@@ -434,7 +434,7 @@ public sealed class ProxmoxReceiverJobTests
         proxmox.Access = null;
         Assert.Contains("noch nicht als Storage eingetragen", (await rig.RunAsync()).Error);
         rig.Store.Update(data => data.ProxmoxAccesses.Clear());
-        Assert.Contains("noch keinen Proxmox-Zugang", (await rig.RunAsync()).Error);
+        Assert.Contains("noch nicht verbunden", (await rig.RunAsync()).Error);
         await rig.OnPrimary<ProxmoxAccessWorker>().StopAsync(CancellationToken.None);
     }
 }

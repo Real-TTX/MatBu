@@ -26,6 +26,19 @@
 {
     <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("key")<div class="mat-alert__body">@target.Hint <a asp-page="/Objects/Repository" asp-route-id="@target.Id">Zum Schlüssel</a></div></div>
 }
+@foreach (var silent in overview.Silent)
+{
+    <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("alert")<div class="mat-alert__body"><strong>@silent.Task.Name:</strong> @silent.Text
+        @if (silent.ComputerId > 0)
+        {
+            <a asp-page="/Computers/Details" asp-route-id="@silent.ComputerId">Zum Computer</a>
+        }
+        else
+        {
+            <a asp-page="/Tasks/Edit" asp-route-id="@silent.Task.Id">Zum Job</a>
+        }
+    </div></div>
+}
 @foreach (var hint in Model.LostHints)
 {
     <div class="mat-alert mat-alert--warning" role="alert">@Ui.Icon("alert")<div class="mat-alert__body">@hint</div></div>

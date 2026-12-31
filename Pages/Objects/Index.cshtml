@@ -3,7 +3,7 @@
 @using MatBu.Logic
 @{
     ViewData["Title"] = "Objects";
-    ViewData["Sub"] = "Quellen, Ziele, Docker-Volumes und Netzwerkpfade verwalten.";
+    ViewData["Sub"] = "Alles, was gesichert wird oder Sicherungen aufnimmt.";
     var filtered = !string.IsNullOrWhiteSpace(Model.Search) || Model.Toolbar.ActiveFilters > 0;
 }
 
@@ -26,7 +26,7 @@
             <div class="mat-empty @(Model.CanEdit ? "mat-empty--first" : null)">
                 <span class="mat-empty__icon"><icon name="database" /></span>
                 <div class="mat-empty__title">Noch keine Objects</div>
-                <p>Ein Object ist eine Quelle oder ein Ziel: ein Ordner, eine SMB-Freigabe, ein Docker-Volume oder Proxmox.</p>
+                <p>Ein Object ist eine Quelle oder ein Ziel: ein Ordner, eine SMB-Freigabe, ein Docker-Volume, Proxmox oder ein Mac.</p>
                 @if (Model.CanEdit)
                 {
                     <a class="mat-btn mat-btn--primary" href="@Url.Page("/Objects/Edit")"><icon name="plus" /><span>Object erstellen</span></a>
@@ -60,7 +60,11 @@
                             <td class="mat-table__primary" data-label="Object">
                                 <div class="mat-table__name matbu-name">
                                     <span>
-                                        @if (Model.CanEdit)
+                                        @if (row.ComputerId > 0)
+                                        {
+                                            <a asp-page="/Computers/Details" asp-route-id="@row.ComputerId">@item.Name</a>
+                                        }
+                                        else if (Model.CanEdit && !row.IsComputer)
                                         {
                                             <a asp-page="/Objects/Edit" asp-route-id="@item.Id">@item.Name</a>
                                         }
@@ -81,8 +85,8 @@
                             </td>
                             <td data-label="Typ">@BackupObjectLogic.KindLabel(item.Kind)</td>
                             <td data-label="Richtung">@BackupObjectLogic.DirectionLabel(item.Direction)</td>
-                            <td data-label="Adresse" class="mat-mono mat-text-break">@item.Location</td>
-                            <td data-label="Instanz" class="mat-hide-sm">@row.InstanceLabel</td>
+                            <td data-label="Adresse" class="mat-mono mat-text-break">@(item.Location.Length > 0 ? item.Location : "–")</td>
+                            <td data-label="Instanz" class="mat-hide-sm">@(row.SignsInItself ? "–" : row.InstanceLabel)</td>
                             <td data-label="Zustand"><span class="mat-pill @tone" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@state</span></td>
                             <td data-label="Letzter Test" class="mat-hide-sm mat-mono mat-nowrap" title="@(string.IsNullOrWhiteSpace(item.LastTestMessage) ? null : item.LastTestMessage)">@(item.LastTestDate?.InAppZone().ToString("dd.MM.yy HH:mm") ?? "–")</td>
                             <td class="mat-table__cell-actions">
@@ -95,7 +99,7 @@
                                         {
                                             <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/TimeMachine" asp-route-id="@item.Id" aria-label="Time Machine auf @item.Name" data-tip="Time Machine"><icon name="monitor" /></a>
                                         }
-                                        @if (Model.CanEdit)
+                                        @if (Model.CanEdit && !row.IsComputer)
                                         {
                                             <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Edit" asp-route-id="@item.Id" aria-label="@item.Name bearbeiten und testen" data-tip="Bearbeiten"><icon name="edit" /></a>
                                         }

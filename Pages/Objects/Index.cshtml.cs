@@ -25,7 +25,7 @@ public class IndexModel : AppPageModel
         SearchPlaceholder = "Objects oder Pfade durchsuchen …",
         Filters =
         [
-            new ToolbarFilter("KindFilter", "Alle Typen", Enum.GetValues<ObjectKind>().Select(kind => new ToolbarOption(kind.ToString(), BackupObjectLogic.KindLabel(kind))).ToList(), KindFilter) { Label = "Typ" },
+            new ToolbarFilter("KindFilter", "Alle Typen", BackupObjectLogic.Kinds.Append(ObjectKind.DesktopClient).Select(kind => new ToolbarOption(kind.ToString(), BackupObjectLogic.KindLabel(kind))).ToList(), KindFilter) { Label = "Typ" },
         ],
         SortOptions = [new("name", "Name"), new("updated", "Zuletzt geändert")],
         Sort = Sort,

@@ -101,7 +101,7 @@
                         <td class="mat-table__cell-actions">
                             <div class="mat-table__actions">
                                 <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Jobs/Details" asp-route-id="@job.Id" aria-label="Ausführung @job.Id öffnen" data-tip="Protokoll und Details">@Ui.Icon("file-text")</a>
-                                @if (Model.CanEdit && job.State == TransferJobLogic.Failed && job.TaskId > 0 && job.OwnerUserId == 0)
+                                @if (Model.CanEdit && TransferJobLogic.CanRetry(job))
                                 {
                                     <form method="post" asp-page-handler="Retry" asp-all-route-data="Model.RouteValues" asp-route-taskId="@job.TaskId">
                                         <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="Ausführung @job.Id wiederholen" data-tip="Wiederholen">@Ui.Icon("refresh")</button>
@@ -129,6 +129,7 @@
     {
         BackupMethod.Full => $"{RunFormat.CompressionName(job.Compression)} · geschätzt {RunFormat.Bytes(job.EstimatedStoredBytes)} · Rate {RunFormat.CompressionRate(job)}",
         BackupMethod.ProxmoxNative => "Native PBS-Deduplizierung / CBT",
+        BackupMethod.TimeMachine => "Time Machine",
         BackupMethod.Deduplicated => $"Neu gespeichert {RunFormat.Bytes(job.StoredBytes)} · Schon vorhanden {RunFormat.Bytes(job.ReusedBytes)}",
         BackupMethod.ForwardIncremental or BackupMethod.Differential or BackupMethod.ReverseIncremental => $"Wiederverwendet {RunFormat.Bytes(job.ReusedBytes)} · Effizienz {RunFormat.Efficiency(job)}",
         _ => throw MatBu.Services.BackupMethodPolicy.Unknown(job.Method),

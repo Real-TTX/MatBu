@@ -23,6 +23,8 @@ public class EditModel : AppPageModel
     ];
 
     [BindProperty(SupportsGet = true)] public long? Id { get; set; }
+    /// <summary>A new job from the page of a target.</summary>
+    [BindProperty(Name = "target", SupportsGet = true)] public long? ForTarget { get; set; }
     [BindProperty] public BackupTask Input { get; set; } = BackupTaskLogic.NewTask();
     [BindProperty] public List<long> SelectedLabelIds { get; set; } = [];
     [BindProperty] public List<string> SelectedSourcePaths { get; set; } = [];
@@ -58,8 +60,11 @@ public class EditModel : AppPageModel
     public ActionBarModel Actions => new(
     [
         ActionItem.Save(),
+        Id is not null && SourceConnectionLogic.Get(Biz, Id.Value) is not null ? new ActionItem("Verbinden", "plug") { Url = Url.Page("/Tasks/Connect", new { id = Id }) } : null,
         ActionItem.Back(Url.Page("/Tasks/Index")!),
-        Id is null ? null : ActionItem.Delete(Url.Page("/Tasks/Edit", "Delete", new { id = Id })!, "Job wirklich löschen?"),
+        Id is null ? null : ActionItem.Delete(Url.Page("/Tasks/Edit", "Delete", new { id = Id })!, Input.StartsAtSource
+            ? "Job wirklich löschen? Die Quelle kann dann nicht mehr hierher sichern. Vorhandene Sicherungen bleiben liegen und werden nicht mehr automatisch gelöscht."
+            : "Job wirklich löschen?"),
     ]);
 
     public TabItem Tab(string key) => Tabs.Items.First(item => item.Key == key);
@@ -78,13 +83,20 @@ public class EditModel : AppPageModel
         ScheduleTime = edit.Schedule.Time;
         ScheduleWeekdays = edit.Schedule.Weekdays.ToList();
         Options = BackupTaskLogic.FormOptions(Biz);
+        if (Id is null && Options.Targets.Any(item => item.Id == ForTarget)) Input.TargetId = ForTarget!.Value;
         return Page();
     }
 
-    public IActionResult OnPost()
+    public async Task<IActionResult> OnPost(CancellationToken cancellationToken)
     {
         foreach (var field in TextFields) ModelState.Remove($"{nameof(Input)}.{field}");
-        if (ModelState.IsValid && TryRun(Save)) return RedirectToPage("/Tasks/Index");
+        if (ModelState.IsValid && TryRun(Save))
+        {
+            if (_saved is not { NewSecret: { } secret } saved) return RedirectToPage("/Tasks/Index");
+            // The source has to be set up once, and its token or password is only known now.
+            await ConnectModel.ShowSecretAsync(Biz, TempData, saved.Id, secret, isRenewed: false, cancellationToken);
+            return RedirectToPage("/Tasks/Connect", new { id = saved.Id });
+        }
         Options = BackupTaskLogic.FormOptions(Biz);
         return Page();
     }
@@ -107,12 +119,14 @@ public class EditModel : AppPageModel
         }
     }
 
+    private BackupTask? _saved;
+
     private void Save()
     {
         var schedule = new ScheduleChoice(ScheduleKind, ScheduleInterval, ScheduleIntervalUnit, ScheduleTime, ScheduleWeekdays);
         try
         {
-            BackupTaskLogic.Save(Biz, Id, new BackupTaskEdit(Input, SelectedLabelIds, SelectedSourcePaths, schedule));
+            _saved = BackupTaskLogic.Save(Biz, Id, new BackupTaskEdit(Input, SelectedLabelIds, SelectedSourcePaths, schedule));
         }
         catch (BizException exception)
         {

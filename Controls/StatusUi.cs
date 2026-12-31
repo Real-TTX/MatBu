@@ -9,9 +9,10 @@ namespace MatBu.Controls;
 /// </summary>
 public static class StatusUi
 {
-    /// <summary>Erreichbar, Ungetestet, Offline or Warnung (a test that failed).</summary>
+    /// <summary>Erreichbar, Ungetestet, Offline or Warnung (a test that failed); nothing is tested where the source signs in here.</summary>
     public static (string Tone, string Label) Object(BackupObject item) =>
-        item.Status == ObjectStatus.Healthy ? ("mat-pill--ok", "Erreichbar")
+        MatBu.Services.ObjectConnectivityTester.SignsInItself(item) ? ("mat-pill--plain", "Meldet sich selbst")
+        : item.Status == ObjectStatus.Healthy ? ("mat-pill--ok", "Erreichbar")
         : item.LastTestDate is null ? ("mat-pill--plain", "Ungetestet")
         : item.Status == ObjectStatus.Offline ? ("mat-pill--error", "Offline")
         : ("mat-pill--warn", "Warnung");

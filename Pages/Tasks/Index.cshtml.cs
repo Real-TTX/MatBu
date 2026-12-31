@@ -83,7 +83,14 @@ public class IndexModel : AppPageModel
     public IActionResult OnPostRun(long id)
     {
         var name = BackupTaskLogic.Get(Biz, id)?.Name;
-        switch (BackupTaskLogic.RunNow(Biz, id))
+        var result = RunNowResult.NotFound;
+        if (!TryRun(() => result = BackupTaskLogic.RunNow(Biz, id)))
+        {
+            TempData["Error"] = string.Join(" ", ModelState.Values.SelectMany(item => item.Errors).Select(item => item.ErrorMessage));
+            return RedirectToPage("/Tasks/Index", RouteQuery);
+        }
+
+        switch (result)
         {
             case RunNowResult.Planned:
                 TempData["Message"] = $"Job „{name}“ wurde zur sofortigen Ausführung eingeplant.";

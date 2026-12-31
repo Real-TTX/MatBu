@@ -109,6 +109,7 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
         job.ReusedBytes = Math.Max(0, version.Stats.Bytes - version.Stats.NewBytes);
         data.TransferJobs.Add(job);
         job.SnapshotId = AddSnapshot(data, store, job, version, repositoryId, now).Id;
+        if (SourceJobs.Find(data, access.SourceObjectId, target.Id) is { } task) SourceJobs.MarkArrived(data, task, version.CreatedUtc, now);
     }
 
     internal static BackupSnapshot AddSnapshot(AppData data, PersistentStore store, TransferJob job, SnapshotInfo version, string repositoryId, DateTimeOffset now)
@@ -139,20 +140,25 @@ public sealed class ProxmoxRuns(PersistentStore store, RepositoryCare care)
         var job = Create(data, store, access, target, report.Guest, "", report.Id, report.Date, DateTimeOffset.UtcNow);
         (job.State, job.Phase, job.Error) = (TransferJobLogic.Failed, JobPhase.Failed, report.Error);
         data.TransferJobs.Add(job);
+        if (SourceJobs.Find(data, access.SourceObjectId, target.Id) is { } task) (task.State, task.UpdateDate) = (TransferJobLogic.Failed, DateTimeOffset.UtcNow);
     }
 
     private static TransferJob Create(AppData data, PersistentStore store, ProxmoxAccess access, BackupObject target, string guest, string name, string transferId, DateTimeOffset created, DateTimeOffset now)
     {
         var instance = data.Instances.FirstOrDefault(item => item.Id == target.InstanceId);
         var label = LabelOf(guest) + (name.Length == 0 || name == guest ? "" : $" {name}");
+        // Without one, Proxmox has sent something although only a job of MatBu is set up for it.
+        var task = SourceJobs.Find(data, access.SourceObjectId, target.Id);
         return new TransferJob
         {
             Id = store.NextId(data.TransferJobs.Select(item => item.Id)),
+            TaskId = task?.Id ?? 0,
             // Ties the versions of one guest together, as the token of a job does for its versions.
             TaskToken = RepositoryRules.PrefixOf(access) + guest,
-            TaskName = $"{access.Name} · {label}",
+            TaskName = $"{task?.Name ?? access.Name} · {label}",
             TransferId = transferId,
             Method = BackupMethod.Deduplicated,
+            SourceObjectId = access.SourceObjectId,
             SourceObjectName = label,
             SourceObjectKind = nameof(ObjectKind.Proxmox),
             SourceLocation = $"{access.Name}/{guest}",

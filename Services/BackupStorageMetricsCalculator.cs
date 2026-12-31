@@ -24,6 +24,9 @@ public static class BackupStorageMetricsCalculator
             .Where(job => IsBackupVersion(job, taskId, taskToken))
             .OrderBy(job => job.CreateDate)
             .ToList();
+        // What a Mac occupies its server reports; the single states only the Mac knows.
+        if (jobs.Count == 0 && data.TransferJobs.Where(job => job.TaskId == taskId && job.Method == BackupMethod.TimeMachine && job.State == "Completed").ToList() is { Count: > 0 } days)
+            return new BackupStorageMetrics(days.MaxBy(job => job.CreateDate)!.TotalBytes, days.MaxBy(job => job.CreateDate)!.TotalBytes, days.Count);
         if (jobs.Count == 0) return new BackupStorageMetrics(0, 0, 0);
 
         var jobIds = jobs.Select(job => job.Id).ToHashSet();
@@ -35,6 +38,9 @@ public static class BackupStorageMetricsCalculator
         var snapshotsByJob = snapshots.GroupBy(snapshot => snapshot.TransferJobId).ToDictionary(group => group.Key, group => group.Sum(snapshot => snapshot.TotalBytes));
 
         var latestJob = jobs[^1];
+        // What Proxmox sends by itself is a run for each guest; together their latest ones are the current state.
+        if (SourceJobs.IsGuest(latestJob))
+            return new BackupStorageMetrics(jobs.GroupBy(job => job.TaskToken).Sum(group => JobSize(group.Last())), data.Repositories.FirstOrDefault(item => item.ObjectId == latestJob.TargetObjectId)?.StoredBytes ?? 0, jobs.Count) { IsShared = true };
         var currentBytes = snapshotsByJob.TryGetValue(latestJob.Id, out var latestBytes) ? latestBytes : JobSize(latestJob);
         if (latestJob.Method == BackupMethod.Deduplicated)
             return new BackupStorageMetrics(currentBytes, data.Repositories.FirstOrDefault(item => item.ObjectId == latestJob.TargetObjectId)?.StoredBytes ?? 0, jobs.Count) { IsShared = true };
@@ -59,10 +65,11 @@ public static class BackupStorageMetricsCalculator
     private static bool IsBackupVersion(TransferJob job, long taskId, string? taskToken) =>
         job.TaskId == taskId &&
         !job.RetentionExpired &&
-        (string.IsNullOrWhiteSpace(taskToken) || string.IsNullOrWhiteSpace(job.TaskToken) || job.TaskToken.Equals(taskToken, StringComparison.Ordinal)) &&
+        (string.IsNullOrWhiteSpace(taskToken) || string.IsNullOrWhiteSpace(job.TaskToken) || job.TaskToken.Equals(taskToken, StringComparison.Ordinal) || SourceJobs.IsGuest(job)) &&
         job.State.Equals("Completed", StringComparison.OrdinalIgnoreCase) &&
         !job.SourceObjectKind.Equals("BackupVersion", StringComparison.OrdinalIgnoreCase) &&
         !string.IsNullOrWhiteSpace(job.ResolvedDestination);
+
 
     private static long JobSize(TransferJob job) => Math.Max(0,
         job.SourceBytes > 0 ? job.SourceBytes :

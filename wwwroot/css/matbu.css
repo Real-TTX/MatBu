@@ -67,6 +67,7 @@
 .matbu-keycard > .mat-card__head { flex-wrap: wrap; }
 /* The steps on the Mac; and a card the address points at stands below the bar at the top, not behind it. */
 .matbu-steps { padding-left: 1.4em; display: grid; gap: var(--mat-space-1); }
+.matbu-steps > li:has(.mat-code) { margin-bottom: var(--mat-space-3); }
 .matbu-anchor { scroll-margin-top: 5rem; }
 
 /* ---- Administration (Objects, Instanzen, Benutzer, Einstellungen, Über MatBu) ---- */

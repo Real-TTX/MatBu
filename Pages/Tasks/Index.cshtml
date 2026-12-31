@@ -27,7 +27,7 @@
             <div class="mat-empty @(Model.CanEdit ? "mat-empty--first" : null)">
                 <span class="mat-empty__icon">@Ui.Icon("list-checks")</span>
                 <div class="mat-empty__title">Noch keine Jobs</div>
-                <p>Ein Job sichert ein Quell-Object nach Zeitplan in ein Ziel.</p>
+                <p>Ein Job sichert ein Object in ein Ziel.</p>
                 @if (Model.CanEdit)
                 {
                     <a class="mat-btn mat-btn--primary" asp-page="/Tasks/Edit">@Ui.Icon("plus")<span>Job erstellen</span></a>
@@ -58,7 +58,11 @@
                             <td data-label="Job" class="mat-table__primary">
                                 <div class="mat-table__name">
                                     <span>
-                                        @if (Model.CanEdit)
+                                        @if (row.ComputerId > 0)
+                                        {
+                                            <a asp-page="/Computers/Details" asp-route-id="@row.ComputerId">@task.Name</a>
+                                        }
+                                        else if (Model.CanEdit && !row.IsComputer)
                                         {
                                             <a asp-page="/Tasks/Edit" asp-route-id="@task.Id">@task.Name</a>
                                         }
@@ -66,7 +70,7 @@
                                         {
                                             @task.Name
                                         }
-                                        <small>@row.MethodSummary · Aufbewahrung @task.Retention</small>
+                                        <small>@row.MethodSummary · @row.RetentionText</small>
                                     </span>
                                 </div>
                                 @if (row.Labels.Count > 0)
@@ -81,15 +85,15 @@
                             </td>
                             <td data-label="Status">
                                 <span class="mat-pill @StateTone(task.State)" title="@(task.LastRun is null ? "Noch kein Lauf" : $"Letzter Lauf {task.LastRun.Value.InAppZone():dd.MM.yy HH:mm}")">@task.State</span>
-                                <small class="mat-muted mat-d-block mat-mt-1">@(row.WaitsForMac is not null ? $"Wartet: „{row.WaitsForMac}“ sichert gerade" : row.WaitingPhase is { Length: > 0 } phase ? phase : row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</small>
+                                <small class="mat-muted mat-d-block mat-mt-1">@(row.OverdueText is { } overdue ? overdue : task.StartsAtSource ? (task.LastRun is { } arrived ? $"Zuletzt {arrived.InAppZone():dd.MM.yy HH:mm}" : "Noch nichts angekommen") : row.WaitsForMac is not null ? $"Wartet: „{row.WaitsForMac}“ sichert gerade" : row.WaitingPhase is { Length: > 0 } phase ? phase : row.LatestVersionId is { } versionId ? $"Version #{versionId}" : "keine Version")</small>
                             </td>
                             <td data-label="Backup-Weg">
                                 <span><span class="mat-nowrap">@row.SourceName</span> @Ui.Icon("arrow-right") <span class="mat-nowrap">@row.TargetName</span></span>
-                                <small class="mat-muted mat-d-block">@row.SourceInstanceName → @row.TargetInstanceName</small>
+                                <small class="mat-muted mat-d-block">@(task.StartsAtSource && row.SourceKind is { } sourceKind ? BackupObjectLogic.KindLabel(sourceKind) : row.SourceInstanceName) → @row.TargetInstanceName</small>
                             </td>
                             <td data-label="Zeitplan">
                                 <span>@row.ScheduleText</span>
-                                <small class="mat-muted mat-d-block mat-nowrap">@(task.NextRetryDate is not null ? $"Nächster Retry {task.NextRetryDate.Value.InAppZone():dd.MM.yy HH:mm:ss}" : task.Enabled && task.NextRunDate is not null ? $"Nächster Lauf {task.NextRunDate.Value.InAppZone():dd.MM.yy HH:mm}" : "Keine automatische Ausführung")</small>
+                                <small class="mat-muted mat-d-block mat-nowrap">@(!row.IsActive ? "Deaktiviert" : task.StartsAtSource ? (task.WarnAfterDays == 0 ? "Keine Warnung" : task.WarnAfterDays == 1 ? "Warnung nach 1 Tag" : $"Warnung nach {task.WarnAfterDays} Tagen") : task.NextRetryDate is not null ? $"Nächster Retry {task.NextRetryDate.Value.InAppZone():dd.MM.yy HH:mm:ss}" : task.Enabled && task.NextRunDate is not null ? $"Nächster Lauf {task.NextRunDate.Value.InAppZone():dd.MM.yy HH:mm}" : "Keine automatische Ausführung")</small>
                             </td>
                             <td data-label="Speicher" class="mat-num mat-hide-sm" title="Aktuelle Backupgröße und belegter Speicher inklusive Versionen">
                                 @if (row.Storage.HasBackup)
@@ -104,7 +108,11 @@
                             </td>
                             <td class="mat-table__cell-actions">
                                 <div class="mat-table__actions">
-                                    @if (Model.CanEdit)
+                                    @if (row.HasConnection && Model.CanEdit)
+                                    {
+                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Tasks/Connect" asp-route-id="@task.Id" aria-label="Quelle von @task.Name verbinden" data-tip="Verbinden">@Ui.Icon("plug")</a>
+                                    }
+                                    @if (Model.CanEdit && !task.StartsAtSource)
                                     {
                                         <form method="post" asp-page-handler="Run" asp-all-route-data="Model.RowRoute(task.Id)">
                                             <button class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" type="submit" aria-label="@task.Name jetzt ausführen" data-tip="Jetzt ausführen">@Ui.Icon("play")</button>
@@ -114,7 +122,11 @@
                                     {
                                         <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Restore/Explorer" asp-route-taskId="@task.Id" aria-label="Datei-Explorer für @task.Name öffnen" data-tip="Dateien">@Ui.Icon("folder")</a>
                                     }
-                                    @if (Model.CanEdit)
+                                    @if (row.HasGuests)
+                                    {
+                                        <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Objects/Repository" asp-route-id="@task.TargetId" aria-label="Versionen von @task.Name" data-tip="Versionen">@Ui.Icon("folder")</a>
+                                    }
+                                    @if (Model.CanEdit && !row.IsComputer)
                                     {
                                         <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page="/Tasks/Edit" asp-route-id="@task.Id" aria-label="@task.Name bearbeiten" data-tip="Bearbeiten">@Ui.Icon("edit")</a>
                                     }

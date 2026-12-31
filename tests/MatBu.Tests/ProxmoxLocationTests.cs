@@ -26,8 +26,18 @@ public sealed class ProxmoxLocationTests
         Assert.Equal("", result.ExportPath);
     }
 
+    [Fact]
+    public void Without_a_node_the_whole_cluster_is_meant()
+    {
+        var result = ProxmoxLocation.Parse("https://pve.example:8006/");
+
+        Assert.Equal("", result.Node);
+        Assert.True(result.Includes(new ProxmoxGuest("qemu", 100, "web", "pve-02", "running")));
+        Assert.False(ProxmoxLocation.Parse("https://pve.example:8006/?node=pve-01").Includes(new ProxmoxGuest("qemu", 100, "web", "pve-02", "running")));
+    }
+
     [Theory]
-    [InlineData("https://pve.example:8006/")]
+    [InlineData("https://pve.example:8006/?node=pve&storage=backup")]
     [InlineData("https://pve.example:8006/?node=pve&storage=backup&path=relative")]
     [InlineData("not-a-url")]
     public void Parse_RejectsIncompleteLocations(string value)

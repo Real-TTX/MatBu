@@ -35,7 +35,7 @@ public class DetailsModel : AppPageModel
 
     public ActionBarModel Actions => new(
     [
-        Biz.MayOpenFiles(Job.OwnerUserId) && TransferJobLogic.IsRestorable(Job) && Job.Method != BackupMethod.ProxmoxNative
+        Biz.MayOpenFiles(Job.OwnerUserId) && TransferJobLogic.IsRestorable(Job) && Job.Method is not (BackupMethod.ProxmoxNative or BackupMethod.TimeMachine)
             ? new ActionItem("Dateien durchsuchen", "folder") { Url = Url.Page("/Restore/Explorer", new { id = Job.Id, taskId = Job.TaskId }) }
             : null,
         ActionItem.Back(Url.Page("/Jobs")!, "Zur Historie"),

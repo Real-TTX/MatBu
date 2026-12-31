@@ -7,12 +7,23 @@ using MatBu.Services.ProxmoxReceiver;
 
 namespace MatBu.Services;
 
+/// <summary>How MatBu reaches the API of a Proxmox. It is kept as one address; the form asks for its parts.</summary>
+/// <param name="Node">Only the guests of this node; empty = the whole cluster.</param>
+/// <param name="Storage">Only for dump files: where vzdump writes, and with <paramref name="ExportPath"/> where MatBu finds them.</param>
 public sealed record ProxmoxLocation(Uri Endpoint, string Node, string Storage, string ExportPath, bool VerifyTls)
 {
+    public const int DefaultPort = 8006;
+
+    /// <summary>The address as it is kept, from what a person enters: "pve.lan" is enough.</summary>
+    public static string Compose(string? address, string? node, string? storage, string? path, bool verifyTls) =>
+        AddressText.Compose(address, DefaultPort, ("node", node), ("storage", storage), ("path", path), ("verifyTls", verifyTls ? null : "false"));
+
+    public bool Includes(ProxmoxGuest guest) => Node.Length == 0 || guest.Node.Equals(Node, StringComparison.OrdinalIgnoreCase);
+
     public static ProxmoxLocation Parse(string value)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
-            throw new FormatException("Proxmox erwartet eine HTTP(S)-Adresse mit node, storage und path.");
+            throw new FormatException("Die Adresse ist ungültig. Beispiel: pve.lan oder https://pve.lan:8006");
         var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(part => part.Split('=', 2))
             .ToDictionary(part => Uri.UnescapeDataString(part[0]), part => part.Length > 1 ? Uri.UnescapeDataString(part[1]) : "", StringComparer.OrdinalIgnoreCase);
@@ -23,10 +34,10 @@ public sealed record ProxmoxLocation(Uri Endpoint, string Node, string Storage, 
         var hasStorage = !string.IsNullOrWhiteSpace(storage);
         var hasPath = !string.IsNullOrWhiteSpace(path);
         var isAbsolutePath = hasPath && (path!.StartsWith('/') || Path.IsPathFullyQualified(path!));
-        if (string.IsNullOrWhiteSpace(node) || hasStorage != hasPath || hasPath && !isAbsolutePath)
-            throw new FormatException("Proxmox-Adresse unvollständig. Native PBS benötigt node; Datei-Backups zusätzlich storage und einen absoluten path.");
+        if (hasStorage != hasPath || hasPath && !isAbsolutePath)
+            throw new FormatException("Für Dump-Dateien braucht es den Storage in Proxmox und einen absoluten Pfad, unter dem MatBu ihn sieht.");
         var endpoint = new Uri(uri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + "/");
-        return new ProxmoxLocation(endpoint, node!.Trim(), storage?.Trim() ?? "", path?.Trim() ?? "", !bool.TryParse(verifyTlsText, out var verifyTls) || verifyTls);
+        return new ProxmoxLocation(endpoint, node?.Trim() ?? "", storage?.Trim() ?? "", path?.Trim() ?? "", !bool.TryParse(verifyTlsText, out var verifyTls) || verifyTls);
     }
 }
 
@@ -64,7 +75,7 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
             using var client = CreateClient(settings, tokenId, tokenSecret);
             using var version = await GetDataAsync(client, "api2/json/version", cancellationToken);
             var guests = await ListGuestsAsync(client, cancellationToken);
-            return new GatewayObjectTestResult(true, $"Proxmox API erreichbar · {guests.Count} VM/CT gefunden · Node {settings.Node}.", stopwatch.ElapsedMilliseconds);
+            return new GatewayObjectTestResult(true, $"Proxmox API erreichbar · {guests.Count} VM/CT gefunden{(settings.Node.Length > 0 ? $" · Node {settings.Node}" : "")}.", stopwatch.ElapsedMilliseconds);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or FormatException or UnauthorizedAccessException or IOException)
         {
@@ -79,7 +90,7 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
         var settings = ProxmoxLocation.Parse(location);
         using var client = CreateClient(settings, tokenId, tokenSecret);
         var guests = await ListGuestsAsync(client, cancellationToken);
-        return new SourceBrowseResult("", guests.Where(guest => guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase)).Select(guest =>
+        return new SourceBrowseResult("", guests.Where(settings.Includes).Select(guest =>
             new SourceBrowseEntry($"{guest.Id} · {guest.Name} · {guest.Type.ToUpperInvariant()} · {guest.Status}", guest.SelectionPath, false)).ToList());
     }
 
@@ -93,7 +104,7 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
         using var client = CreateClient(settings, tokenId, tokenSecret);
         var available = await ListGuestsAsync(client, cancellationToken);
         var selected = selectedGuests.Count == 0
-            ? available.Where(guest => guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase)).ToList()
+            ? available.Where(settings.Includes).ToList()
             : available.Where(guest => selectedGuests.Contains(guest.SelectionPath, StringComparer.OrdinalIgnoreCase)).ToList();
         if (selected.Count == 0) throw new InvalidOperationException("Keine passende Proxmox-VM oder kein Container wurde ausgewählt.");
 
@@ -113,17 +124,17 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
 
     private async Task<string> DumpGuestAsync(HttpClient client, ProxmoxLocation settings, ProxmoxGuest guest, CancellationToken cancellationToken)
     {
-        if (!guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase))
+        if (!settings.Includes(guest))
             throw new InvalidOperationException($"Guest {guest.Id} läuft auf Node '{guest.Node}', das Object ist aber für '{settings.Node}' konfiguriert.");
         var started = DateTimeOffset.UtcNow.AddMinutes(-1);
-        using var response = await client.PostAsync($"api2/json/nodes/{Uri.EscapeDataString(settings.Node)}/vzdump", new FormUrlEncodedContent(new Dictionary<string, string>
+        using var response = await client.PostAsync($"api2/json/nodes/{Uri.EscapeDataString(guest.Node)}/vzdump", new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["vmid"] = guest.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), ["storage"] = settings.Storage, ["mode"] = "snapshot", ["compress"] = "0"
         }), cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
         var upid = document.RootElement.GetProperty("data").GetString() ?? throw new InvalidDataException("Proxmox lieferte keine Task-ID.");
-        await WaitForTaskAsync(client, settings.Node, upid, guest.SelectionPath, null, cancellationToken);
+        await WaitForTaskAsync(client, guest.Node, upid, guest.SelectionPath, null, cancellationToken);
         var prefix = $"vzdump-{guest.Type}-{guest.Id}-";
         // vzdump writes a log, and for some storages notes, next to the archive; they are the newer files.
         var file = Directory.EnumerateFiles(settings.ExportPath, prefix + "*", SearchOption.TopDirectoryOnly)
@@ -149,17 +160,17 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
         using var client = CreateClient(settings, tokenId, tokenSecret);
         var available = await ListGuestsAsync(client, cancellationToken);
         var selected = selectedGuests.Count == 0
-            ? available.Where(guest => guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase)).ToList()
+            ? available.Where(settings.Includes).ToList()
             : available.Where(guest => selectedGuests.Contains(guest.SelectionPath, StringComparer.OrdinalIgnoreCase)).ToList();
         if (selected.Count == 0) throw new InvalidOperationException("Keine passende Proxmox-VM oder kein Container wurde ausgewählt.");
 
         var results = new List<ProxmoxNativeGuestBackup>();
         foreach (var guest in selected)
         {
-            if (!guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase))
+            if (!settings.Includes(guest))
                 throw new InvalidOperationException($"Guest {guest.Id} läuft auf Node '{guest.Node}', erwartet wird '{settings.Node}'.");
             var started = DateTimeOffset.UtcNow;
-            await BackUpToStorageAsync(client, settings.Node, guest, pveStorage.Trim(), heartbeat, cancellationToken);
+            await BackUpToStorageAsync(client, guest.Node, guest, pveStorage.Trim(), heartbeat, cancellationToken);
             results.Add(new ProxmoxNativeGuestBackup(guest.Type, guest.Id, guest.Name, started, DateTimeOffset.UtcNow));
         }
         return results;
@@ -190,11 +201,11 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
         var (storage, datastore) = await FindReceiverStorageAsync(client, request.Datastores, cancellationToken);
         var available = await ListGuestsAsync(client, cancellationToken);
         var selected = request.SelectedGuests.Count == 0
-            ? available.Where(guest => guest.Node.Equals(settings.Node, StringComparison.OrdinalIgnoreCase)).ToList()
+            ? available.Where(settings.Includes).ToList()
             : available.Where(guest => request.SelectedGuests.Contains(guest.SelectionPath, StringComparer.OrdinalIgnoreCase)).ToList();
         // A guest that was deleted in Proxmox must not go unnoticed: its backups end here.
         var missing = request.SelectedGuests.Where(path => available.All(guest => !guest.SelectionPath.Equals(path, StringComparison.OrdinalIgnoreCase))).ToList();
-        if (selected.Count == 0 && missing.Count == 0) throw new InvalidOperationException($"Auf dem Proxmox-Node '{settings.Node}' gibt es keine VM und keinen Container, den dieses Token sehen darf (Recht VM.Audit).");
+        if (selected.Count == 0 && missing.Count == 0) throw new InvalidOperationException($"{(settings.Node.Length > 0 ? $"Auf dem Proxmox-Node '{settings.Node}'" : "In Proxmox")} gibt es keine VM und keinen Container, den dieses Token sehen darf (Recht VM.Audit).");
 
         var results = missing.Select(path => new ProxmoxTriggeredGuest { Guest = ReceiverName(path), Error = "Diese VM oder diesen Container gibt es in Proxmox nicht mehr, oder das Token darf ihn nicht sehen (Recht VM.Audit)." }).ToList();
         foreach (var guest in selected)
@@ -224,7 +235,7 @@ public sealed partial class ProxmoxService(ILogger<ProxmoxService> logger)
             if (Text(item, "type") != "pbs" || Text(item, "disable") == "1") continue;
             if (datastores.FirstOrDefault(access => access.Name == Text(item, "datastore") && access.TokenId == Text(item, "username")) is { } match) return (Text(item, "storage"), match.Name);
         }
-        throw new InvalidOperationException($"In Proxmox ist MatBu noch nicht als Storage eingetragen (Zugang {string.Join(" oder ", datastores.Select(item => $"„{item.Name}“"))}). Den fertigen Befehl dafür zeigt die Seite des Repositorys; das API-Token braucht das Recht Datastore.Audit auf dem Storage.");
+        throw new InvalidOperationException($"In Proxmox ist MatBu noch nicht als Storage eingetragen (Zugang {string.Join(" oder ", datastores.Select(item => $"„{item.Name}“"))}). Den fertigen Befehl dafür zeigt der Job unter „Verbinden“; das API-Token braucht das Recht Datastore.Audit auf dem Storage.");
 
         static string Text(JsonElement item, string name) => item.TryGetProperty(name, out var value) ? value.ToString() : "";
     }

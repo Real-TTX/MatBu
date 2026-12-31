@@ -134,6 +134,7 @@ public static class TimeMachineRules
                 // A folder that cannot be reached says nothing about what is in it.
                 if (figures.DiskTotalBytes == 0) continue;
                 (access.UsedBytes, access.DiskFreeBytes, access.DiskTotalBytes) = (figures.UsedBytes, figures.DiskFreeBytes, figures.DiskTotalBytes);
+                if (figures.LastBackupDate is { } date && !(date <= access.LastBackupDate)) SourceJobs.RecordMac(data, store, access, date, now);
                 (access.LastBackupDate, access.LastWriteDate) = (figures.LastBackupDate, figures.LastWriteDate);
             }
         });

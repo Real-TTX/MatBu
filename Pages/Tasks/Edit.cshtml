@@ -101,12 +101,12 @@
                                     <optgroup label="@instance.Name · @instance.Role">
                                         @foreach (var item in items)
                                         {
-                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @item.Kind</option>
+                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId" data-reachable="@(item.Location.Length > 0 ? "true" : "false")">@item.Name · @MatBu.Logic.BackupObjectLogic.KindLabel(item.Kind)</option>
                                         }
                                     </optgroup>
                                 }
                             </select>
-                            <span class="mat-hint">Die Instanz zeigt, in welchem Netzwerk der Zugriff ausgeführt wird.</span>
+                            <span class="mat-hint">Fehlt etwas? <a asp-page="/Objects/Edit">Object erstellen</a></span>
                             <span class="mat-error" asp-validation-for="Input.SourceId" aria-live="polite"></span>
                         </div>
                         <div class="mat-field @Ui.Invalid(ViewData, "Input.TargetId")">
@@ -120,7 +120,7 @@
                                     <optgroup label="@instance.Name · @instance.Role">
                                         @foreach (var item in items)
                                         {
-                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @item.Kind</option>
+                                            <option value="@item.Id" data-kind="@item.Kind" data-instance="@item.InstanceId">@item.Name · @MatBu.Logic.BackupObjectLogic.KindLabel(item.Kind)</option>
                                         }
                                     </optgroup>
                                 }
@@ -137,9 +137,20 @@
                             <span class="mat-hint">Ziele sind nach der Instanz gruppiert, die auf das jeweilige Netzwerk zugreift. <a asp-page="/Objects/Index">Objects verwalten</a></span>
                             <span class="mat-error" asp-validation-for="Input.TargetId" aria-live="polite"></span>
                         </div>
-                        @* js/task-form.js shows it by the choice, as BackupRoutePolicy.Warn does. *@
+                        @* js/task-form.js shows what fits the source (data-for): "choice" Proxmox, which leaves it open who starts; "pull" MatBu starts; "push" the source
+                           starts; "mac", "not-mac" and "proxmox" by its kind. What is hidden is normalized by BackupTaskLogic. *@
+                        <fieldset class="mat-field mat-fieldset mat-field--full @Ui.Invalid(ViewData, "Input.StartsAtSource")" data-for="choice">
+                            <legend class="mat-legend">Wer startet?</legend>
+                            <div class="mat-choices">
+                                <label class="mat-choice"><input type="radio" id="starts-here" name="Input.StartsAtSource" value="false" checked="@(!Model.Input.StartsAtSource)" /><span class="mat-choice__text"><strong>MatBu startet</strong><small>Der Zeitplan steht hier. Dafür braucht das Object ein API-Token.</small></span></label>
+                                <label class="mat-choice"><input type="radio" id="starts-at-source" name="Input.StartsAtSource" value="true" checked="@Model.Input.StartsAtSource" /><span class="mat-choice__text"><strong>Proxmox startet</strong><small>Der Zeitplan steht in Proxmox unter „Datacenter → Backup“.</small></span></label>
+                            </div>
+                            <span class="mat-error" asp-validation-for="Input.StartsAtSource" aria-live="polite"></span>
+                        </fieldset>
+                        <div class="mat-alert mat-alert--info mat-field--full" data-for="mac">@Ui.Icon("monitor")<div class="mat-alert__body">Der Mac startet selbst, jede Stunde mit Time Machine.</div></div>
+                        @* As BackupRoutePolicy.Warn does. *@
                         <div class="mat-alert mat-alert--warning mat-field--full" id="proxmox-route-warning" role="status" hidden="@(!Model.HasRouteWarning)">@Ui.Icon("alert")<div class="mat-alert__body">@MatBu.Services.BackupRoutePolicy.ProxmoxOverTheLine</div></div>
-                        <div class="mat-field mat-field--full" id="source-selection-field" data-show-if="#source-object" data-show-value="@(browsableSources.Count > 0 ? string.Join(",", browsableSources) : "-")">
+                        <div class="mat-field mat-field--full" id="source-selection-field" data-for="pull" data-show-if="#source-object" data-show-value="@(browsableSources.Count > 0 ? string.Join(",", browsableSources) : "-")">
                             <span class="mat-label" id="source-selection-label">Zu sichernde Inhalte</span>
                             <div class="mat-row">
                                 <button class="mat-btn mat-btn--secondary" id="source-picker-open" type="button" aria-haspopup="dialog" aria-describedby="source-selection-label source-picker-title">@Ui.Icon("folder")<span>Ordner auswählen</span></button>
@@ -172,11 +183,13 @@
                                 <label class="mat-label" for="backup-method">Backup-Methode</label>
                                 <select class="mat-select" asp-for="Input.Method" id="backup-method" aria-describedby="backup-method-help">
                                     <option value="Deduplicated">Deduplizierend (empfohlen)</option>
-                                    <option value="ReverseIncremental">Reverse Incremental</option>
-                                    <option value="ForwardIncremental">Forward Incremental</option>
-                                    <option value="Differential">Differential</option>
                                     <option value="ProxmoxNative" id="proxmox-native-option">Proxmox Native (PBS/CBT)</option>
-                                    <option value="Full">Full</option>
+                                    <optgroup label="Weitere Methoden">
+                                        <option value="ReverseIncremental">Reverse Incremental</option>
+                                        <option value="ForwardIncremental">Forward Incremental</option>
+                                        <option value="Differential">Differential</option>
+                                        <option value="Full">Full</option>
+                                    </optgroup>
                                 </select>
                                 <span class="mat-hint" id="backup-method-help">Jede Version ist vollständig, gespeichert werden nur neue Blöcke.</span>
                                 <span class="mat-error" asp-validation-for="Input.Method" aria-live="polite"></span>
@@ -273,10 +286,18 @@
                         <div class="mat-field mat-field--full">
                             <label class="mat-check">
                                 <input type="checkbox" asp-for="Input.Enabled" />
-                                <span class="mat-check__text"><strong>Job aktiviert</strong><small class="mat-muted">Deaktivierte Jobs laufen nicht nach Zeitplan, können aber weiterhin manuell gestartet werden.</small></span>
+                                <span class="mat-check__text"><strong>Job aktiviert</strong><small class="mat-muted" data-for="pull">Deaktivierte Jobs laufen nicht nach Zeitplan, können aber weiterhin manuell gestartet werden.</small><small class="mat-muted" data-for="push">Deaktiviert nimmt MatBu von dieser Quelle nichts an; sie kann dann auch nicht wiederherstellen.</small></span>
                             </label>
                         </div>
-                        <fieldset class="mat-field mat-fieldset mat-field--full @Ui.Invalid(ViewData, "ScheduleKind")">
+                        <div class="mat-field @Ui.Invalid(ViewData, "Input.WarnAfterDays")" data-for="push">
+                            <label class="mat-label" for="warn-after-days">Warnen, wenn nichts ankommt</label>
+                            <div class="mat-stepper" data-stepper data-unit="Tage">
+                                <input class="mat-input" asp-for="Input.WarnAfterDays" id="warn-after-days" type="number" min="0" max="@MatBu.Services.SourceJobs.MaxPatience" step="1" inputmode="numeric" />
+                            </div>
+                            <span class="mat-hint">Nach so vielen Tagen ohne Sicherung meldet sich MatBu. 0 schaltet die Warnung aus.</span>
+                            <span class="mat-error" asp-validation-for="Input.WarnAfterDays" aria-live="polite"></span>
+                        </div>
+                        <fieldset data-for="pull" class="mat-field mat-fieldset mat-field--full @Ui.Invalid(ViewData, "ScheduleKind")">
                             <legend class="mat-legend">Ausführen</legend>
                             <div class="mat-choices">
                                 <label class="mat-choice"><input type="radio" asp-for="ScheduleKind" id="schedule-kind-interval" value="Interval" /><span class="mat-choice__text"><strong>Intervall</strong><small>Alle X Minuten oder Stunden</small></span></label>
@@ -285,7 +306,7 @@
                             </div>
                             <span class="mat-error" asp-validation-for="ScheduleKind" aria-live="polite"></span>
                         </fieldset>
-                        <div class="mat-field @Ui.Invalid(ViewData, "ScheduleInterval")" id="schedule-interval-field" data-show-if="ScheduleKind" data-show-value="Interval">
+                        <div data-for="pull" class="mat-field @Ui.Invalid(ViewData, "ScheduleInterval")" id="schedule-interval-field" data-show-if="ScheduleKind" data-show-value="Interval">
                             <label class="mat-label" asp-for="ScheduleInterval">Ausführen alle</label>
                             <div class="mat-input-group">
                                 <input class="mat-input" asp-for="ScheduleInterval" type="number" min="1" max="1440" inputmode="numeric" />
@@ -296,7 +317,7 @@
                             </div>
                             <span class="mat-error" asp-validation-for="ScheduleInterval" aria-live="polite"></span>
                         </div>
-                        <fieldset class="mat-field mat-fieldset mat-field--full" id="schedule-weekday-field" data-show-if="ScheduleKind" data-show-value="Weekly">
+                        <fieldset data-for="pull" class="mat-field mat-fieldset mat-field--full" id="schedule-weekday-field" data-show-if="ScheduleKind" data-show-value="Weekly">
                             <legend class="mat-legend">An diesen Tagen</legend>
                             <input type="hidden" name="ScheduleWeekdays" value="" />
                             <div class="mat-row mat-gap-2 matbu-weekdays">
@@ -309,7 +330,7 @@
                             <span class="mat-hint">Mehrfachauswahl möglich, zum Beispiel Dienstag und Sonntag.</span>
                             <span class="mat-error" aria-live="polite"></span>
                         </fieldset>
-                        <div class="mat-field @Ui.Invalid(ViewData, "ScheduleTime")" id="schedule-time-field" data-show-if="ScheduleKind" data-show-value="Daily,Weekly">
+                        <div data-for="pull" class="mat-field @Ui.Invalid(ViewData, "ScheduleTime")" id="schedule-time-field" data-show-if="ScheduleKind" data-show-value="Daily,Weekly">
                             <label class="mat-label" for="schedule-time">Start um</label>
                             <input class="mat-input" asp-for="ScheduleTime" id="schedule-time" type="time" step="60" />
                             <span class="mat-hint">Der nächste Start wird nach dem Speichern berechnet.</span>
@@ -327,9 +348,20 @@
                 {
                     <div class="mat-alert mat-alert--warning">@Ui.Icon("shield")<div class="mat-alert__body"><strong>Alte Versionen werden gerade nicht gelöscht.</strong> Viele Dateien der Quelle fehlen oder haben jetzt einen anderen Namen und Inhalt. Ist das so gewollt, lässt sich die Aufbewahrung <a asp-page="/Objects/Repository" asp-route-id="@held">beim Repository</a> wieder freigeben.</div></div>
                 }
-                @* js/task-form.js: Proxmox as the source and the deduplicating method. *@
-                <div class="mat-alert mat-alert--info" id="proxmox-retention-note" hidden>@Ui.Icon("info")<div class="mat-alert__body">Wie lange die Versionen von Proxmox bleiben und wohin eine zweite Kopie geht, steht beim Proxmox-Zugang des Ziels (Objects → Repository). So gilt für alle Backups eines Gastes dieselbe Regel.</div></div>
-                <div class="mat-card" data-not-for-proxmox>
+                <div class="mat-card" data-for="mac">
+                    <div class="mat-card__head">@Ui.Icon("hard-drive")<h2 class="mat-card__title">Platz</h2></div>
+                    <div class="mat-card__body">
+                        <div class="mat-form__grid">
+                            <div class="mat-field @Ui.Invalid(ViewData, "Input.LimitGigabytes")">
+                                <label class="mat-label" asp-for="Input.LimitGigabytes">Platzgrenze in GB</label>
+                                <input class="mat-input" asp-for="Input.LimitGigabytes" type="number" min="1" max="@MatBu.Logic.TimeMachineLogic.MaxLimitGigabytes" step="1" inputmode="numeric" />
+                                <span class="mat-hint">Mehr sieht der Mac nicht, alte Stände löscht er selbst. Gut ist das Doppelte seiner Daten.</span>
+                                <span class="mat-error" asp-validation-for="Input.LimitGigabytes" aria-live="polite"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="mat-card" data-for="not-mac">
                     <div class="mat-card__head">@Ui.Icon("archive")<h2 class="mat-card__title">Aufbewahrung</h2></div>
                     <div class="mat-card__body">
                         <div class="mat-form__grid">
@@ -341,7 +373,7 @@
                                         <option value="@retention">@retention</option>
                                     }
                                 </select>
-                                <span class="mat-hint">Versionen werden nach dieser Zeit automatisch aus dem Backup-Ziel entfernt.</span>
+                                <span class="mat-hint">Versionen werden nach dieser Zeit automatisch aus dem Backup-Ziel entfernt.<span data-for="proxmox"> Sichern zwei Jobs dieses Proxmox hierher, gilt die längere Zeit.</span></span>
                                 <span class="mat-error" asp-validation-for="Input.Retention" aria-live="polite"></span>
                             </div>
                             <div class="mat-field @Ui.Invalid(ViewData, "Input.KeepAtLeast")" data-show-if="#backup-method" data-show-value="Deduplicated">
@@ -355,7 +387,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="mat-card" data-not-for-proxmox data-show-if="#backup-method" data-show-value="Deduplicated">
+                <div class="mat-card" data-for="not-mac" data-show-if="#backup-method" data-show-value="Deduplicated">
                     <div class="mat-card__head">@Ui.Icon("copy")<h2 class="mat-card__title">Zweite Kopie</h2></div>
                     <div class="mat-card__body">
                         <div class="mat-form__grid">
@@ -370,7 +402,7 @@
                                         <optgroup label="@instance.Name · @instance.Role">
                                             @foreach (var item in items)
                                             {
-                                                <option value="@item.Id">@item.Name · @item.Kind</option>
+                                                <option value="@item.Id">@item.Name · @MatBu.Logic.BackupObjectLogic.KindLabel(item.Kind)</option>
                                             }
                                         </optgroup>
                                     }
@@ -393,7 +425,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="mat-card">
+                <div class="mat-card" data-for="pull">
                     <div class="mat-card__head">@Ui.Icon("refresh")<h2 class="mat-card__title">Wiederholung nach Fehlern</h2></div>
                     <div class="mat-card__body">
                         <div class="mat-form__grid">

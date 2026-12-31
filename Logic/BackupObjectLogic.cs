@@ -5,7 +5,14 @@ using MatBu.Services.Repository;
 namespace MatBu.Logic;
 
 /// <summary>An object in the list with the name of the instance it runs on.</summary>
-public sealed record BackupObjectRow(BackupObject Object, string InstanceLabel);
+public sealed record BackupObjectRow(BackupObject Object, string InstanceLabel)
+{
+    /// <summary>The computer of a person has a page of its own instead of a form.</summary>
+    public long ComputerId { get; init; }
+    public bool IsComputer => Object.OwnerUserId > 0;
+    /// <summary>MatBu cannot reach it, it reports by itself.</summary>
+    public bool SignsInItself => ObjectConnectivityTester.SignsInItself(Object);
+}
 
 /// <summary>An object as the edit page shows it: the user name of its credential, never the password.</summary>
 /// <param name="CanChangeEncryption">Nothing lies there yet: a repository stays as it was made.</param>
@@ -26,7 +33,7 @@ public sealed record BackupObjectInput(
     bool? IsEncrypted = null);
 
 /// <summary>
-/// The objects: sources and targets (SMB, local folder, Docker volume, Proxmox VE, Proxmox Backup Server, MatBu instance), each run by one
+/// The objects: sources and targets (SMB, local folder, Docker volume, Proxmox VE, Proxmox Backup Server, Mac), each run by one
 /// MatBu instance. Only administrators and operators see, create, change, test and delete them.
 /// </summary>
 public static class BackupObjectLogic
@@ -37,13 +44,16 @@ public static class BackupObjectLogic
     /// <summary>For everything that raises an alarm: an object nobody has tested yet is not unreachable.</summary>
     public static bool HasFailedTest(BackupObject item) => item.Status != ObjectStatus.Healthy && item.LastTestDate is not null;
 
+    /// <summary>What a person can choose for a new object. Computers come by themselves when they are connected.</summary>
+    public static IReadOnlyList<ObjectKind> Kinds { get; } = [ObjectKind.LocalFolder, ObjectKind.Smb, ObjectKind.DockerVolume, ObjectKind.Proxmox, ObjectKind.ProxmoxBackupServer, ObjectKind.Mac];
+
     public static IReadOnlyList<BackupObjectRow> List(Biz biz, string? search = null, ObjectKind? kind = null, string? sort = null)
     {
         biz.RequireEditor();
         var data = biz.Store.ReadOverview();
         var instances = data.Instances.ToDictionary(item => item.Id, item => $"{item.Name} ({item.Role})");
-        // A computer of a person stands on the page of the computers.
-        var objects = data.Objects.Where(item => item.OwnerUserId == 0);
+        var computers = data.DesktopDevices.ToLookup(item => item.ObjectId, item => item.Id);
+        IEnumerable<BackupObject> objects = data.Objects;
         if (!string.IsNullOrWhiteSpace(search))
         {
             var text = search.Trim();
@@ -55,7 +65,7 @@ public static class BackupObjectLogic
             ? objects.OrderByDescending(item => item.UpdateDate)
             : objects.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase);
         foreach (var item in data.Objects) item.IsEncrypted = RepositoryLogic.CanHoldRepository(item) && RepositoryRules.IsEncrypted(data, item);
-        return objects.Select(item => new BackupObjectRow(item, instances.GetValueOrDefault(item.InstanceId, "Unbekannt"))).ToList();
+        return objects.Select(item => new BackupObjectRow(item, instances.GetValueOrDefault(item.InstanceId, "Unbekannt")) { ComputerId = item.OwnerUserId > 0 ? computers[item.Id].FirstOrDefault() : 0 }).ToList();
     }
 
     public static BackupObjectDetail? Get(Biz biz, long id)
@@ -90,14 +100,29 @@ public static class BackupObjectLogic
         var userName = string.IsNullOrWhiteSpace(input.UserName) ? null : input.UserName.Trim();
         var direction = input.Direction;
         if (name.Length == 0) throw new BizException("Der Name ist erforderlich.", "Input.Name");
-        if (!Enum.IsDefined(input.Kind) || input.Kind == ObjectKind.DesktopClient) throw new BizException("Der Typ ist ungültig.", "Input.Kind");
-        if (location.Length == 0) throw new BizException("Die Adresse ist erforderlich.", "Input.Location");
-        if (data.Instances.All(instance => instance.Id != input.InstanceId)) throw new BizException("Die ausgewählte Instanz existiert nicht.", "Input.InstanceId");
+        if (!Kinds.Contains(input.Kind) && input.Kind != existing?.Kind) throw new BizException("Der Typ ist ungültig.", "Input.Kind");
+        // A Mac has no address here, and neither has a Proxmox that only sends by itself.
+        var signsIn = input.Kind == ObjectKind.Mac || input.Kind == ObjectKind.Proxmox && location.Length == 0;
+        var instanceId = input.Kind == ObjectKind.Mac ? data.Instances.First(instance => instance.Role == InstanceRole.Primary).Id : input.InstanceId;
+        if (location.Length == 0 && !signsIn) throw new BizException("Die Adresse ist erforderlich.", "Input.Location");
+        if (data.Instances.All(instance => instance.Id != instanceId)) throw new BizException("Die ausgewählte Instanz existiert nicht.", "Input.InstanceId");
+        if (existing is not null && existing.Kind != input.Kind && (existing.Kind is ObjectKind.Proxmox or ObjectKind.Mac || input.Kind is ObjectKind.Proxmox or ObjectKind.Mac) &&
+            data.Tasks.FirstOrDefault(task => task.SourceId == existing.Id) is { } job)
+            throw new BizException($"Der Job „{job.Name}“ sichert dieses Object. Bitte für einen anderen Typ ein neues Object anlegen.", "Input.Kind");
 
         var stored = existing is null ? null : biz.Store.GetSmbCredential(existing.Id);
         var keepsStoredSecret = stored is not null && string.Equals(stored.Value.Username, userName, StringComparison.OrdinalIgnoreCase);
         switch (input.Kind)
         {
+            case ObjectKind.Mac:
+                (direction, location, userName) = (ObjectDirection.Source, "", null);
+                break;
+            case ObjectKind.Proxmox when signsIn:
+                direction = ObjectDirection.Source;
+                if (userName is not null) throw new BizException("Zum API-Token gehört noch die Adresse von Proxmox.", "Input.Location");
+                if (existing is not null && data.Tasks.FirstOrDefault(task => task.SourceId == existing.Id && !task.StartsAtSource) is { } pulling)
+                    throw new BizException($"Den Job „{pulling.Name}“ startet MatBu, und das geht nur über die API von Proxmox.", "Input.Location");
+                break;
             case ObjectKind.Proxmox:
                 direction = ObjectDirection.Source;
                 ParseLocation(() => ProxmoxLocation.Parse(location));
@@ -122,7 +147,7 @@ public static class BackupObjectLogic
         }
 
         if (existing is not null && !TimeMachineLogic.CanServe(new BackupObject { Kind = input.Kind, Direction = direction }) && data.TimeMachineAccesses.Any(item => item.ObjectId == existing.Id))
-            throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur in einen lokalen Ordner als Ziel. Bitte zuerst die Zugänge löschen.", "Input.Kind");
+            throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur in einen lokalen Ordner als Ziel. Bitte zuerst deren Jobs löschen.", "Input.Kind");
 
         var secret = !string.IsNullOrEmpty(input.Password) ? input.Password : keepsStoredSecret ? stored!.Value.Password : null;
         var savedId = id ?? 0;
@@ -146,7 +171,9 @@ public static class BackupObjectLogic
             item.Direction = direction;
             item.Location = location;
             item.Detail = (input.Detail ?? string.Empty).Trim();
-            item.InstanceId = input.InstanceId;
+            item.InstanceId = instanceId;
+            if (signsIn) (item.Status, item.LastTestDate, item.LastTestMessage) = (ObjectStatus.Healthy, null, "");
+            else if (before?.Location.Length == 0) item.Status = ObjectStatus.Warning;
             savedId = item.Id;
 
             current.SmbCredentials.RemoveAll(credential => credential.ObjectId == item.Id && (!UsesCredentials(input.Kind) || userName is null));
@@ -179,10 +206,6 @@ public static class BackupObjectLogic
         if (data.DesktopProfiles.Any(item => item.TargetId == id || item.CopyTargetId == id)) throw new BizException("Hierher sichern Personen ihre Computer. Bitte bei den Benutzern zuerst ein anderes Ziel wählen.");
         var usedBy = data.Tasks.Count(task => task.SourceId == id || task.TargetId == id || task.CopyTargetId == id);
         if (usedBy > 0) throw new BizException($"Das Object wird noch von {usedBy} Job(s) verwendet und kann deshalb nicht gelöscht werden.");
-        var accesses = data.ProxmoxAccesses.Count(item => item.ObjectId == id || item.CopyTargetId == id);
-        if (accesses > 0) throw new BizException($"Das Object wird noch von {accesses} Proxmox-Zugang/Zugängen verwendet und kann deshalb nicht gelöscht werden.");
-        var macs = data.TimeMachineAccesses.Count(item => item.ObjectId == id);
-        if (macs > 0) throw new BizException($"Hierher sichern Macs mit Time Machine ({macs} Zugang/Zugänge). Bitte zuerst die Zugänge löschen.");
         biz.Store.Update(current =>
         {
             if (current.Objects.FirstOrDefault(item => item.Id == id) is not { } deleted) return;
@@ -231,8 +254,9 @@ public static class BackupObjectLogic
         ObjectKind.Smb => "SMB",
         ObjectKind.LocalFolder => "Lokaler Ordner",
         ObjectKind.DockerVolume => "Docker Volume",
-        ObjectKind.MatBuSlave => "MatBu-Instanz",
+        ObjectKind.MatBuSlave => "Veraltet",
         ObjectKind.DesktopClient => "Computer",
+        ObjectKind.Mac => "Mac (Time Machine)",
         ObjectKind.Proxmox => "Proxmox VE",
         ObjectKind.ProxmoxBackupServer => "Proxmox Backup Server",
         _ => kind.ToString(),

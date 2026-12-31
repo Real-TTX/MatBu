@@ -197,6 +197,14 @@ public sealed class PersistentStore
         AddColumn(db, "MatBuInstance", "LimitFrom TEXT NOT NULL DEFAULT ''");
         AddColumn(db, "MatBuInstance", "LimitUntil TEXT NOT NULL DEFAULT ''");
         AddColumn(db, "MatBuInstance", "LimitOnWeekends INTEGER NOT NULL DEFAULT 1");
+        // Proxmox, Macs and computers are objects with jobs like everything else (31.12.2026).
+        AddColumn(db, "ProxmoxAccess", "SourceObjectId INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "TimeMachineAccess", "SourceObjectId INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "BackupTask", "StartsAtSource INTEGER NOT NULL DEFAULT 0");
+        AddColumn(db, "BackupTask", "WarnAfterDays INTEGER NOT NULL DEFAULT 2");
+        AddColumn(db, "BackupTask", "QuietSinceDate TEXT NULL");
+        AddColumn(db, "BackupTask", "OverdueDate TEXT NULL");
+        AddColumn(db, "BackupTask", "LimitBytes INTEGER NOT NULL DEFAULT 0");
         // Only from here on all columns are there: what reads whole rows comes after every change of a table.
         var staleTestDetails = db.Objects.AsEnumerable().Where(x => x.Detail.StartsWith("SMB-Verbindung fehlgeschlagen", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var item in staleTestDetails) { item.LastTestMessage = item.Detail; item.LastTestDate ??= item.UpdateDate; item.Detail = ""; }
@@ -211,6 +219,7 @@ public sealed class PersistentStore
         BackfillTaskTokens(db);
         BackfillLegacyJobRoutes(db);
         DisableLegacySeedTasks(db);
+        TakeOverAccesses(db);
     }
 
     private static void AddColumn(MatBuDbContext db, string table, string definition)
@@ -230,7 +239,7 @@ public sealed class PersistentStore
     /// </summary>
     private static void KeepCopyBeforeChange(MatBuDbContext db, string folder)
     {
-        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast") && HasColumn(db, "BackupObject", "OwnerUserId") && HasColumn(db, "MatBuInstance", "LimitOnWeekends")) return;
+        if (!HasColumn(db, "BackupTask", "Token") || HasColumn(db, "BackupTask", "KeepAtLeast") && HasColumn(db, "BackupObject", "OwnerUserId") && HasColumn(db, "MatBuInstance", "LimitOnWeekends") && HasColumn(db, "BackupTask", "StartsAtSource")) return;
         Directory.CreateDirectory(folder);
         db.Database.ExecuteSqlRaw("VACUUM INTO {0}", Path.Combine(folder, $"matbu-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.db"));
         foreach (var old in Directory.EnumerateFiles(folder, "matbu-*.db").OrderDescending(StringComparer.Ordinal).Skip(3)) File.Delete(old);
@@ -420,6 +429,79 @@ public sealed class PersistentStore
         if (changed) db.SaveChanges();
     }
 
+    /// <summary>
+    /// Accesses from before they belonged to an object and a job get both. Their name and their token stay, so nothing has to be changed in Proxmox or at a Mac. Does nothing
+    /// when all of them have an object already.
+    /// </summary>
+    private void TakeOverAccesses(MatBuDbContext db)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var computers = db.Tasks.Where(item => item.OwnerUserId > 0 && !item.StartsAtSource).ToList();
+        foreach (var task in computers) (task.StartsAtSource, task.WarnAfterDays, task.QuietSinceDate) = (true, SourceJobs.ComputerPatience, now);
+        var proxmox = db.ProxmoxAccesses.Where(item => item.SourceObjectId == 0).ToList();
+        var macs = db.TimeMachineAccesses.Where(item => item.SourceObjectId == 0).ToList();
+        if (proxmox.Count + macs.Count > 0)
+        {
+            var objects = db.Objects.ToDictionary(item => item.Id);
+            var tasks = db.Tasks.ToList();
+            foreach (var group in proxmox.GroupBy(item => item.ObjectId).Where(group => objects.ContainsKey(group.Key)))
+            {
+                var pulling = tasks.Where(item => item.OwnerUserId == 0 && item.TargetId == group.Key && item.Method == BackupMethod.Deduplicated && objects.GetValueOrDefault(item.SourceId)?.Kind == ObjectKind.Proxmox).ToList();
+                // With several of them nobody knows which one belongs to which Proxmox; the jobs of MatBu then go on with whichever is set up there.
+                var known = group.Count() == 1 && pulling.Select(item => item.SourceId).Distinct().Count() == 1 ? objects[pulling[0].SourceId] : null;
+                foreach (var access in group)
+                {
+                    var prefix = Services.Repository.RepositoryRules.PrefixOf(access);
+                    var runs = db.TransferJobs.Where(item => item.TaskId == 0 && item.TaskToken.StartsWith(prefix)).ToList();
+                    var source = known ?? NewSource(access.Name, ObjectKind.Proxmox, objects[access.ObjectId].InstanceId);
+                    access.SourceObjectId = source.Id;
+                    // Until now the access alone said how long the versions of these jobs stay.
+                    if (known is not null)
+                        foreach (var task in pulling) (task.Retention, task.KeepAtLeast, task.CopyTargetId, task.CopyRetention) = (access.Retention, access.KeepAtLeast, access.CopyTargetId, access.CopyRetention);
+                    if (known is not null && runs.All(item => now - item.CreateDate > TimeSpan.FromDays(60))) continue;
+                    var job = NewJob(known is null ? access.Name : $"{access.Name} (Proxmox startet)", source, access.ObjectId, BackupMethod.Deduplicated, access.Enabled);
+                    (job.Retention, job.KeepAtLeast, job.CopyTargetId, job.CopyRetention) = (access.Retention, access.KeepAtLeast, access.CopyTargetId, access.CopyRetention);
+                    job.WarnAfterDays = SourceJobs.PatienceFor([.. runs.Where(item => item.State == Logic.TransferJobLogic.Completed).Select(item => item.CreateDate)], now);
+                    if (runs.Count > 0) (job.LastRun, job.State) = (runs.Max(item => item.CreateDate), "Gesichert");
+                    var ids = runs.Select(item => item.Id).ToHashSet();
+                    foreach (var run in runs) (run.TaskId, run.SourceObjectId) = (job.Id, source.Id);
+                    foreach (var version in db.BackupSnapshots.Where(item => item.TaskId == 0).ToList().Where(item => ids.Contains(item.TransferJobId))) version.TaskId = job.Id;
+                }
+            }
+            foreach (var access in macs.Where(item => objects.ContainsKey(item.ObjectId)))
+            {
+                var source = NewSource(access.Name, ObjectKind.Mac, objects[access.ObjectId].InstanceId);
+                access.SourceObjectId = source.Id;
+                var job = NewJob(access.Name, source, access.ObjectId, BackupMethod.TimeMachine, access.Enabled);
+                (job.LimitBytes, job.LastRun, job.State) = (access.LimitBytes, access.LastBackupDate, access.LastBackupDate is null ? "Bereit" : "Gesichert");
+                // One that was never set up at a Mac is not missed either.
+                job.WarnAfterDays = access.LastBackupDate is null ? 0 : SourceJobs.MacPatience;
+            }
+        }
+        if (db.ChangeTracker.HasChanges()) db.SaveChanges();
+
+        BackupObject NewSource(string name, ObjectKind kind, long instanceId)
+        {
+            var source = new BackupObject
+            {
+                Id = NextId(db.Objects.Local.Select(item => item.Id)), Name = name, Kind = kind, Direction = ObjectDirection.Source, Status = ObjectStatus.Healthy, InstanceId = instanceId, CreateDate = now, UpdateDate = now
+            };
+            db.Objects.Add(source);
+            return source;
+        }
+
+        BackupTask NewJob(string name, BackupObject source, long targetId, BackupMethod method, bool isEnabled)
+        {
+            var job = new BackupTask
+            {
+                Id = NextId(db.Tasks.Local.Select(item => item.Id)), Name = name, SourceId = source.Id, TargetId = targetId, Method = method, Compression = BackupCompression.None, ChunkSizeMiB = 0,
+                StartsAtSource = true, Enabled = isEnabled, QuietSinceDate = now, CreateDate = now, UpdateDate = now
+            };
+            db.Tasks.Add(job);
+            return job;
+        }
+    }
+
     private static void BackfillTaskTokens(MatBuDbContext db)
     {
         var tasks = db.Tasks.ToList();
@@ -440,7 +522,7 @@ public sealed class PersistentStore
             if (!taskById.TryGetValue(job.TaskId, out var task)) continue;
             if (!string.IsNullOrWhiteSpace(job.TaskName) && !job.TaskName.Equals(task.Name, StringComparison.OrdinalIgnoreCase)) continue;
             if (job.CreateDate < task.CreateDate.AddSeconds(-1)) continue;
-            if (job.TaskToken == task.Token) continue;
+            if (job.TaskToken == task.Token || SourceJobs.IsFromSource(job)) continue;
             job.TaskToken = task.Token;
             changed = true;
         }

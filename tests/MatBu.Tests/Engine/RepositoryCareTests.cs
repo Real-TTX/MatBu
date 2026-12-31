@@ -271,13 +271,9 @@ public sealed class RepositoryCareTests
         Assert.NotNull(RepositoryLogic.Get(BizOf(rig, UserRole.Operator), 2));
         Assert.Null(RepositoryLogic.Get(BizOf(rig, UserRole.Operator), 99));
         Assert.Throws<ForbiddenException>(() => RepositoryLogic.Get(viewer, 2));
-        var input = new ProxmoxAccessInput("pve", true, null, 1, 0, null);
         Assert.Throws<ForbiddenException>(() => RepositoryLogic.CheckNow(viewer, 2));
         Assert.Throws<ForbiddenException>(() => RepositoryLogic.FreeNow(viewer, 2));
         Assert.Throws<ForbiddenException>(() => RepositoryLogic.TakeOver(viewer, 2));
-        Assert.Throws<ForbiddenException>(() => RepositoryLogic.SaveAccess(viewer, 2, null, input));
-        Assert.Throws<ForbiddenException>(() => RepositoryLogic.RenewSecret(viewer, 2, 1));
-        Assert.Throws<ForbiddenException>(() => RepositoryLogic.DeleteAccess(viewer, 2, 1));
         await Assert.ThrowsAsync<ForbiddenException>(() => RepositoryLogic.ForgetAsync(viewer, 2, CancellationToken.None));
         await Assert.ThrowsAsync<ForbiddenException>(() => RepositoryLogic.DeleteVersionAsync(viewer, 2, "x", CancellationToken.None));
         Assert.Throws<SignInRequiredException>(() => RepositoryLogic.Get(new Biz(rig.Store, null, rig.Get<IServiceProvider>()), 2));
@@ -294,15 +290,25 @@ public sealed class RepositoryCareTests
         await worker.StartAsync(CancellationToken.None);
         try
         {
-            Assert.Equal("Access.Name", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("mit leer"))).Field);
-            Assert.Equal("Access.Name", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("ab"))).Field);
-            Assert.Equal("Access.KeepAtLeast", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("pve-buero") with { KeepAtLeast = 0 })).Field);
-            Assert.Equal("Access.CopyTargetId", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("pve-buero") with { CopyTargetId = 2 })).Field);
-            var (id, secret) = RepositoryLogic.SaveAccess(biz, 2, null, Input("pve-buero"));
-            Assert.Equal("Access.Name", Assert.Throws<BizException>(() => RepositoryLogic.SaveAccess(biz, 2, null, Input("PVE-Buero"))).Field);
-            await RepositoryLogic.WaitForReceiverAsync(biz, id, CancellationToken.None);
+            var source = SourceJob.Object(biz, ObjectKind.Proxmox, "PVE Büro");
+            BackupTask Job() => SourceJob.New(ObjectKind.Proxmox, "Gäste", source, 2);
+            var few = Job();
+            few.KeepAtLeast = 0;
+            Assert.Equal("KeepAtLeast", Assert.Throws<BizException>(() => BackupTaskLogic.Save(biz, null, few)).Field);
+            var same = Job();
+            same.CopyTargetId = 2;
+            Assert.Equal("CopyTargetId", Assert.Throws<BizException>(() => BackupTaskLogic.Save(biz, null, same)).Field);
+            // Without its address MatBu cannot start anything there.
+            var pulling = Job();
+            pulling.StartsAtSource = false;
+            Assert.Equal("StartsAtSource", Assert.Throws<BizException>(() => BackupTaskLogic.Save(biz, null, pulling)).Field);
+            var saved = BackupTaskLogic.Save(biz, null, Job());
+            var (id, secret) = (saved.Id, saved.NewSecret);
+            Assert.Contains("„Gäste“", Assert.Throws<BizException>(() => BackupTaskLogic.Save(biz, null, Job())).Message);
+            Assert.Throws<BizException>(() => BackupTaskLogic.RunNow(biz, id));
+            await SourceConnectionLogic.WaitAsync(biz, id, CancellationToken.None);
 
-            var row = Assert.Single(RepositoryLogic.Get(biz, 2)!.Accesses);
+            var row = SourceConnectionLogic.Get(biz, id)!.Proxmox!;
             Assert.True(row.IsReady, row.Access.ReceiverMessage);
             Assert.DoesNotContain(secret!, row.Access.SecretHash);
             Assert.Equal($"pvesm add pbs matbu-pve-buero --server nas.lan --port {row.Access.ReceiverPort} --datastore pve-buero --username 'matbu@pbs!pve-buero' --password '{secret}' --fingerprint '{row.Access.ReceiverFingerprint}' --content backup --prune-backups keep-all=1",
@@ -312,23 +318,25 @@ public sealed class RepositoryCareTests
                 row.CommandFor(ProxmoxAddress.Parse("https://matbu.example.de")!, secret));
             await UntilAsync(() => AskAsync(row.Access, secret!).Result == HttpStatusCode.OK, () => AskAsync(row.Access, secret!).Result.ToString());
 
-            var renewed = RepositoryLogic.RenewSecret(biz, 2, id);
+            var renewed = SourceConnectionLogic.Renew(biz, id);
             await UntilAsync(() => AskAsync(row.Access, renewed).Result == HttpStatusCode.OK);
             Assert.Equal(HttpStatusCode.Unauthorized, await AskAsync(row.Access, secret!));
 
             // Changing it keeps its name and its token.
-            Assert.Null(RepositoryLogic.SaveAccess(biz, 2, id, Input("anders") with { Enabled = false }).Secret);
-            Assert.Equal("pve-buero", Assert.Single(RepositoryLogic.Get(biz, 2)!.Accesses).Access.Name);
+            Assert.Null(SourceJob.Change(biz, id, item => (item.Name, item.Enabled) = ("anders", false)).NewSecret);
+            Assert.Equal("pve-buero", Current().Name);
             await UntilAsync(() => AskAsync(row.Access, renewed).Result != HttpStatusCode.OK);
-            RepositoryLogic.SaveAccess(biz, 2, id, Input("anders"));
+            SourceJob.Change(biz, id, item => item.Enabled = true);
             // The receiver has stopped with its last access and takes another free port here; the certificate stays.
             await UntilAsync(() => AskAsync(Current(), renewed).Result == HttpStatusCode.OK);
             Assert.Equal(row.Access.ReceiverFingerprint, Current().ReceiverFingerprint);
 
-            // A target with an access is not deleted by mistake.
+            // Neither the target nor the Proxmox is deleted by mistake while the job is there.
             Assert.Throws<BizException>(() => BackupObjectLogic.Delete(BizOf(rig, UserRole.Admin), 2));
+            Assert.Throws<BizException>(() => BackupObjectLogic.Delete(BizOf(rig, UserRole.Admin), source));
             var last = Current();
-            RepositoryLogic.DeleteAccess(biz, 2, id);
+            BackupTaskLogic.Delete(biz, id);
+            Assert.Empty(rig.Store.Query(data => data.ProxmoxAccesses.ToList()));
             await UntilAsync(() => AskAsync(last, renewed).Result != HttpStatusCode.OK);
         }
         finally
@@ -338,7 +346,6 @@ public sealed class RepositoryCareTests
         }
 
         ProxmoxAccess Current() => rig.Store.Query(data => data.ProxmoxAccesses.Single());
-        static ProxmoxAccessInput Input(string name) => new(name, true, "30 Tage", 3, 0, null);
     }
 
     [Fact]
@@ -431,7 +438,7 @@ public sealed class RepositoryCareTests
 public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBuFactory>
 {
     [Fact]
-    public async Task An_access_is_made_on_the_page_and_its_token_is_shown_once()
+    public async Task Proxmox_is_an_object_its_job_makes_the_access_and_the_token_is_shown_once()
     {
         var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "matbu-page-" + Guid.NewGuid().ToString("N"))).FullName;
         site.Update(data => data.Objects.Add(new BackupObject { Id = 50, InstanceId = 1, Name = "NAS Keller", Kind = ObjectKind.LocalFolder, Direction = ObjectDirection.Target, Location = folder }));
@@ -442,20 +449,32 @@ public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBu
         try
         {
             var browser = await site.AdminAsync();
-            var page = await ReadAsync(browser, "/Objects/Repository?id=50&edit=0");
+            var page = await ReadAsync(browser, "/Objects/Repository?id=50");
             Assert.Contains("NAS Keller", page);
             Assert.Contains("Noch leer", page);
 
-            var refused = await PostAsync(browser, "/Objects/Repository?id=50&handler=SaveAccess", page, ("Access.Name", "x"), ("Access.Retention", "30 Tage"), ("Access.KeepAtLeast", "3"), ("Access.CopyTargetId", "0"));
-            Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
-            Assert.Contains("Der Name braucht 3 bis 24 Zeichen", WebUtility.HtmlDecode(await refused.Content.ReadAsStringAsync()));
+            Assert.Contains("/Tasks/Edit?target=50", page);
 
-            var saved = await PostAsync(browser, "/Objects/Repository?id=50&handler=SaveAccess", page, ("Access.Name", "pve-buero"), ("Access.Retention", "30 Tage"), ("Access.KeepAtLeast", "3"), ("Access.CopyTargetId", "0"));
-            Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
-            page = await ReadAsync(browser, "/Objects/Repository?id=50");
+            // The object needs nothing but a name when Proxmox starts itself.
+            var form = await ReadAsync(browser, "/Objects/Edit?kind=Proxmox");
+            var made = await PostAsync(browser, "/Objects/Edit?handler=Save", form, ("Input.Name", "PVE Büro"), ("Input.Kind", "Proxmox"), ("Input.InstanceId", "1"));
+            Assert.Equal(HttpStatusCode.Redirect, made.StatusCode);
+            var source = site.Services.GetRequiredService<PersistentStore>().Query(data => data.Objects.Single(item => item.Name == "PVE Büro"));
+            Assert.Equal(("", ObjectDirection.Source), (source.Location, source.Direction));
+
+            form = await ReadAsync(browser, "/Tasks/Edit?target=50");
+            Assert.Contains("Wer startet?", form);
+            (string, string)[] values = [("Input.Name", "Gäste"), ("Input.SourceId", $"{source.Id}"), ("Input.TargetId", "50"), ("Input.StartsAtSource", "true"), ("Input.Method", "Deduplicated"), ("Input.Compression", "None"),
+                ("Input.Retention", "30 Tage"), ("Input.KeepAtLeast", "3"), ("Input.WarnAfterDays", "2"), ("Input.CopyTargetId", "0"), ("Input.Enabled", "true"), ("ScheduleKind", "Daily"), ("ScheduleTime", "03:30")];
+            var saved = await PostAsync(browser, "/Tasks/Edit?handler=Save", form, values);
+            Assert.True(saved.StatusCode == HttpStatusCode.Redirect, WebUtility.HtmlDecode(await saved.Content.ReadAsStringAsync()));
+            var job = site.Services.GetRequiredService<PersistentStore>().Query(data => data.Tasks.Single(item => item.TargetId == 50));
+            var connect = $"/Tasks/Connect?id={job.Id}";
+            Assert.Equal(connect, saved.Headers.Location!.OriginalString);
+            page = await ReadAsync(browser, connect);
             Assert.Contains("pvesm add pbs matbu-pve-buero --server localhost", page);
             Assert.Matches("--password '[0-9a-f]{48}'", page);
-            page = await ReadAsync(browser, "/Objects/Repository?id=50");
+            page = await ReadAsync(browser, connect);
             Assert.Contains("--password '<Token>'", page);
             Assert.Contains("--fingerprint", page);
 
@@ -464,7 +483,7 @@ public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBu
             var wrong = await PostAsync(browser, "/Settings/General?handler=Save", settings, ("Input.TimeZoneId", "Europe/Berlin"), ("Input.ProxmoxAddress", "https://matbu.example.de/pfad"));
             Assert.Contains("ohne Pfad dahinter", WebUtility.HtmlDecode(await wrong.Content.ReadAsStringAsync()));
             await PostAsync(browser, "/Settings/General?handler=Save", settings, ("Input.TimeZoneId", "Europe/Berlin"), ("Input.ProxmoxAddress", "https://matbu.example.de/"));
-            page = await ReadAsync(browser, "/Objects/Repository?id=50");
+            page = await ReadAsync(browser, connect);
             Assert.Contains("--server matbu.example.de --port 443", page);
             Assert.DoesNotContain("--fingerprint", page);
 
@@ -474,7 +493,19 @@ public sealed class RepositoryPageTests(MatBuFactory site) : IClassFixture<MatBu
             Assert.Equal(HttpStatusCode.Unauthorized, (await proxmox.GetAsync("http://localhost//api2/json/version")).StatusCode);
             Assert.DoesNotMatch("--password '[0-9a-f]{48}'", page);
 
-            // Only targets have one, and nothing goes to people who are not signed in.
+            // The repository and the list of jobs lead to the job, and it cannot be started here.
+            Assert.Contains($"/Tasks/Edit?id={job.Id}", await ReadAsync(browser, "/Objects/Repository?id=50"));
+            var jobs = await ReadAsync(browser, "/Tasks");
+            Assert.Contains(connect, jobs);
+            Assert.Contains("Noch nichts angekommen", jobs);
+            Assert.DoesNotContain($"/Tasks?id={job.Id}&handler=Run", jobs);
+            var renewed = await PostAsync(browser, connect + "&handler=Renew", page);
+            Assert.Equal(HttpStatusCode.Redirect, renewed.StatusCode);
+            Assert.Matches("pvesm set matbu-pve-buero --password '[0-9a-f]{48}'", await ReadAsync(browser, connect));
+
+            // Only jobs with such a source have one, only targets have a repository, and nothing goes to people who are not signed in.
+            Assert.Equal(HttpStatusCode.NotFound, (await browser.GetAsync("/Tasks/Connect?id=999")).StatusCode);
+            Assert.Equal(HttpStatusCode.Redirect, (await site.Browser().GetAsync(connect)).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await browser.GetAsync("/Objects/Repository?id=51")).StatusCode);
             Assert.Equal(HttpStatusCode.Redirect, (await site.Browser().GetAsync("/Objects/Repository?id=50")).StatusCode);
             Assert.Contains("/Objects/Repository?id=50", await ReadAsync(browser, "/Objects"));

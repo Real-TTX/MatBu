@@ -1,8 +1,10 @@
 namespace MatBu.Models;
 
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 
-public enum ObjectKind { Smb, LocalFolder, MatBuSlave, DockerVolume, Proxmox, ProxmoxBackupServer, DesktopClient }
+/// <summary><see cref="MatBuSlave"/> never had a function; it stays only because old databases may hold such an object. <see cref="Mac"/> backs up with Time Machine.</summary>
+public enum ObjectKind { Smb, LocalFolder, MatBuSlave, DockerVolume, Proxmox, ProxmoxBackupServer, DesktopClient, Mac }
 public enum ObjectDirection { Source, Target, Both }
 public enum ObjectStatus { Healthy, Warning, Offline }
 public enum UserRole { Admin, User, Operator }
@@ -29,7 +31,7 @@ public enum SecondaryCommandKind
     TriggerProxmoxBackup,
     ConfigureTimeMachine
 }
-public enum BackupMethod { Full, ForwardIncremental, Differential, ReverseIncremental, ProxmoxNative, Deduplicated }
+public enum BackupMethod { Full, ForwardIncremental, Differential, ReverseIncremental, ProxmoxNative, Deduplicated, TimeMachine }
 public enum BackupCompression { None, Fast, Balanced, Maximum }
 public enum BackupConsistencyMode { None, DockerPause, DockerExec }
 
@@ -199,8 +201,18 @@ public sealed class BackupTask : AuditedEntity
 {
     public string Token { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
-    /// <summary>The person whose computer this job backs up, else 0. Such a job is started by the computer, never by MatBu.</summary>
+    /// <summary>The person whose computer this job backs up, else 0.</summary>
     public long OwnerUserId { get; set; }
+    /// <summary>The source has the schedule and sends by itself (Proxmox, a Mac, a computer); MatBu never starts such a job.</summary>
+    public bool StartsAtSource { get; set; }
+    /// <summary><see cref="StartsAtSource"/>: after so many days without a backup MatBu raises an alarm; 0 = never.</summary>
+    public int WarnAfterDays { get; set; } = 2;
+    /// <summary><see cref="StartsAtSource"/>: the last backup, or since when MatBu has been waiting for the first one.</summary>
+    public DateTimeOffset? QuietSinceDate { get; set; }
+    /// <summary><see cref="StartsAtSource"/>: when the alarm was raised; null once something has arrived again.</summary>
+    public DateTimeOffset? OverdueDate { get; set; }
+    /// <summary>Time Machine: the space the Mac gets to see. macOS deletes its oldest states itself, so such a job has no retention.</summary>
+    public long LimitBytes { get; set; }
     public long SourceId { get; set; }
     public long TargetId { get; set; }
     public BackupMethod Method { get; set; } = BackupMethod.Full;
@@ -230,6 +242,10 @@ public sealed class BackupTask : AuditedEntity
     public DateTimeOffset? NextRetryDate { get; set; }
     public string State { get; set; } = "Bereit";
     [NotMapped] public List<long> LabelIds { get; set; } = [];
+    /// <summary>The token or password of the source, only in the answer to the request that made it; it is not kept.</summary>
+    [NotMapped, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NewSecret { get; set; }
+    /// <summary><see cref="LimitBytes"/> as the Mac counts it: 1000 GB are 1 TB.</summary>
+    [NotMapped, JsonIgnore] public long LimitGigabytes { get => LimitBytes / 1_000_000_000; set => LimitBytes = Math.Clamp(value, 0, long.MaxValue / 1_000_000_000) * 1_000_000_000; }
 }
 
 public sealed class JobLabel : AuditedEntity
@@ -426,10 +442,13 @@ public sealed class RepositoryRecord : AuditedEntity
 
 /// <summary>
 /// One Proxmox cluster that backs up straight into the repository of a target object: a name ("datastore" for Proxmox) and a token of its own, so that
-/// VM 100 of two clusters are never taken for the same one.
+/// VM 100 of two clusters are never taken for the same one. It comes and goes with the jobs from this Proxmox to this target, and what they say about the
+/// retention and the second copy is brought here (<see cref="MatBu.Services.SourceJobs"/>).
 /// </summary>
 public sealed class ProxmoxAccess : AuditedEntity
 {
+    /// <summary>The Proxmox object it belongs to.</summary>
+    public long SourceObjectId { get; set; }
     /// <summary>The target object whose repository it writes into.</summary>
     public long ObjectId { get; set; }
     public string Name { get; set; } = "";
@@ -450,9 +469,12 @@ public sealed class ProxmoxAccess : AuditedEntity
 
 /// <summary>
 /// One Mac (or one person) that backs up with Time Machine into a folder of a target: a name to sign in with, a password and the space it gets to see.
+/// It comes and goes with the job from this Mac to this target.
 /// </summary>
 public sealed class TimeMachineAccess : AuditedEntity
 {
+    /// <summary>The object of the Mac it belongs to.</summary>
+    public long SourceObjectId { get; set; }
     /// <summary>The target object, a local folder, below which its folder lies.</summary>
     public long ObjectId { get; set; }
     /// <summary>What the person enters on the Mac; also the name of the folder.</summary>

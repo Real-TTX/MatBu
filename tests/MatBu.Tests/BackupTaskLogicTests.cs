@@ -2,6 +2,7 @@ using MatBu.Data;
 using MatBu.Logic;
 using MatBu.Models;
 using MatBu.Services;
+using MatBu.Tests.Engine;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -25,10 +26,8 @@ public sealed class BackupTaskLogicTests : IDisposable
 
     public BackupTaskLogicTests()
     {
-        Directory.CreateDirectory(_directory);
-        var environment = new TestHostEnvironment(_directory);
-        _store = new PersistentStore(environment);
-        _services = new ServiceCollection().AddSingleton(new GeneralSettingsStore(environment)).BuildServiceProvider();
+        _services = MatBuHost.Create(_directory);
+        _store = _services.GetRequiredService<PersistentStore>();
         var now = DateTimeOffset.UtcNow;
         _store.Update(data =>
         {

@@ -33,8 +33,8 @@ public class IndexModel : AppPageModel
         : row.Active is { State: TransferJobLogic.Running } ? ("Sichert gerade", "info")
         : row.Active is not null ? ("Macht später weiter", "info")
         : row.IsHeld ? ("Bitte ansehen", "warn")
-        : row.LastRun is { State: TransferJobLogic.Failed } ? ("Fehlgeschlagen", "error")
         : row.IsLate(now) ? ("Lange nicht gesichert", "warn")
+        : row.LastRun is { State: TransferJobLogic.Failed } ? ("Fehlgeschlagen", "error")
         : row.LastVersion is null ? ("Noch nichts gesichert", "plain")
         : ("Gesichert", "ok");
 }

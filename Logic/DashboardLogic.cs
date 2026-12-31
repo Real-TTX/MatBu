@@ -21,6 +21,10 @@ public sealed record DashboardInstance(MatBuInstance Instance, bool Online);
 /// <summary>A job with the space its versions take; <see cref="CanBrowse"/> when its files can be browsed (not for Proxmox native backups).</summary>
 public sealed record DashboardTask(BackupTask Task, BackupStorageMetrics Storage, bool CanBrowse);
 
+/// <summary>A job whose source starts itself and has been silent for too long.</summary>
+/// <param name="ComputerId">The computer of a person, else 0.</param>
+public sealed record DashboardSilence(BackupTask Task, string Text, long ComputerId);
+
 /// <summary>Everything the dashboard shows, read at one moment.</summary>
 /// <param name="ActiveJobs">The runs that are at work and those that wait for a Secondary.</param>
 public sealed record DashboardOverview(
@@ -36,6 +40,8 @@ public sealed record DashboardOverview(
     int FailedJobs24Hours,
     long TransferredBytes24Hours)
 {
+    public IReadOnlyList<DashboardSilence> Silent { get; init; } = [];
+
     public int AttentionObjectCount => ObjectCount - HealthyObjects;
 
     public int OnlineInstances => Instances.Count(item => item.Online);
@@ -86,7 +92,7 @@ public static class DashboardLogic
             .Select(task => new DashboardTask(
                 task,
                 BackupStorageMetricsCalculator.Calculate(data, task.Id, task.Token),
-                task.Method != BackupMethod.ProxmoxNative))
+                BackupTaskRow.HasReadableVersions(task)))
             .ToList();
 
         var instances = data.Instances
@@ -107,7 +113,11 @@ public static class DashboardLogic
             healthyObjects,
             runs.Count(item => TransferJobLogic.IsBackupVersion(item) && item.UpdateDate >= cutoff),
             runs.Count(item => item.State == TransferJobLogic.Failed && item.UpdateDate >= cutoff),
-            runs.Where(item => item.State == TransferJobLogic.Completed && item.UpdateDate >= cutoff).Sum(item => item.BytesTransferred));
+            runs.Where(item => item.State == TransferJobLogic.Completed && item.UpdateDate >= cutoff).Sum(item => item.BytesTransferred))
+        {
+            Silent = [.. data.Tasks.Where(item => item is { StartsAtSource: true, OverdueDate: not null } && (item.Enabled || item.OwnerUserId > 0)).OrderBy(item => item.QuietSinceDate).ToList()
+                .Select(item => new DashboardSilence(item, SourceJobs.Describe(item, now), item.OwnerUserId > 0 ? data.DesktopDevices.FirstOrDefault(device => device.TaskId == item.Id)?.Id ?? 0 : 0))]
+        };
     }
 
     public static bool IsOnline(MatBuInstance instance, DateTimeOffset onlineCutoff) =>

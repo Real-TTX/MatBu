@@ -154,8 +154,8 @@ internal static class TargetEncryption
     /// <summary>Jobs of the older methods and Macs would write readable data beside the repository.</summary>
     private static void RequireNothingReadable(AppData data, HashSet<long> ids)
     {
+        if (data.TimeMachineAccesses.Any(item => ids.Contains(item.ObjectId))) throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur lesbar. Bitte zuerst deren Jobs löschen oder umstellen.", Field);
         if (data.Tasks.FirstOrDefault(task => ids.Contains(task.TargetId) && task.Method != BackupMethod.Deduplicated) is { } task)
             throw new BizException($"Ein verschlüsseltes Ziel nimmt nur die Methode „Deduplizierend“. Bitte zuerst den Job „{task.Name}“ umstellen.", Field);
-        if (data.TimeMachineAccesses.Any(item => ids.Contains(item.ObjectId))) throw new BizException("Hierher sichern Macs mit Time Machine, und das geht nur lesbar. Bitte zuerst die Zugänge löschen.", Field);
     }
 }

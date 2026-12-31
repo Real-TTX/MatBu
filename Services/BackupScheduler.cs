@@ -6,6 +6,8 @@ namespace MatBu.Services;
 public sealed class BackupScheduler(PersistentStore store, ILogger<BackupScheduler> logger, GeneralSettingsStore generalSettings) : BackgroundService
 {
     public const string RetryWaitingState = "Wartet auf Wiederholung";
+    /// <summary>After a start the sources first get time to report what they have saved meanwhile.</summary>
+    private static readonly TimeSpan WatchAfter = TimeSpan.FromHours(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -17,9 +19,15 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
 
         logger.LogInformation("MatBu scheduler started with time zone {TimeZone}", generalSettings.ResolveTimeZone().Id);
         InitializePersistentSchedules();
+        var watchFrom = DateTimeOffset.UtcNow + WatchAfter;
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { ScheduleDueTasks(); }
+            try
+            {
+                ScheduleDueTasks();
+                if (DateTimeOffset.UtcNow >= watchFrom)
+                    foreach (var task in SourceJobs.WarnAboutSilence(store, DateTimeOffset.UtcNow)) logger.LogWarning("Nothing has arrived from the source of task {TaskId} ({TaskName}) since {Date}", task.Id, task.Name, task.QuietSinceDate);
+            }
             catch (Exception ex) { logger.LogError(ex, "Scheduled task check failed"); }
             await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
         }
@@ -34,7 +42,7 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
             {
                 task.MaxRetryAttempts = Math.Clamp(task.MaxRetryAttempts, 1, 20);
                 task.RetryDelayMinutes = Math.Clamp(task.RetryDelayMinutes, 1, 1440);
-                if (!task.Enabled) { task.NextRunDate = null; continue; }
+                if (!task.Enabled || task.StartsAtSource) { task.NextRunDate = null; continue; }
                 if (task.NextRunDate is null)
                     task.NextRunDate = BackupSchedule.GetNextOccurrenceUtc(task.Schedule, now, generalSettings.ResolveTimeZone());
             }
@@ -54,7 +62,7 @@ public sealed class BackupScheduler(PersistentStore store, ILogger<BackupSchedul
                 logger.LogInformation("Task {TaskId} ({TaskName}) retry is due and was queued", task.Id, task.Name);
             }
 
-            foreach (var task in data.Tasks.Where(task => task.Enabled && task.NextRunDate <= now))
+            foreach (var task in data.Tasks.Where(task => task.Enabled && !task.StartsAtSource && task.NextRunDate <= now))
             {
                 if (StartsAnew(task, data.Objects.FirstOrDefault(item => item.Id == task.SourceId)?.Kind))
                 {

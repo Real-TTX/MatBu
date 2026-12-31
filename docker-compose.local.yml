@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     ports:
       - "9293:9293"
-      # Soll Proxmox VE hierher sichern (Seite „Repository“ eines Ziels → Zugang für Proxmox), diese Zeile einschalten. Aus ist sie, weil ein
+      # Soll Proxmox VE hierher sichern (Object „Proxmox“ mit einem Job), diese Zeile einschalten. Aus ist sie, weil ein
       # Proxmox Backup Server oder ein zweites MatBu auf demselben Rechner denselben Port belegt und MatBu dann gar nicht startet.
       # - "8007:8007"
       # Sollen Macs mit Time Machine hierher sichern (Seite „Time Machine“ eines Ziels), diese Zeile einschalten. Gibt der Rechner selbst Ordner

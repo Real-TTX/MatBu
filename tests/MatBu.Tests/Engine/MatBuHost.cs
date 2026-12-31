@@ -16,7 +16,7 @@ internal static class MatBuHost
 {
     private static readonly Type[] ServiceTypes =
     [
-        typeof(PersistentStore), typeof(TransferSettingsStore), typeof(SmbClientService), typeof(ProxmoxService), typeof(ProxmoxBackupServerService),
+        typeof(PersistentStore), typeof(GeneralSettingsStore), typeof(TransferSettingsStore), typeof(SmbClientService), typeof(ProxmoxService), typeof(ProxmoxBackupServerService),
         typeof(ProxmoxNativeBackupService), typeof(ObjectConnectivityTester), typeof(SecondaryCommandService), typeof(ArchiveService),
         typeof(SourceBrowserService), typeof(GatewayTransferService), typeof(IncrementalSourceService), typeof(ReverseIncrementalRepositoryService),
         typeof(BackupRetentionService), typeof(RestoreArchiveService), typeof(DockerConsistencyService), typeof(BackupTaskExecutor), typeof(SecondaryConnectionWorker)

@@ -185,12 +185,13 @@ public sealed class PersistentStoreConcurrencyTests
     }
 
     /// <summary>What the tables of an earlier release do not have yet, newest first: every release that changes them gets a line here.</summary>
-    private const string Before28December = "ALTER TABLE MatBuInstance DROP COLUMN LimitFromSiteMbit; ALTER TABLE MatBuInstance DROP COLUMN LimitToSiteMbit; ALTER TABLE MatBuInstance DROP COLUMN LimitFrom; ALTER TABLE MatBuInstance DROP COLUMN LimitUntil; ALTER TABLE MatBuInstance DROP COLUMN LimitOnWeekends;";
+    private const string Before31December = "ALTER TABLE BackupTask DROP COLUMN StartsAtSource; ALTER TABLE BackupTask DROP COLUMN WarnAfterDays; ALTER TABLE BackupTask DROP COLUMN QuietSinceDate; ALTER TABLE BackupTask DROP COLUMN OverdueDate; ALTER TABLE BackupTask DROP COLUMN LimitBytes; ALTER TABLE ProxmoxAccess DROP COLUMN SourceObjectId; ALTER TABLE TimeMachineAccess DROP COLUMN SourceObjectId;";
+    private const string Before28December = Before31December + "ALTER TABLE MatBuInstance DROP COLUMN LimitFromSiteMbit; ALTER TABLE MatBuInstance DROP COLUMN LimitToSiteMbit; ALTER TABLE MatBuInstance DROP COLUMN LimitFrom; ALTER TABLE MatBuInstance DROP COLUMN LimitUntil; ALTER TABLE MatBuInstance DROP COLUMN LimitOnWeekends;";
     private const string Before23December = Before28December + "ALTER TABLE BackupObject DROP COLUMN OwnerUserId; ALTER TABLE BackupTask DROP COLUMN OwnerUserId; ALTER TABLE TransferJob DROP COLUMN OwnerUserId; DROP TABLE DesktopProfile; DROP TABLE DesktopDevice;";
     private const string Before22December = Before23December + "ALTER TABLE BackupTask DROP COLUMN KeepAtLeast; ALTER TABLE BackupTask DROP COLUMN RetentionHold; ALTER TABLE BackupTask DROP COLUMN CopyTargetId; ALTER TABLE BackupTask DROP COLUMN CopyRetention; ALTER TABLE TransferJob DROP COLUMN WarningCount; ALTER TABLE MatBuInstance DROP COLUMN Version; ALTER TABLE MatBuInstance DROP COLUMN Capabilities; ALTER TABLE MatBuInstance DROP COLUMN TimeMachinePort; DROP TABLE Repository; DROP TABLE ProxmoxAccess; DROP TABLE TimeMachineAccess;";
 
     [Theory]
-    [InlineData(Before28December), InlineData(Before23December), InlineData(Before22December)]
+    [InlineData(Before31December), InlineData(Before28December), InlineData(Before23December), InlineData(Before22December)]
     public void AnOlderDatabaseIsCopiedOnceBeforeItsTablesChange(string without)
     {
         var directory = Path.Combine(Path.GetTempPath(), "matbu-tests-" + Guid.NewGuid().ToString("N"));
@@ -216,7 +217,7 @@ public sealed class PersistentStoreConcurrencyTests
             {
                 var data = new PersistentStore(environment).Read();
                 var task = Assert.Single(data.Tasks, item => item.Id == 77);
-                Assert.Equal((1, false, BackupMethod.ReverseIncremental), (task.KeepAtLeast, task.RetentionHold, task.Method));
+                Assert.Equal((1, false, BackupMethod.ReverseIncremental, false), (task.KeepAtLeast, task.RetentionHold, task.Method, task.StartsAtSource));
                 Assert.Empty(data.Repositories);
                 Assert.Empty(data.ProxmoxAccesses);
                 Assert.Empty(data.TimeMachineAccesses);

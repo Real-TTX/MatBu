@@ -8,6 +8,7 @@ using MatBu.Services;
 using MatBu.Services.Repository;
 using MatBu.Tests.Platform;
 using MatBu.Tests.Repository;
+using MatBu.Tests.Engine;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -208,7 +209,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
         Assert.True(RepositoryRules.IsEncrypted(Store.Read(), Object(target)));
         Assert.True(BackupObjectLogic.Get(As(UserRole.Operator), target) is { CanChangeEncryption: false, Object.IsEncrypted: true });
         Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => SaveJob(target, BackupMethod.Full)).Message);
-        Assert.Contains("Time Machine", Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(As(UserRole.Operator), target, null, new TimeMachineAccessInput("mac", true, 0))).Message);
+        Assert.Contains("Time Machine", Assert.Throws<BizException>(() => SourceJob.Create(As(UserRole.Operator), ObjectKind.Mac, $"mac {Guid.NewGuid():N}", target)).Message);
         SaveJob(target, BackupMethod.Deduplicated);
         site.Update(data => data.TargetKeys.RemoveAll(item => item.ObjectId == target));
     }
@@ -590,7 +591,7 @@ public sealed class EncryptedTargetPageTests(EncryptedTargetPageTests.Site site)
             Assert.Throws<BizException>(() => BackupTaskLogic.Save(As(UserRole.Operator), null, Job(method)));
         Assert.Contains("nur die Methode", Assert.Throws<BizException>(() => BackupTaskLogic.Save(As(UserRole.Operator), null, Job(BackupMethod.Full))).Message);
         var job = BackupTaskLogic.Save(As(UserRole.Operator), null, Job(BackupMethod.Deduplicated));
-        Assert.Contains("Time Machine", Assert.Throws<BizException>(() => TimeMachineLogic.SaveAccess(As(UserRole.Operator), target, null, new TimeMachineAccessInput("mac", true, 0))).Message);
+        Assert.Contains("Time Machine", Assert.Throws<BizException>(() => SourceJob.Create(As(UserRole.Operator), ObjectKind.Mac, $"mac {Guid.NewGuid():N}", target)).Message);
 
         // And the other way round.
         site.Update(data => data.TargetKeys.RemoveAll(item => item.ObjectId == target));

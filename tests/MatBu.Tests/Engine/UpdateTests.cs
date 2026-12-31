@@ -56,7 +56,11 @@ public sealed class UpdateTests : IDisposable
     public async Task What_0_7_48_has_left_goes_on_and_a_target_beside_it_can_be_encrypted()
     {
         var data = Store.Read();
-        Assert.Equal(["Prüfjob", "Archivieren"], data.Tasks.OrderBy(item => item.Id).Select(item => item.Name));
+        // The access of the Mac has become an object with a job, and the Mac signs in as before.
+        Assert.Equal(["Prüfjob", "Archivieren", "lisa"], data.Tasks.OrderBy(item => item.Id).Select(item => item.Name));
+        var mac = data.Tasks.Single(item => item.Name == "lisa");
+        Assert.Equal((true, BackupMethod.TimeMachine, data.TimeMachineAccesses.Single().SourceObjectId, data.TimeMachineAccesses.Single().LimitBytes), (mac.StartsAtSource, mac.Method, mac.SourceId, mac.LimitBytes));
+        Assert.Equal(ObjectKind.Mac, data.Objects.Single(item => item.Id == mac.SourceId).Kind);
         Assert.Equal((3, 2, "lisa"), (data.TransferJobs.Count, data.BackupSnapshots.Count, Assert.Single(data.TimeMachineAccesses).Name));
         Assert.Empty(data.TargetKeys);
         // The sites got columns for their limits, so the database was copied before; and nothing is limited.
@@ -88,8 +92,8 @@ public sealed class UpdateTests : IDisposable
         // A new target for the same source, encrypted from the start.
         var encrypted = BackupObjectLogic.Save(Admin, null, new BackupObjectInput("Außer Haus", ObjectKind.LocalFolder, ObjectDirection.Target, Directory.CreateDirectory(Path.Combine(_root, "außer Haus")).FullName, "", 1, null, null, true));
         RepositoryLogic.ConfirmKey(Admin, encrypted, RepositoryLogic.ReadKey(Admin, encrypted).Id, isKept: true);
-        Store.Update(current => current.Tasks.Add(new BackupTask { Id = 20, Name = "Außer Haus", SourceId = Source, TargetId = encrypted, Method = BackupMethod.Deduplicated, ChunkSizeMiB = 4 }));
-        var version = await RunAsync(20);
+        Store.Update(current => current.Tasks.Add(new BackupTask { Id = 200, Name = "Außer Haus", SourceId = Source, TargetId = encrypted, Method = BackupMethod.Deduplicated, ChunkSizeMiB = 4 }));
+        var version = await RunAsync(200);
         file = await restores.OpenFileAsync(version, "neu.txt", 0, default);
         using (var reader = new StreamReader(file.Stream)) Assert.Equal("zweite Fassung", await reader.ReadToEndAsync());
         await RunAsync(Job);

@@ -242,14 +242,19 @@ public static class TransferJobLogic
         return applied ? CancelOutcome.Requested : CancelOutcome.NotRunning;
     }
 
+    /// <summary>Whether MatBu can start the job of this run again; what a source sends by itself only the source can.</summary>
+    public static bool CanRetry(TransferJob job) => job.State == Failed && job.TaskId > 0 && job.OwnerUserId == 0 && !SourceJobs.IsFromSource(job);
+
     /// <summary>Schedules the job of a failed run to run again at once (the scheduler starts it and resumes from the checkpoint).</summary>
     public static void RetryTask(Biz biz, long taskId)
     {
         biz.RequireEditor();
-        if (biz.Store.ReadOverview().Tasks.All(task => task.Id != taskId || task.OwnerUserId > 0))
+        if (biz.Store.ReadOverview().Tasks.FirstOrDefault(task => task.Id == taskId && task.OwnerUserId == 0) is not { } known)
         {
             throw new BizException("Den Job gibt es nicht mehr.");
         }
+
+        BackupTaskLogic.RequireStartable(known);
 
         biz.Store.Update(data =>
         {
